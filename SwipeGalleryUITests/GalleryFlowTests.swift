@@ -58,7 +58,9 @@ final class GalleryFlowTests: XCTestCase {
         waitForExpectations(timeout: 5)
         queue.tap()
         XCTAssertTrue(app.buttons["Move 1 to Recently Deleted"].waitForExistence(timeout: 5))
-        app.buttons["Return"].tap()
+        let queueReturn = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", "Return", "undo"))
+        XCTAssertEqual(queueReturn.count, 1)
+        queueReturn.firstMatch.tap()
         app.buttons["Done"].tap()
         XCTAssertEqual(queue.value as? String, "0")
 

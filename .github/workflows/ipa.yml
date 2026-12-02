@@ -47,15 +47,12 @@ jobs:
           ')"
           xcrun simctl boot "$phone"
           xcrun simctl bootstatus "$phone" -b
-          dest="platform=iOS Simulator,id=$phone"
-          xcodebuild build-for-testing -project SwipeGallery.xcodeproj -scheme SwipeGallery \
-            -destination "$dest" -derivedDataPath "$RUNNER_TEMP/DerivedData" -quiet
           icon="SwipeGallery/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
           cp "$icon" "$RUNNER_TEMP/Fixture-1.png"
           sips -Z 900 "$icon" --out "$RUNNER_TEMP/Fixture-2.png"
           xcrun simctl addmedia "$phone" "$RUNNER_TEMP/Fixture-1.png" "$RUNNER_TEMP/Fixture-2.png"
-          xcodebuild test-without-building -project SwipeGallery.xcodeproj -scheme SwipeGallery \
-            -destination "$dest" -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+          xcodebuild test -project SwipeGallery.xcodeproj -scheme SwipeGallery \
+            -destination "platform=iOS Simulator,id=$phone,arch=arm64" -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             -parallel-testing-enabled NO -test-timeouts-enabled YES -default-test-execution-time-allowance 120 \
             -resultBundlePath "$RUNNER_TEMP/GalleryFlow.xcresult"
       - name: Collect simulator screenshots
