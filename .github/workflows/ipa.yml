@@ -47,7 +47,6 @@ jobs:
           ')"
           xcrun simctl boot "$phone"
           xcrun simctl bootstatus "$phone" -b
-          xcrun simctl status_bar "$phone" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --batteryState unplugged --batteryLevel 100
           dest="platform=iOS Simulator,id=$phone"
           xcodebuild build-for-testing -project SwipeGallery.xcodeproj -scheme SwipeGallery \
             -destination "$dest" -derivedDataPath "$RUNNER_TEMP/DerivedData" -quiet
@@ -55,7 +54,7 @@ jobs:
           xcrun simctl privacy "$phone" grant photos com.diddian.swipegallery
           icon="SwipeGallery/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
           cp "$icon" "$RUNNER_TEMP/Fixture-1.png"
-          cp "$icon" "$RUNNER_TEMP/Fixture-2.png"
+          sips -Z 900 "$icon" --out "$RUNNER_TEMP/Fixture-2.png"
           xcrun simctl addmedia "$phone" "$RUNNER_TEMP/Fixture-1.png" "$RUNNER_TEMP/Fixture-2.png"
           xcodebuild test-without-building -project SwipeGallery.xcodeproj -scheme SwipeGallery \
             -destination "$dest" -derivedDataPath "$RUNNER_TEMP/DerivedData" \
