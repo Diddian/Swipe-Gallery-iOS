@@ -11,7 +11,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     @Published private(set) var loaded = false
     @Published var message: String?
 
-    private var assets: PHFetchResult<PHAsset>?
+    @Published private(set) var library: PHFetchResult<PHAsset>?
     private var cursor = 0
     private var archive: URL?
     private let similarity = PhotoSimilarity()
@@ -66,52 +66,79 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         current = asset
     }
 
-    func decide(_ action: ReviewLedger.Action, asset: PHAsset, image: UIImage?) async {
-        guard !working, !Task.isCancelled,
-              current?.localIdentifier == asset.localIdentifier, let archive else {
+    func decide(_ action: ReviewLedger.Action, ids: [String], image: UIImage? = nil) async -> Bool {
+        guard !working, !Task.isCancelled, let archive else {
             if self.archive == nil { openStorageError() }
-            return
+            return false
         }
+        let targets = assets(for: ids)
+        guard !targets.isEmpty else {
+            message = "The selected items are no longer in the accessible Photos library."
+            return false
+        }
+
         working = true
         defer { working = false }
-        let thumbnail: UIImage?
-        if let image { thumbnail = image } else {
-            thumbnail = await PhotosMedia.image(asset, edge: 150, download: false)
-        }
+        let firstPreview = max(0, targets.count - 32)
         var update = ledger
-        update.record(action, for: asset.localIdentifier, thumbnail: PhotosMedia.preview(thumbnail))
-        guard save(update, to: archive) else { return }
-        deck.removeAll { $0.localIdentifier == asset.localIdentifier }
+        for (index, asset) in targets.enumerated() {
+            if Task.isCancelled { return false }
+            var preview: Data?
+            if index >= firstPreview && ledger.decisions[asset.localIdentifier] != action {
+                let thumbnail: UIImage?
+                if let image, targets.count == 1 { thumbnail = image }
+                else { thumbnail = await PhotosMedia.image(asset, edge: 150, download: false) }
+                preview = PhotosMedia.preview(thumbnail)
+            }
+            if ledger.decisions[asset.localIdentifier] != action {
+                update.record(action, for: asset.localIdentifier, thumbnail: preview)
+            }
+        }
+        guard !Task.isCancelled, save(update, to: archive) else { return false }
+
+        let decidedIDs = Set(targets.map(\.localIdentifier))
+        deck.removeAll { decidedIDs.contains($0.localIdentifier) }
         refill()
-        current = deck.first
+        if current == nil || current.map({ decidedIDs.contains($0.localIdentifier) }) == true {
+            current = deck.first
+        }
+        return true
     }
 
-    func undo() {
-        guard !working, let target = ledger.undoTarget, let archive else { return }
+    @discardableResult
+    func undo() -> PHAsset? {
+        guard !working, let target = ledger.undoTarget, let archive else { return nil }
         if target.action == .deleted {
             message = "Recover this item in Photos under Recently Deleted, then return to Swipe Gallery."
-            return
+            return nil
         }
         guard let asset = find([target.assetID]).first else {
             message = "This item is no longer available in the accessible Photos library."
-            return
+            return nil
         }
         var update = ledger
         update.record(.returned, for: target.assetID)
-        guard save(update, to: archive) else { return }
+        guard save(update, to: archive) else { return nil }
         deck.removeAll { $0.localIdentifier == target.assetID }
         deck.insert(asset, at: 0)
         current = asset
+        return asset
     }
 
-    func rate(_ stars: Int, for asset: PHAsset) {
-        guard !working, let archive else {
+    @discardableResult
+    func rate(_ stars: Int, for ids: [String]) -> Bool {
+        guard !working, !ids.isEmpty, let archive else {
             if self.archive == nil { openStorageError() }
-            return
+            return false
         }
         var update = ledger
-        update.rate(asset.localIdentifier, stars: stars)
-        _ = save(update, to: archive)
+        for id in ids { update.rate(id, stars: stars) }
+        return save(update, to: archive)
+    }
+
+    func assets(for ids: [String]) -> [PHAsset] {
+        let byID = Dictionary(uniqueKeysWithValues: find(ids).map { ($0.localIdentifier, $0) })
+        return ids.compactMap { byID[$0] }
     }
 
     func saveCrop(_ crop: CropSession, for asset: PHAsset) async -> Bool {
@@ -238,12 +265,14 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     private func refresh() {
-        guard canRead else { assets = nil; deck = []; current = nil; return }
+        guard canRead else { library = nil; deck = []; current = nil; return }
         let preferredID = current?.localIdentifier
         let options = PHFetchOptions()
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         options.includeAllBurstAssets = true
-        assets = PHAsset.fetchAssets(with: options)
+        options.predicate = NSPredicate(format: "mediaType == %d OR mediaType == %d",
+                                        PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
+        library = PHAsset.fetchAssets(with: options)
         cursor = 0
         deck = []
         if let preferredID, let existing = find([preferredID]).first, ledger.decisions[preferredID] == nil {
@@ -254,13 +283,12 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     private func refill() {
-        guard let assets else { return }
+        guard let library else { return }
         var included = Set(deck.map(\.localIdentifier))
-        while deck.count < 24 && cursor < assets.count {
-            let asset = assets.object(at: cursor)
+        while deck.count < 24 && cursor < library.count {
+            let asset = library.object(at: cursor)
             cursor += 1
-            if (asset.mediaType == .image || asset.mediaType == .video),
-               ledger.decisions[asset.localIdentifier] == nil, included.insert(asset.localIdentifier).inserted {
+            if ledger.decisions[asset.localIdentifier] == nil, included.insert(asset.localIdentifier).inserted {
                 deck.append(asset)
             }
         }

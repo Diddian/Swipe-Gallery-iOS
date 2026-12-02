@@ -13,8 +13,11 @@
 		5D37B4A41EA1B407102B830A /* ReviewCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AE4683010E5E8127F5E81C1 /* ReviewCard.swift */; };
 		5E3943B0D11E3998330C94E0 /* PhotoCropRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 745CFAB9E064730AAB9665A2 /* PhotoCropRenderer.swift */; };
 		65A5D0D3A57B21DA1AC1CCCE /* PhotosMedia.swift in Sources */ = {isa = PBXBuildFile; fileRef = C136F137020D46330F539EB1 /* PhotosMedia.swift */; };
+		748DE5B217799539B4E6259C /* GalleryGlass.swift in Sources */ = {isa = PBXBuildFile; fileRef = 50798866F126B7123BFE3348 /* GalleryGlass.swift */; };
 		86F7C13D106538231252E55D /* GalleryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04F47DFFF0BB6BA87AE99B45 /* GalleryStore.swift */; };
 		9910AA7A2719E14E736ABEAE /* GalleryFlowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87B3220DA357BDF7ABB9FEFD /* GalleryFlowTests.swift */; };
+		BEEE782AC3C2DAD2A2ACCED6 /* CropBatch.swift in Sources */ = {isa = PBXBuildFile; fileRef = DD7DCC3231281B9F44284811 /* CropBatch.swift */; };
+		CA034F8089C85DDD2E6CE3A0 /* PhotoGrid.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8CABC206E57BF74A714A4E0D /* PhotoGrid.swift */; };
 		CA8DDEFC38695FCE7548EC8F /* SwipeGalleryApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7CB29C2F066D6C39F252FC66 /* SwipeGalleryApp.swift */; };
 		E6BD3D5F1CFF2E8C567E12BA /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 384797C5CC84523171B294AC /* Assets.xcassets */; };
 /* End PBXBuildFile section */
@@ -34,14 +37,17 @@
 		243619846FDD6A32E3EB2325 /* CropSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CropSession.swift; sourceTree = "<group>"; };
 		3723942D63F13FEE514AFF3C /* SwipeGallery.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = SwipeGallery.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		384797C5CC84523171B294AC /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		50798866F126B7123BFE3348 /* GalleryGlass.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryGlass.swift; sourceTree = "<group>"; };
 		5AE4683010E5E8127F5E81C1 /* ReviewCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewCard.swift; sourceTree = "<group>"; };
 		745CFAB9E064730AAB9665A2 /* PhotoCropRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoCropRenderer.swift; sourceTree = "<group>"; };
 		7CB29C2F066D6C39F252FC66 /* SwipeGalleryApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwipeGalleryApp.swift; sourceTree = "<group>"; };
 		87B3220DA357BDF7ABB9FEFD /* GalleryFlowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryFlowTests.swift; sourceTree = "<group>"; };
 		8AD0E4E8E34A286D10D5BEDB /* SwipeGalleryUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = SwipeGalleryUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
+		8CABC206E57BF74A714A4E0D /* PhotoGrid.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoGrid.swift; sourceTree = "<group>"; };
 		C136F137020D46330F539EB1 /* PhotosMedia.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotosMedia.swift; sourceTree = "<group>"; };
 		C2384E647C49F69BB1FED19C /* ReviewLedger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewLedger.swift; sourceTree = "<group>"; };
 		D9417EDB88144510BC6A21A5 /* CropEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CropEditor.swift; sourceTree = "<group>"; };
+		DD7DCC3231281B9F44284811 /* CropBatch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CropBatch.swift; sourceTree = "<group>"; };
 		E00403484D38C98999837E3A /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -67,11 +73,14 @@
 			isa = PBXGroup;
 			children = (
 				384797C5CC84523171B294AC /* Assets.xcassets */,
+				DD7DCC3231281B9F44284811 /* CropBatch.swift */,
 				D9417EDB88144510BC6A21A5 /* CropEditor.swift */,
 				243619846FDD6A32E3EB2325 /* CropSession.swift */,
+				50798866F126B7123BFE3348 /* GalleryGlass.swift */,
 				04F47DFFF0BB6BA87AE99B45 /* GalleryStore.swift */,
 				E00403484D38C98999837E3A /* Info.plist */,
 				745CFAB9E064730AAB9665A2 /* PhotoCropRenderer.swift */,
+				8CABC206E57BF74A714A4E0D /* PhotoGrid.swift */,
 				C136F137020D46330F539EB1 /* PhotosMedia.swift */,
 				5AE4683010E5E8127F5E81C1 /* ReviewCard.swift */,
 				C2384E647C49F69BB1FED19C /* ReviewLedger.swift */,
@@ -135,7 +144,7 @@
 			isa = PBXProject;
 			attributes = {
 				BuildIndependentTargetsInParallel = YES;
-				LastUpgradeCheck = 1640;
+				LastUpgradeCheck = 2630;
 				TargetAttributes = {
 					5E8CA43D7909BEF530632973 = {
 						TestTargetID = B9A3326CAAC69CE3EB54D3CD;
@@ -186,10 +195,13 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				BEEE782AC3C2DAD2A2ACCED6 /* CropBatch.swift in Sources */,
 				40D4831D91C36343E1EE6779 /* CropEditor.swift in Sources */,
 				42580558E1C28641407DC6EB /* CropSession.swift in Sources */,
+				748DE5B217799539B4E6259C /* GalleryGlass.swift in Sources */,
 				86F7C13D106538231252E55D /* GalleryStore.swift in Sources */,
 				5E3943B0D11E3998330C94E0 /* PhotoCropRenderer.swift in Sources */,
+				CA034F8089C85DDD2E6CE3A0 /* PhotoGrid.swift in Sources */,
 				65A5D0D3A57B21DA1AC1CCCE /* PhotosMedia.swift in Sources */,
 				5D37B4A41EA1B407102B830A /* ReviewCard.swift in Sources */,
 				12F70BDA1832B12A5FE94164 /* ReviewLedger.swift in Sources */,
@@ -213,14 +225,14 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				ENABLE_DEBUG_DYLIB = NO;
 				INFOPLIST_FILE = SwipeGallery/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.1;
+				MARKETING_VERSION = 1.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.diddian.swipegallery;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
@@ -232,14 +244,14 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 2;
+				CURRENT_PROJECT_VERSION = 3;
 				ENABLE_DEBUG_DYLIB = NO;
 				INFOPLIST_FILE = SwipeGallery/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 1.1;
+				MARKETING_VERSION = 1.2;
 				PRODUCT_BUNDLE_IDENTIFIER = com.diddian.swipegallery;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";

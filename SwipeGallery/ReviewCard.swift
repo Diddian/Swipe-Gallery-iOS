@@ -139,7 +139,7 @@ struct ReviewCard: View {
                     Image(systemName: panel == .details ? "exclamationmark.circle.fill" : "exclamationmark.circle")
                         .font(.title2)
                         .frame(width: 46, height: 46)
-                        .background(.black.opacity(0.76), in: Circle())
+                        .galleryGlass(in: Circle(), interactive: true)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(panel == .details ? "Hide metadata" : "Show metadata")
@@ -287,6 +287,8 @@ struct ReviewCard: View {
 
 struct AssetThumbnail: View {
     let asset: PHAsset
+    var edge: CGFloat = 168
+    var download = false
     @State private var image: UIImage?
 
     var body: some View {
@@ -297,7 +299,7 @@ struct AssetThumbnail: View {
         .background(GalleryTheme.surface)
         .clipped()
         .task(id: asset.fingerprint) {
-            let result = await PhotosMedia.image(asset, edge: 168, download: false)
+            let result = await PhotosMedia.image(asset, edge: edge, download: download)
             if !Task.isCancelled { image = result }
         }
         .accessibilityHidden(true)

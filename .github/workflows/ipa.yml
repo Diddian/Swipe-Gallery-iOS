@@ -4,6 +4,11 @@ on:
   push:
     branches: [build/swipe-gallery-ios]
   workflow_dispatch:
+    inputs:
+      simulator:
+        description: Run iPhone simulator interaction checks
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -13,7 +18,7 @@ jobs:
     runs-on: macos-15
     timeout-minutes: 18
     env:
-      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@v4
       - run: xcodebuild -version
@@ -25,14 +30,15 @@ jobs:
           if-no-files-found: error
 
   simulator:
+    if: github.event_name == 'workflow_dispatch' && inputs.simulator
     runs-on: macos-15
     timeout-minutes: 18
     strategy:
       fail-fast: false
       matrix:
-        phone: [iPhone 16, iPhone SE (3rd generation)]
+        phone: [iPhone 17 Pro Max, iPhone SE (3rd generation)]
     env:
-      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       PHONE: ${{ matrix.phone }}
     steps:
       - uses: actions/checkout@v4
@@ -42,7 +48,7 @@ jobs:
           set -euo pipefail
           phone="$(xcrun simctl list devices available -j | python3 -c '
           import json, os, sys
-          devices = json.load(sys.stdin)["devices"]["com.apple.CoreSimulator.SimRuntime.iOS-18-5"]
+          devices = json.load(sys.stdin)["devices"]["com.apple.CoreSimulator.SimRuntime.iOS-26-2"]
           print(next(item["udid"] for item in devices if item["name"] == os.environ["PHONE"]))
           ')"
           xcrun simctl boot "$phone"

@@ -110,5 +110,30 @@ final class GalleryFlowTests: XCTestCase {
 
         app.buttons["Review history"].tap()
         XCTAssertTrue(app.staticTexts["Cropped"].waitForExistence(timeout: 5))
+
+        app.buttons["Done"].tap()
+        app.buttons["open-grid"].tap()
+        let grid = app.scrollViews["photo-grid"]
+        XCTAssertTrue(grid.waitForExistence(timeout: 5))
+        let tiles = grid.descendants(matching: .any).matching(identifier: "grid-item")
+        XCTAssertGreaterThanOrEqual(tiles.count, 2)
+        XCTAssertFalse(app.buttons["keep"].exists)
+        tiles.firstMatch.tap()
+        XCTAssertTrue(media.waitForExistence(timeout: 5))
+        app.buttons["Back to gallery"].tap()
+
+        tiles.firstMatch.press(forDuration: 0.6)
+        let batchCrop = app.buttons["bulk-crop"]
+        XCTAssertTrue(batchCrop.waitForExistence(timeout: 5))
+        tiles.element(boundBy: 1).tap()
+        batchCrop.tap()
+        let progress = app.staticTexts["batch-crop-progress"]
+        XCTAssertTrue(progress.waitForExistence(timeout: 5))
+        XCTAssertEqual(progress.label, "Crop 1 of 2")
+        app.buttons["cancel-crop"].tap()
+        XCTAssertEqual(progress.label, "Crop 2 of 2")
+        app.buttons["cancel-crop"].tap()
+        XCTAssertTrue(grid.waitForExistence(timeout: 5))
+        XCTAssertFalse(batchCrop.exists)
     }
 }

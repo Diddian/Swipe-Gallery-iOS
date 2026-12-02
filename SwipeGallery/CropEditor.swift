@@ -15,7 +15,7 @@ struct CropControl: View {
             .padding(.horizontal, 12)
             .frame(minWidth: 46, minHeight: 46)
             .foregroundStyle(GalleryTheme.ink)
-            .background(.black.opacity(0.82), in: Capsule())
+            .galleryGlass(in: Capsule(), interactive: true)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(ratio == nil ? "Crop photo" : "Next crop ratio")

@@ -18,6 +18,14 @@ private struct GalleryView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
 
+    private enum Route { case review, grid, card }
+
+    @State private var route = Route.review
+    @State private var inspectedAsset: PHAsset?
+    @State private var selection: Set<String>?
+    @State private var scrollAnchor: String?
+    @State private var showBatchRating = false
+    @State private var batch: CropBatch?
     @State private var fullscreen = false
     @State private var crop: CropSession?
     @State private var cropReady = false
@@ -27,37 +35,42 @@ private struct GalleryView: View {
     @State private var choosingSimilar = false
     @State private var sheet: GallerySheet?
 
+    private var displayedAsset: PHAsset? {
+        switch route {
+        case .review: store.current
+        case .grid: nil
+        case .card: inspectedAsset
+        }
+    }
+
+    private var showsActions: Bool {
+        route == .grid ? selection != nil : displayedAsset != nil
+    }
+
     var body: some View {
         VStack(spacing: fullscreen ? 5 : 12) {
-            header
+            header.disabled(store.working)
 
-            if let asset = store.current, let session = Binding($crop),
-               session.wrappedValue.assetID == asset.localIdentifier {
-                CropEditor(asset: asset, session: session, ready: $cropReady)
+            if route == .grid {
+                PhotoGrid(library: store.library, decisions: store.ledger.decisions, selection: selection,
+                          activate: activateGridItem, select: selectGridItem, scrollAnchor: $scrollAnchor)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(.horizontal, fullscreen ? 0 : 16)
                     .disabled(store.working)
-                cropActions(for: asset)
-            } else if let asset = store.current {
-                ReviewCard(asset: asset, fullscreen: fullscreen, disabled: store.working,
-                           stars: store.ledger.ratings[asset.localIdentifier, default: 0],
-                           panel: $panel, expand: toggleFullscreen, crop: { beginCrop(asset) },
-                           decide: { action, image in submit(action, asset: asset, image: image) },
-                           rate: { store.rate($0, for: asset) })
-                    .id(asset.fingerprint)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(.horizontal, fullscreen ? 0 : 16)
-
-                if !comparison.isEmpty && !fullscreen {
-                    relatedPhotos.transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 8)))
-                }
-                actions(for: asset)
+            } else if let asset = displayedAsset {
+                card(for: asset)
             } else {
                 emptyState
             }
+
+            if showsActions {
+                footer
+                    .padding(.horizontal, 16)
+                    .padding(.top, 2)
+                    .transition(reduceMotion ? .identity : .move(edge: .bottom).combined(with: .opacity))
+            }
         }
-        .frame(maxWidth: fullscreen ? .infinity : 650, maxHeight: .infinity)
-        .padding(.bottom, 5)
+        .frame(maxWidth: fullscreen || route == .grid ? .infinity : 650, maxHeight: .infinity)
+        .padding(.bottom, route == .grid && selection == nil ? 0 : 5)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background((fullscreen ? Color.black : GalleryTheme.canvas).ignoresSafeArea())
         .foregroundStyle(GalleryTheme.ink)
@@ -71,23 +84,30 @@ private struct GalleryView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase == .active && store.loaded { store.open() }
         }
-        .onChange(of: store.current?.fingerprint, initial: true) { _, _ in
+        .onChange(of: displayedAsset?.fingerprint, initial: true) { _, _ in
             if choosingSimilar {
                 choosingSimilar = false
             } else {
                 comparison = []
-                comparisonAnchor = store.current
+                comparisonAnchor = route == .review ? displayedAsset : nil
             }
             panel = fullscreen ? .rating : .none
-            if crop?.assetID != store.current?.localIdentifier { crop = nil }
-            if store.current == nil { fullscreen = false }
+            if crop?.assetID != displayedAsset?.localIdentifier { crop = nil }
+            if displayedAsset == nil { fullscreen = false }
         }
         .onChange(of: store.deck.map(\.localIdentifier)) { _, visible in
             comparison.removeAll { !visible.contains($0.localIdentifier) }
             if comparison.count < 2 { comparison = [] }
         }
+        .onChange(of: store.library) { _, _ in reconcileLibrary() }
         .sheet(item: $sheet) { route in
             GallerySheetView(route: route, store: store)
+        }
+        .confirmationDialog("Rate selected items", isPresented: $showBatchRating, titleVisibility: .visible) {
+            ForEach(1...5, id: \.self) { stars in
+                Button(stars == 1 ? "1 star" : "\(stars) stars") { rateSelection(stars) }
+            }
+            Button("Clear ratings") { rateSelection(0) }
         }
         .alert("Swipe Gallery", isPresented: Binding(get: { sheet == nil && store.message != nil },
                                                        set: { if !$0 { store.message = nil } })) {
@@ -97,47 +117,130 @@ private struct GalleryView: View {
         }
     }
 
+    @ViewBuilder private func card(for asset: PHAsset) -> some View {
+        if let session = Binding($crop), session.wrappedValue.assetID == asset.localIdentifier {
+            CropEditor(asset: asset, session: session, ready: $cropReady)
+                .id(asset.localIdentifier)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.horizontal, fullscreen ? 0 : 16)
+                .disabled(store.working)
+        } else {
+            ReviewCard(asset: asset, fullscreen: fullscreen, disabled: store.working,
+                       stars: store.ledger.ratings[asset.localIdentifier, default: 0],
+                       panel: $panel, expand: toggleFullscreen, crop: { beginCrop(asset) },
+                       decide: { action, image in submit(action, asset: asset, image: image) },
+                       rate: { store.rate($0, for: [asset.localIdentifier]) })
+                .id(asset.fingerprint)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .padding(.horizontal, fullscreen ? 0 : 16)
+
+            if route == .review && !comparison.isEmpty && !fullscreen {
+                relatedPhotos.transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 8)))
+            }
+        }
+    }
+
     private var header: some View {
         HStack(spacing: 5) {
-            if crop != nil {
+            if let batch {
+                Text("Crop \(batch.position) of \(batch.count)")
+                    .font(.title2.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("batch-crop-progress")
+                Spacer(minLength: 4)
+                headerTextButton("Done", action: openGrid)
+            } else if crop != nil {
                 Text("Crop").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 4)
+            } else if route == .grid {
+                if selection == nil {
+                    iconButton("chevron.left", label: "Back to review") {
+                        animate { route = .review }
+                    }
+                    .galleryGlass(in: Circle(), interactive: true)
+                    .disabled(store.working)
+                }
+                Text(selection.map { "\($0.count) selected" } ?? "Gallery")
+                    .font(.title2.weight(.semibold))
+                    .lineLimit(1)
+                    .accessibilityAddTraits(.isHeader)
+                Spacer(minLength: 4)
+                if selection == nil {
+                    headerTextButton("Select") { animate { selection = [] } }
+                        .disabled(store.library?.count == 0)
+                } else {
+                    headerTextButton("Cancel") { animate { selection = nil } }
+                }
             } else if fullscreen {
                 iconButton("chevron.down", label: "Close full screen", action: toggleFullscreen)
+                    .galleryGlass(in: Circle(), interactive: true)
+                Spacer(minLength: 4)
             } else {
+                if route == .card {
+                    iconButton("chevron.left", label: "Back to gallery", action: openGrid)
+                        .galleryGlass(in: Circle(), interactive: true)
+                        .disabled(store.working)
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Swipe Gallery")
                         .font(.title2.weight(.semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                         .accessibilityAddTraits(.isHeader)
-                    if let asset = store.current {
+                    if let asset = displayedAsset {
                         Text(asset.creationLabel).font(.footnote).foregroundStyle(GalleryTheme.secondary)
                     }
                 }
-            }
-            Spacer(minLength: 4)
-            if store.status == .limited && !fullscreen && crop == nil {
-                iconButton("photo.stack", label: "Manage selected photos", action: presentLimitedLibrary)
-            }
-            if !fullscreen && crop == nil {
-                Button {
-                    sheet = .queue
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "trash")
-                        if !store.ledger.pending.isEmpty {
-                            Text(store.ledger.pending.count, format: .number).font(.footnote.monospacedDigit())
-                        }
-                    }
-                    .frame(minWidth: 44, minHeight: 44)
+                Spacer(minLength: 4)
+                if store.status == .limited {
+                    iconButton("photo.stack", label: "Manage selected photos", action: presentLimitedLibrary)
+                        .galleryGlass(in: Circle(), interactive: true)
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Deletion queue")
-                .accessibilityValue(store.ledger.pending.count.formatted())
-                .accessibilityIdentifier("queue")
-                iconButton("clock.arrow.circlepath", label: "Review history") { sheet = .history }
+                HStack(spacing: 0) {
+                    queueButton
+                    iconButton("clock.arrow.circlepath", label: "Review history") { sheet = .history }
+                    iconButton("square.grid.3x3", label: "Open gallery grid", action: openGrid)
+                        .accessibilityIdentifier("open-grid")
+                        .disabled(!store.canRead || store.working)
+                        .opacity(store.canRead ? 1 : 0.4)
+                }
+                .galleryGlass(in: Capsule())
             }
         }
-        .padding(.horizontal, 18)
+        .padding(.horizontal, 16)
         .padding(.top, 5)
+    }
+
+    private var queueButton: some View {
+        Button {
+            sheet = .queue
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "trash")
+                if !store.ledger.pending.isEmpty {
+                    Text(store.ledger.pending.count, format: .number).font(.footnote.monospacedDigit())
+                }
+            }
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Deletion queue")
+        .accessibilityValue(store.ledger.pending.count.formatted())
+        .accessibilityIdentifier("queue")
+    }
+
+    private func headerTextButton(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 14)
+                .frame(minHeight: 44)
+                .contentShape(Capsule())
+        }
+        .buttonStyle(.plain)
+        .galleryGlass(in: Capsule(), interactive: true)
+        .disabled(store.working)
     }
 
     private var emptyState: some View {
@@ -170,7 +273,7 @@ private struct GalleryView: View {
                         Text("New photos and videos will appear here.").foregroundStyle(GalleryTheme.secondary)
                     }
                     if store.ledger.undoTarget != nil {
-                        Button("Return last item", action: store.undo).buttonStyle(.bordered)
+                        Button("Return last item") { store.undo() }.buttonStyle(.bordered)
                     }
                 }
             }
@@ -217,54 +320,83 @@ private struct GalleryView: View {
         .disabled(store.working)
     }
 
-    private func actions(for asset: PHAsset) -> some View {
-        HStack(spacing: 7) {
-            actionButton("xmark", text: "Delete", tint: GalleryTheme.delete, id: "delete") {
-                submit(.queued, asset: asset)
-            }
-            .accessibilityLabel("Queue for deletion")
-            actionButton("arrow.uturn.backward", text: "Return", tint: GalleryTheme.ink, id: "undo", action: store.undo)
-                .disabled(store.ledger.undoTarget == nil)
-                .opacity(store.ledger.undoTarget == nil ? 0.4 : 1)
-            let rated = store.ledger.ratings[asset.localIdentifier] != nil
-            actionButton(rated || panel == .rating ? "star.fill" : "star", text: "Rate",
-                         tint: GalleryTheme.star, id: "rate") {
-                animate { panel = panel == .rating ? .none : .rating }
-            }
-            actionButton("checkmark", text: "Keep", tint: GalleryTheme.keep, id: "keep") {
-                submit(.kept, asset: asset)
+    private var footer: some View {
+        HStack(spacing: 3) {
+            if route == .grid {
+                bulkActions
+            } else if let asset = displayedAsset {
+                if crop != nil { cropActions(for: asset) }
+                else { actions(for: asset) }
             }
         }
+        .padding(3)
+        .galleryGlass(in: Capsule())
         .disabled(store.working)
-        .padding(.horizontal, 16)
-        .padding(.top, 2)
     }
 
-    private func cropActions(for asset: PHAsset) -> some View {
-        HStack(spacing: 7) {
-            actionButton("xmark", text: "Cancel", tint: GalleryTheme.delete, id: "cancel-crop") {
-                crop = nil
+    private var bulkActions: some View {
+        Group {
+            actionButton("xmark", text: "Remove", tint: GalleryTheme.delete, id: "bulk-delete") {
+                submitSelection(.queued)
             }
-            actionButton("arrow.uturn.backward", text: "Return", tint: GalleryTheme.ink, id: "undo-crop") {
-                crop?.undo()
+            actionButton("crop", text: "Crop", tint: GalleryTheme.ink, id: "bulk-crop", action: startBatch)
+            actionButton("star", text: "Rate", tint: GalleryTheme.star, id: "bulk-rate") { showBatchRating = true }
+            actionButton("checkmark", text: "Keep", tint: GalleryTheme.keep, id: "bulk-keep") {
+                submitSelection(.kept)
             }
-            .disabled(crop?.canUndo != true)
-            .opacity(crop?.canUndo == true ? 1 : 0.4)
-            actionButton("star", text: "Rate", tint: GalleryTheme.star, id: "rate-crop") {}
-                .disabled(true)
-                .opacity(0.35)
-            actionButton("checkmark", text: store.working ? "Saving" : "Save", tint: GalleryTheme.keep, id: "save-crop") {
-                guard let crop else { return }
-                Task {
-                    if await store.saveCrop(crop, for: asset) { self.crop = nil }
+        }
+        .disabled(selection?.isEmpty != false)
+        .opacity(selection?.isEmpty == false ? 1 : 0.4)
+    }
+
+    @ViewBuilder private func actions(for asset: PHAsset) -> some View {
+        actionButton("xmark", text: "Delete", tint: GalleryTheme.delete, id: "delete") {
+            submit(.queued, asset: asset)
+        }
+        .accessibilityLabel("Queue for deletion")
+        actionButton("arrow.uturn.backward", text: "Return", tint: GalleryTheme.ink, id: "undo") {
+                if let restored = store.undo(), route == .card { inspectedAsset = restored }
+            }
+            .disabled(store.ledger.undoTarget == nil)
+            .opacity(store.ledger.undoTarget == nil ? 0.4 : 1)
+        let rated = store.ledger.ratings[asset.localIdentifier] != nil
+        actionButton(rated || panel == .rating ? "star.fill" : "star", text: "Rate",
+                     tint: GalleryTheme.star, id: "rate") {
+            animate { panel = panel == .rating ? .none : .rating }
+        }
+        actionButton("checkmark", text: "Keep", tint: GalleryTheme.keep, id: "keep") {
+            submit(.kept, asset: asset)
+        }
+    }
+
+    @ViewBuilder private func cropActions(for asset: PHAsset) -> some View {
+        actionButton("xmark", text: batch == nil ? "Cancel" : "Skip", tint: GalleryTheme.delete, id: "cancel-crop") {
+            if batch != nil { advanceBatch() }
+            else { crop = nil }
+        }
+        actionButton("arrow.uturn.backward", text: "Return", tint: GalleryTheme.ink, id: "undo-crop") {
+            crop?.undo()
+        }
+        .disabled(crop?.canUndo != true)
+        .opacity(crop?.canUndo == true ? 1 : 0.4)
+        actionButton("star", text: "Rate", tint: GalleryTheme.star, id: "rate-crop") {}
+            .disabled(true)
+            .opacity(0.35)
+        actionButton("checkmark", text: store.working ? "Saving" : "Save", tint: GalleryTheme.keep, id: "save-crop") {
+            guard let crop else { return }
+            Task {
+                if await store.saveCrop(crop, for: asset) {
+                    if batch != nil {
+                        advanceBatch()
+                    } else {
+                        self.crop = nil
+                        if route == .card { reconcileLibrary() }
+                    }
                 }
             }
-            .disabled(!cropReady)
-            .opacity(cropReady ? 1 : 0.4)
         }
-        .disabled(store.working)
-        .padding(.horizontal, 16)
-        .padding(.top, 2)
+        .disabled(!cropReady)
+        .opacity(cropReady ? 1 : 0.4)
     }
 
     private func beginCrop(_ asset: PHAsset) {
@@ -283,7 +415,7 @@ private struct GalleryView: View {
             }
             .frame(maxWidth: .infinity, minHeight: 57)
             .foregroundStyle(tint)
-            .background(GalleryTheme.surface, in: RoundedRectangle(cornerRadius: 15))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityIdentifier(id)
@@ -292,13 +424,122 @@ private struct GalleryView: View {
     private func iconButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol).font(.body.weight(.medium)).frame(width: 44, height: 44)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
     }
 
     private func submit(_ action: ReviewLedger.Action, asset: PHAsset, image: UIImage? = nil) {
-        Task { await store.decide(action, asset: asset, image: image) }
+        Task {
+            if await store.decide(action, ids: [asset.localIdentifier], image: image), route == .card {
+                openGrid()
+            }
+        }
+    }
+
+    private func openGrid() {
+        animate {
+            route = .grid
+            inspectedAsset = nil
+            selection = nil
+            batch = nil
+            crop = nil
+            fullscreen = false
+        }
+    }
+
+    private func activateGridItem(_ asset: PHAsset) {
+        guard !store.working else { return }
+        if selection != nil {
+            selectGridItem(asset)
+        } else {
+            inspectedAsset = asset
+            animate { route = .card }
+        }
+    }
+
+    private func selectGridItem(_ asset: PHAsset) {
+        guard !store.working else { return }
+        let id = asset.localIdentifier
+        animate {
+            var selected = selection ?? []
+            if selected.remove(id) == nil { selected.insert(id) }
+            selection = selected
+        }
+    }
+
+    private func submitSelection(_ action: ReviewLedger.Action) {
+        guard let selection, !selection.isEmpty else { return }
+        Task {
+            if await store.decide(action, ids: selection.sorted()) {
+                animate { self.selection = nil }
+                if action == .queued { sheet = .queue }
+            }
+        }
+    }
+
+    private func rateSelection(_ stars: Int) {
+        guard let selection else { return }
+        let ids = store.assets(for: selection.sorted()).map(\.localIdentifier)
+        if store.rate(stars, for: ids) {
+            animate { self.selection = nil }
+        }
+    }
+
+    private func startBatch() {
+        guard let selection, !selection.isEmpty, !store.working else { return }
+        let candidates = store.assets(for: selection.sorted())
+            .filter { $0.supportsCrop && $0.pixelWidth > 0 && $0.pixelHeight > 0 }
+            .sorted { ($0.creationDate ?? .distantPast) > ($1.creationDate ?? .distantPast) }
+        guard !candidates.isEmpty else {
+            store.message = "Crop is available for editable still photos."
+            return
+        }
+        if candidates.count < selection.count {
+            store.message = "The crop queue includes the editable still photos in your selection."
+        }
+        batch = CropBatch(ids: candidates.map(\.localIdentifier))
+        self.selection = nil
+        showBatchItem()
+    }
+
+    private func advanceBatch() {
+        batch?.advance()
+        showBatchItem()
+    }
+
+    private func showBatchItem() {
+        while let id = batch?.currentID {
+            if let asset = store.assets(for: [id]).first,
+               asset.supportsCrop, asset.pixelWidth > 0, asset.pixelHeight > 0 {
+                inspectedAsset = asset
+                beginCrop(asset)
+                animate { route = .card }
+                return
+            }
+            batch?.advance()
+        }
+        openGrid()
+    }
+
+    private func reconcileLibrary() {
+        if !store.canRead {
+            route = .review
+            inspectedAsset = nil
+            selection = nil
+            batch = nil
+            crop = nil
+            fullscreen = false
+        } else if route == .card, let inspectedAsset, !store.working {
+            if let latest = store.assets(for: [inspectedAsset.localIdentifier]).first {
+                self.inspectedAsset = latest
+            } else if batch != nil {
+                advanceBatch()
+            } else {
+                openGrid()
+            }
+        }
     }
 
     private func toggleFullscreen() {
