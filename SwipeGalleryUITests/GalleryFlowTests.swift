@@ -3,8 +3,18 @@ import XCTest
 final class GalleryFlowTests: XCTestCase {
     @MainActor
     func testReviewAndReturn() {
+        continueAfterFailure = false
         let app = XCUIApplication()
         app.launch()
+
+        let access = app.buttons["Allow Photos access"]
+        if access.waitForExistence(timeout: 5) {
+            access.tap()
+            let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+            let fullAccess = springboard.buttons["Allow Full Access"]
+            XCTAssertTrue(fullAccess.waitForExistence(timeout: 12))
+            fullAccess.tap()
+        }
 
         let media = app.buttons["media"]
         XCTAssertTrue(media.waitForExistence(timeout: 12))
