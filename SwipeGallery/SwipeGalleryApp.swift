@@ -1,4 +1,5 @@
 import Photos
+import PhotosUI
 import SwiftUI
 
 @main
@@ -78,7 +79,7 @@ private struct GalleryView: View {
         .sheet(item: $sheet) { route in
             GallerySheetView(route: route, store: store)
         }
-        .alert("Swipe Gallery", isPresented: Binding(get: { store.message != nil },
+        .alert("Swipe Gallery", isPresented: Binding(get: { sheet == nil && store.message != nil },
                                                        set: { if !$0 { store.message = nil } })) {
             Button("OK") { store.message = nil }
         } message: {

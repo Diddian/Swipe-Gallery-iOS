@@ -23,3 +23,53 @@ jobs:
           name: Swipe-Gallery-iOS
           path: ${{ runner.temp }}/swipe-gallery/Swipe-Gallery-iOS.ipa*
           if-no-files-found: error
+
+  simulator:
+    runs-on: macos-15
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        phone: [iPhone 16, iPhone SE (3rd generation)]
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_16.4.app/Contents/Developer
+      PHONE: ${{ matrix.phone }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Review fixture photos
+        shell: bash
+        run: |
+          set -euo pipefail
+          phone="$(xcrun simctl list devices available -j | python3 -c '
+          import json, os, sys
+          devices = json.load(sys.stdin)["devices"]["com.apple.CoreSimulator.SimRuntime.iOS-18-5"]
+          print(next(item["udid"] for item in devices if item["name"] == os.environ["PHONE"]))
+          ')"
+          xcrun simctl boot "$phone"
+          xcrun simctl bootstatus "$phone" -b
+          xcrun simctl status_bar "$phone" override --time "9:41" --dataNetwork wifi --wifiMode active --wifiBars 3 --batteryState unplugged --batteryLevel 100
+          dest="platform=iOS Simulator,id=$phone"
+          xcodebuild build-for-testing -project SwipeGallery.xcodeproj -scheme SwipeGallery \
+            -destination "$dest" -derivedDataPath "$RUNNER_TEMP/DerivedData" -quiet
+          xcrun simctl install "$phone" "$RUNNER_TEMP/DerivedData/Build/Products/Debug-iphonesimulator/SwipeGallery.app"
+          xcrun simctl privacy "$phone" grant photos com.diddian.swipegallery
+          icon="SwipeGallery/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
+          cp "$icon" "$RUNNER_TEMP/Fixture-1.png"
+          cp "$icon" "$RUNNER_TEMP/Fixture-2.png"
+          xcrun simctl addmedia "$phone" "$RUNNER_TEMP/Fixture-1.png" "$RUNNER_TEMP/Fixture-2.png"
+          xcodebuild test-without-building -project SwipeGallery.xcodeproj -scheme SwipeGallery \
+            -destination "$dest" -derivedDataPath "$RUNNER_TEMP/DerivedData" \
+            -parallel-testing-enabled NO -resultBundlePath "$RUNNER_TEMP/GalleryFlow.xcresult"
+      - name: Collect simulator screenshots
+        if: always()
+        run: |
+          result="$RUNNER_TEMP/GalleryFlow.xcresult"
+          if [[ -d "$result" ]]; then
+            xcrun xcresulttool export attachments --path "$result" --output-path "$RUNNER_TEMP/attachments"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: Simulator-${{ matrix.phone }}
+          path: ${{ runner.temp }}/attachments
+          if-no-files-found: ignore

@@ -11,9 +11,20 @@
 		5D37B4A41EA1B407102B830A /* ReviewCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AE4683010E5E8127F5E81C1 /* ReviewCard.swift */; };
 		65A5D0D3A57B21DA1AC1CCCE /* PhotosMedia.swift in Sources */ = {isa = PBXBuildFile; fileRef = C136F137020D46330F539EB1 /* PhotosMedia.swift */; };
 		86F7C13D106538231252E55D /* GalleryStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = 04F47DFFF0BB6BA87AE99B45 /* GalleryStore.swift */; };
+		9910AA7A2719E14E736ABEAE /* GalleryFlowTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 87B3220DA357BDF7ABB9FEFD /* GalleryFlowTests.swift */; };
 		CA8DDEFC38695FCE7548EC8F /* SwipeGalleryApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7CB29C2F066D6C39F252FC66 /* SwipeGalleryApp.swift */; };
 		E6BD3D5F1CFF2E8C567E12BA /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 384797C5CC84523171B294AC /* Assets.xcassets */; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		34C6C350360848FE611D1F6A /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 2E727A5EFA210D7410FBBB52 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = B9A3326CAAC69CE3EB54D3CD;
+			remoteInfo = SwipeGallery;
+		};
+/* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
 		04F47DFFF0BB6BA87AE99B45 /* GalleryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryStore.swift; sourceTree = "<group>"; };
@@ -21,6 +32,8 @@
 		384797C5CC84523171B294AC /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		5AE4683010E5E8127F5E81C1 /* ReviewCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewCard.swift; sourceTree = "<group>"; };
 		7CB29C2F066D6C39F252FC66 /* SwipeGalleryApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwipeGalleryApp.swift; sourceTree = "<group>"; };
+		87B3220DA357BDF7ABB9FEFD /* GalleryFlowTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryFlowTests.swift; sourceTree = "<group>"; };
+		8AD0E4E8E34A286D10D5BEDB /* SwipeGalleryUITests.xctest */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.cfbundle; path = SwipeGalleryUITests.xctest; sourceTree = BUILT_PRODUCTS_DIR; };
 		C136F137020D46330F539EB1 /* PhotosMedia.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotosMedia.swift; sourceTree = "<group>"; };
 		C2384E647C49F69BB1FED19C /* ReviewLedger.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewLedger.swift; sourceTree = "<group>"; };
 		E00403484D38C98999837E3A /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
@@ -31,8 +44,17 @@
 			isa = PBXGroup;
 			children = (
 				A1C2CE52D87FBC1CE93673DE /* SwipeGallery */,
+				4BDF5F9054269615D4136220 /* SwipeGalleryUITests */,
 				F9A9677AB353261D3E5AAAE6 /* Products */,
 			);
+			sourceTree = "<group>";
+		};
+		4BDF5F9054269615D4136220 /* SwipeGalleryUITests */ = {
+			isa = PBXGroup;
+			children = (
+				87B3220DA357BDF7ABB9FEFD /* GalleryFlowTests.swift */,
+			);
+			path = SwipeGalleryUITests;
 			sourceTree = "<group>";
 		};
 		A1C2CE52D87FBC1CE93673DE /* SwipeGallery */ = {
@@ -53,6 +75,7 @@
 			isa = PBXGroup;
 			children = (
 				3723942D63F13FEE514AFF3C /* SwipeGallery.app */,
+				8AD0E4E8E34A286D10D5BEDB /* SwipeGalleryUITests.xctest */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -60,6 +83,24 @@
 /* End PBXGroup section */
 
 /* Begin PBXNativeTarget section */
+		5E8CA43D7909BEF530632973 /* SwipeGalleryUITests */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 83CFBE71019945F4A580E437 /* Build configuration list for PBXNativeTarget "SwipeGalleryUITests" */;
+			buildPhases = (
+				8739AA2EECDDB026F427B012 /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				D953E1D3F50AE746629F10E0 /* PBXTargetDependency */,
+			);
+			name = SwipeGalleryUITests;
+			packageProductDependencies = (
+			);
+			productName = SwipeGalleryUITests;
+			productReference = 8AD0E4E8E34A286D10D5BEDB /* SwipeGalleryUITests.xctest */;
+			productType = "com.apple.product-type.bundle.ui-testing";
+		};
 		B9A3326CAAC69CE3EB54D3CD /* SwipeGallery */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = 7216E70196F763B73FFC65EB /* Build configuration list for PBXNativeTarget "SwipeGallery" */;
@@ -87,6 +128,9 @@
 				BuildIndependentTargetsInParallel = YES;
 				LastUpgradeCheck = 1640;
 				TargetAttributes = {
+					5E8CA43D7909BEF530632973 = {
+						TestTargetID = B9A3326CAAC69CE3EB54D3CD;
+					};
 				};
 			};
 			buildConfigurationList = FDE9902B673C14E448683A12 /* Build configuration list for PBXProject "SwipeGallery" */;
@@ -104,6 +148,7 @@
 			projectRoot = "";
 			targets = (
 				B9A3326CAAC69CE3EB54D3CD /* SwipeGallery */,
+				5E8CA43D7909BEF530632973 /* SwipeGalleryUITests */,
 			);
 		};
 /* End PBXProject section */
@@ -120,6 +165,14 @@
 /* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
+		8739AA2EECDDB026F427B012 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				9910AA7A2719E14E736ABEAE /* GalleryFlowTests.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		F13AC72E0C7703299DAF0C69 /* Sources */ = {
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -133,6 +186,14 @@
 			runOnlyForDeploymentPostprocessing = 0;
 		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		D953E1D3F50AE746629F10E0 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = B9A3326CAAC69CE3EB54D3CD /* SwipeGallery */;
+			targetProxy = 34C6C350360848FE611D1F6A /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		4B2EC2720C1E059247A9F1DF /* Release */ = {
@@ -170,6 +231,23 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.diddian.swipegallery;
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
+			};
+			name = Debug;
+		};
+		CD5FE1263550004822B2D1C0 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.diddian.swipegallery.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = SwipeGallery;
 			};
 			name = Debug;
 		};
@@ -226,6 +304,23 @@
 				SWIFT_COMPILATION_MODE = wholemodule;
 				SWIFT_OPTIMIZATION_LEVEL = "-O";
 				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		E96CBF43A6FB5DF456162A72 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				BUNDLE_LOADER = "$(TEST_HOST)";
+				GENERATE_INFOPLIST_FILE = YES;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@loader_path/Frameworks",
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = com.diddian.swipegallery.tests;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				TEST_TARGET_NAME = SwipeGallery;
 			};
 			name = Release;
 		};
@@ -300,6 +395,15 @@
 			buildConfigurations = (
 				A095FA31137D19FC2F4C8496 /* Debug */,
 				4B2EC2720C1E059247A9F1DF /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Debug;
+		};
+		83CFBE71019945F4A580E437 /* Build configuration list for PBXNativeTarget "SwipeGalleryUITests" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CD5FE1263550004822B2D1C0 /* Debug */,
+				E96CBF43A6FB5DF456162A72 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
