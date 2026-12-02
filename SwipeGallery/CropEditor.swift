@@ -1,0 +1,129 @@
+import Photos
+import SwiftUI
+
+struct CropControl: View {
+    let ratio: String?
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: "crop")
+                if let ratio { Text(ratio).monospacedDigit() }
+            }
+            .font(.subheadline.weight(.semibold))
+            .padding(.horizontal, 12)
+            .frame(minWidth: 46, minHeight: 46)
+            .foregroundStyle(GalleryTheme.ink)
+            .background(.black.opacity(0.82), in: Capsule())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(ratio == nil ? "Crop photo" : "Next crop ratio")
+        .accessibilityValue(ratio ?? "")
+        .accessibilityIdentifier(ratio == nil ? "crop" : "crop-ratio")
+    }
+}
+
+struct CropEditor: View {
+    let asset: PHAsset
+    @Binding var session: CropSession
+    @Binding var ready: Bool
+
+    @State private var image: UIImage?
+    @State private var failed = false
+    @State private var reload = 0
+    @State private var gestureOrigin: CropPlacement?
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = min(max(1, geometry.size.width - 34), max(1, geometry.size.height - 70) * session.aspect)
+            let frame = CGSize(width: width, height: width / session.aspect)
+            let center = CGPoint(x: geometry.size.width / 2, y: geometry.size.height / 2 - 9)
+
+            ZStack(alignment: .bottomTrailing) {
+                GalleryTheme.surface
+
+                if let image {
+                    ZStack {
+                        preview(image, frame: frame, center: center)
+                            .blur(radius: 13)
+                            .opacity(0.51)
+                        preview(image, frame: frame, center: center)
+                            .mask { Rectangle().frame(width: frame.width, height: frame.height).position(center) }
+                        Rectangle().strokeBorder(GalleryTheme.ink, lineWidth: 1.5)
+                            .frame(width: frame.width, height: frame.height)
+                            .position(center)
+                            .allowsHitTesting(false)
+                    }
+                    .contentShape(Rectangle())
+                    .gesture(cropGesture(frame: frame))
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Crop frame")
+                    .accessibilityIdentifier("crop-frame")
+                    .accessibilityValue("\(Int((session.placement.zoom * 100).rounded())) percent zoom")
+                    .accessibilityAdjustableAction { direction in
+                        switch direction {
+                        case .increment: adjust(by: 1.2, frame: frame)
+                        case .decrement: adjust(by: 1 / 1.2, frame: frame)
+                        @unknown default: break
+                        }
+                    }
+                } else {
+                    if failed {
+                        Button("Retry loading photo") { failed = false; reload += 1 }
+                            .buttonStyle(.bordered)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    } else {
+                        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+
+                CropControl(ratio: session.ratioLabel) { session.cycleRatio() }
+                    .padding(12)
+            }
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 25))
+        .task(id: reload) {
+            let photo = await PhotosMedia.image(asset, edge: 2048, download: true)
+            guard !Task.isCancelled else { return }
+            if let photo, photo.size.width > 0, photo.size.height > 0 {
+                session.sourceSize = photo.size
+                image = photo
+                ready = true
+            } else {
+                failed = true
+            }
+        }
+    }
+
+    private func preview(_ image: UIImage, frame: CGSize, center: CGPoint) -> some View {
+        let selection = session.selection
+        let width = frame.width / selection.width
+        let height = frame.height / selection.height
+        return Image(uiImage: image)
+            .resizable()
+            .frame(width: width, height: height)
+            .position(x: center.x + (0.5 - selection.midX) * width,
+                      y: center.y + (0.5 - selection.midY) * height)
+    }
+
+    private func adjust(by factor: CGFloat, frame: CGSize) {
+        let origin = session.placement
+        session.move(from: origin, magnification: factor, translation: .zero, frame: frame)
+        session.finishStep(from: origin)
+    }
+
+    private func cropGesture(frame: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 4).simultaneously(with: MagnifyGesture())
+            .onChanged { value in
+                let origin = gestureOrigin ?? session.placement
+                gestureOrigin = origin
+                session.move(from: origin, magnification: value.second?.magnification ?? 1,
+                             translation: value.first?.translation ?? .zero, frame: frame)
+            }
+            .onEnded { _ in
+                if let gestureOrigin { session.finishStep(from: gestureOrigin) }
+                gestureOrigin = nil
+            }
+    }
+}

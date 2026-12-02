@@ -5,6 +5,11 @@ import UniformTypeIdentifiers
 import Vision
 
 extension PHAsset {
+    var supportsCrop: Bool {
+        mediaType == .image && !mediaSubtypes.contains(.photoLive)
+            && playbackStyle != .imageAnimated && canPerform(.content)
+    }
+
     var fingerprint: String {
         "\(localIdentifier):\(modificationDate?.timeIntervalSinceReferenceDate ?? 0)"
     }

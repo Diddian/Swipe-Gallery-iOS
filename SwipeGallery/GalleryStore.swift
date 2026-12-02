@@ -114,6 +114,61 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         _ = save(update, to: archive)
     }
 
+    func saveCrop(_ crop: CropSession, for asset: PHAsset) async -> Bool {
+        guard !working, asset.supportsCrop, asset.localIdentifier == crop.assetID else { return false }
+        guard let archive else {
+            openStorageError()
+            return false
+        }
+        guard let latest = find([crop.assetID]).first, latest.fingerprint == asset.fingerprint else {
+            message = "This photo changed in Photos. Reopen the crop editor to load the latest version."
+            return false
+        }
+
+        working = true
+        defer { working = false }
+        let options = PHContentEditingInputRequestOptions()
+        options.isNetworkAccessAllowed = true
+        options.canHandleAdjustmentData = { _ in false }
+        let input: PHContentEditingInput? = await withCheckedContinuation { continuation in
+            _ = latest.requestContentEditingInput(with: options) { item, _ in
+                continuation.resume(returning: item)
+            }
+        }
+        guard let input, let source = input.fullSizeImageURL else {
+            message = "Photos could not load the full-size image. Try again when it’s available."
+            return false
+        }
+
+        do {
+            let output = PHContentEditingOutput(contentEditingInput: input)
+            let orientation = input.fullSizeImageOrientation
+            let destination = output.renderedContentURL
+            let preview = try await Task.detached(priority: .userInitiated) {
+                try PhotoCropRenderer.render(source: source, orientation: orientation, crop: crop, output: destination)
+            }.value
+            output.adjustmentData = PHAdjustmentData(formatIdentifier: "com.diddian.swipegallery.crop",
+                                                      formatVersion: "1",
+                                                      data: try JSONEncoder().encode(crop.selection))
+            try await PHPhotoLibrary.shared().performChanges {
+                PHAssetChangeRequest(for: latest).contentEditingOutput = output
+            }
+            var update = ledger
+            update.record(.cropped, for: crop.assetID,
+                          thumbnail: PhotosMedia.preview(preview.map { UIImage(cgImage: $0) }))
+            if !save(update, to: archive) {
+                message = "Photos saved the crop. Swipe Gallery could not save its review history."
+            }
+            refresh()
+            return true
+        } catch {
+            if (error as NSError).code != NSUserCancelledError {
+                message = "Photos could not save the crop. Your edits are still open so you can try again."
+            }
+            return false
+        }
+    }
+
     func pendingAssets() -> [PHAsset] {
         find(ledger.pending)
     }

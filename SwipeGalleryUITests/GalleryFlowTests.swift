@@ -70,5 +70,45 @@ final class GalleryFlowTests: XCTestCase {
         app.buttons["Review history"].tap()
         XCTAssertTrue(app.staticTexts["Kept"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Returned to review"].exists)
+
+        app.buttons["Done"].tap()
+        let crop = app.buttons["crop"]
+        XCTAssertTrue(crop.waitForExistence(timeout: 5))
+        crop.tap()
+        let ratio = app.buttons["crop-ratio"]
+        XCTAssertEqual(ratio.value as? String, "3:2")
+        XCTAssertFalse(app.buttons["rate-crop"].isEnabled)
+        ratio.tap()
+        XCTAssertEqual(ratio.value as? String, "5:4")
+        let undoCrop = app.buttons["undo-crop"]
+        undoCrop.tap()
+        XCTAssertEqual(ratio.value as? String, "3:2")
+        ratio.tap()
+
+        let frame = app.descendants(matching: .any)["crop-frame"]
+        XCTAssertTrue(frame.waitForExistence(timeout: 5))
+        frame.pinch(withScale: 1.5, velocity: 1)
+        XCTAssertNotEqual(frame.value as? String, "100 percent zoom")
+        undoCrop.tap()
+        XCTAssertEqual(frame.value as? String, "100 percent zoom")
+        XCTAssertEqual(ratio.value as? String, "5:4")
+
+        let cropPreview = XCTAttachment(screenshot: app.screenshot())
+        cropPreview.name = "Crop frame at 5 by 4"
+        cropPreview.lifetime = .keepAlways
+        add(cropPreview)
+
+        app.buttons["save-crop"].tap()
+        let modify = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Modify"]
+        if modify.waitForExistence(timeout: 4) { modify.tap() }
+        XCTAssertTrue(media.waitForExistence(timeout: 20), app.debugDescription)
+        app.buttons["metadata"].tap()
+        XCTAssertTrue(resolution.waitForExistence(timeout: 5))
+        let sides = resolution.label.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
+        XCTAssertEqual(sides.count, 2)
+        XCTAssertEqual(sides[0] * 4, sides[1] * 5)
+
+        app.buttons["Review history"].tap()
+        XCTAssertTrue(app.staticTexts["Cropped"].waitForExistence(timeout: 5))
     }
 }

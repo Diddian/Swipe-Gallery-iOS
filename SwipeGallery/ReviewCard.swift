@@ -23,6 +23,7 @@ struct ReviewCard: View {
     let stars: Int
     @Binding var panel: CardPanel
     let expand: () -> Void
+    let crop: () -> Void
     let decide: (ReviewLedger.Action, UIImage?) -> Void
     let rate: (Int) -> Void
 
@@ -161,17 +162,23 @@ struct ReviewCard: View {
                 Spacer(minLength: 8)
             }
             VStack(alignment: .leading, spacing: 10) {
-                if player != nil {
+                if player != nil || asset.supportsCrop {
                     HStack(spacing: 6) {
-                        videoButton(playing ? "pause.fill" : "play.fill",
-                                    label: playing ? "Pause video" : "Play video") {
-                            playing.toggle()
-                            if playing { player?.play() } else { player?.pause() }
+                        if player != nil {
+                            videoButton(playing ? "pause.fill" : "play.fill",
+                                        label: playing ? "Pause video" : "Play video") {
+                                playing.toggle()
+                                if playing { player?.play() } else { player?.pause() }
+                            }
+                            videoButton(muted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                                        label: muted ? "Unmute video" : "Mute video") {
+                                muted.toggle()
+                                player?.isMuted = muted
+                            }
                         }
-                        videoButton(muted ? "speaker.slash.fill" : "speaker.wave.2.fill",
-                                    label: muted ? "Unmute video" : "Mute video") {
-                            muted.toggle()
-                            player?.isMuted = muted
+                        Spacer(minLength: 0)
+                        if asset.supportsCrop {
+                            CropControl(ratio: nil, action: crop).disabled(disabled)
                         }
                     }
                 }
@@ -184,7 +191,7 @@ struct ReviewCard: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 16)
-            .padding(.bottom, panel == .none && player == nil ? 0 : 14)
+            .padding(.bottom, panel == .none && player == nil && !asset.supportsCrop ? 0 : 14)
             .padding(.top, panel == .none ? 0 : 35)
             .background(alignment: .bottom) {
                 if panel != .none {

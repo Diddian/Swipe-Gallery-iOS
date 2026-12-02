@@ -2,7 +2,7 @@ import Foundation
 
 struct ReviewLedger: Codable {
     enum Action: String, Codable {
-        case kept, queued, deleted, unavailable, returned
+        case kept, queued, deleted, unavailable, returned, cropped
 
         var label: String {
             switch self {
@@ -11,6 +11,7 @@ struct ReviewLedger: Codable {
             case .deleted: "Moved to Recently Deleted"
             case .unavailable: "No longer in the accessible library"
             case .returned: "Returned to review"
+            case .cropped: "Cropped"
             }
         }
     }
@@ -44,6 +45,8 @@ struct ReviewLedger: Codable {
             decisions[id] = action
         case .deleted, .unavailable, .returned:
             decisions.removeValue(forKey: id)
+        case .cropped:
+            break
         }
         let preview = thumbnail ?? history.last { $0.assetID == id }?.thumbnail
         history.append(Entry(assetID: id, date: .now, action: action,

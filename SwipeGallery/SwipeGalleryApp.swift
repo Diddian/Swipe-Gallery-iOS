@@ -19,6 +19,8 @@ private struct GalleryView: View {
     @Environment(\.openURL) private var openURL
 
     @State private var fullscreen = false
+    @State private var crop: CropSession?
+    @State private var cropReady = false
     @State private var panel: CardPanel = .none
     @State private var comparison: [PHAsset] = []
     @State private var comparisonAnchor: PHAsset?
@@ -29,10 +31,17 @@ private struct GalleryView: View {
         VStack(spacing: fullscreen ? 5 : 12) {
             header
 
-            if let asset = store.current {
+            if let asset = store.current, let session = Binding($crop),
+               session.wrappedValue.assetID == asset.localIdentifier {
+                CropEditor(asset: asset, session: session, ready: $cropReady)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.horizontal, fullscreen ? 0 : 16)
+                    .disabled(store.working)
+                cropActions(for: asset)
+            } else if let asset = store.current {
                 ReviewCard(asset: asset, fullscreen: fullscreen, disabled: store.working,
                            stars: store.ledger.ratings[asset.localIdentifier, default: 0],
-                           panel: $panel, expand: toggleFullscreen,
+                           panel: $panel, expand: toggleFullscreen, crop: { beginCrop(asset) },
                            decide: { action, image in submit(action, asset: asset, image: image) },
                            rate: { store.rate($0, for: asset) })
                     .id(asset.fingerprint)
@@ -70,6 +79,7 @@ private struct GalleryView: View {
                 comparisonAnchor = store.current
             }
             panel = fullscreen ? .rating : .none
+            if crop?.assetID != store.current?.localIdentifier { crop = nil }
             if store.current == nil { fullscreen = false }
         }
         .onChange(of: store.deck.map(\.localIdentifier)) { _, visible in
@@ -89,7 +99,9 @@ private struct GalleryView: View {
 
     private var header: some View {
         HStack(spacing: 5) {
-            if fullscreen {
+            if crop != nil {
+                Text("Crop").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+            } else if fullscreen {
                 iconButton("chevron.down", label: "Close full screen", action: toggleFullscreen)
             } else {
                 VStack(alignment: .leading, spacing: 2) {
@@ -102,10 +114,10 @@ private struct GalleryView: View {
                 }
             }
             Spacer(minLength: 4)
-            if store.status == .limited && !fullscreen {
+            if store.status == .limited && !fullscreen && crop == nil {
                 iconButton("photo.stack", label: "Manage selected photos", action: presentLimitedLibrary)
             }
-            if !fullscreen {
+            if !fullscreen && crop == nil {
                 Button {
                     sheet = .queue
                 } label: {
@@ -226,6 +238,40 @@ private struct GalleryView: View {
         .disabled(store.working)
         .padding(.horizontal, 16)
         .padding(.top, 2)
+    }
+
+    private func cropActions(for asset: PHAsset) -> some View {
+        HStack(spacing: 7) {
+            actionButton("xmark", text: "Cancel", tint: GalleryTheme.delete, id: "cancel-crop") {
+                crop = nil
+            }
+            actionButton("arrow.uturn.backward", text: "Return", tint: GalleryTheme.ink, id: "undo-crop") {
+                crop?.undo()
+            }
+            .disabled(crop?.canUndo != true)
+            .opacity(crop?.canUndo == true ? 1 : 0.4)
+            actionButton("star", text: "Rate", tint: GalleryTheme.star, id: "rate-crop") {}
+                .disabled(true)
+                .opacity(0.35)
+            actionButton("checkmark", text: store.working ? "Saving" : "Save", tint: GalleryTheme.keep, id: "save-crop") {
+                guard let crop else { return }
+                Task {
+                    if await store.saveCrop(crop, for: asset) { self.crop = nil }
+                }
+            }
+            .disabled(!cropReady)
+            .opacity(cropReady ? 1 : 0.4)
+        }
+        .disabled(store.working)
+        .padding(.horizontal, 16)
+        .padding(.top, 2)
+    }
+
+    private func beginCrop(_ asset: PHAsset) {
+        guard asset.supportsCrop, asset.pixelWidth > 0, asset.pixelHeight > 0 else { return }
+        cropReady = false
+        crop = CropSession(assetID: asset.localIdentifier,
+                           sourceSize: CGSize(width: asset.pixelWidth, height: asset.pixelHeight))
     }
 
     private func actionButton(_ symbol: String, text: String, tint: Color, id: String,
