@@ -1,0 +1,298 @@
+import AVKit
+import Photos
+import SwiftUI
+
+enum GalleryTheme {
+    static let canvas = Color(red: 0.075, green: 0.073, blue: 0.065)
+    static let surface = Color(red: 0.15, green: 0.145, blue: 0.13)
+    static let ink = Color(red: 0.97, green: 0.95, blue: 0.90)
+    static let secondary = Color(red: 0.79, green: 0.76, blue: 0.70)
+    static let keep = Color(red: 0.71, green: 0.87, blue: 0.66)
+    static let delete = Color(red: 1, green: 0.62, blue: 0.53)
+    static let star = Color(red: 0.99, green: 0.79, blue: 0.45)
+}
+
+enum CardPanel {
+    case none, rating, details
+}
+
+struct ReviewCard: View {
+    let asset: PHAsset
+    let fullscreen: Bool
+    let disabled: Bool
+    let stars: Int
+    @Binding var panel: CardPanel
+    let expand: () -> Void
+    let decide: (ReviewLedger.Action, UIImage?) -> Void
+    let rate: (Int) -> Void
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @GestureState private var offset: CGFloat = 0
+    @State private var photo: UIImage?
+    @State private var player: AVPlayer?
+    @State private var looper: AVPlayerLooper?
+    @State private var muted = true
+    @State private var playing = true
+    @State private var loadingFailed = false
+    @State private var badges: [String] = []
+    @State private var details: [String] = []
+    @State private var reload = 0
+
+    var body: some View {
+        GeometryReader { geometry in
+            let threshold = min(110, geometry.size.width * 0.24)
+            ZStack {
+                Rectangle().fill(fullscreen ? .black : GalleryTheme.surface)
+
+                media
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    .accessibilityHidden(true)
+
+                Button(action: expand) {
+                    Rectangle().fill(.clear).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(fullscreen ? "Close full screen" : "Open full screen")
+                .accessibilityIdentifier("media")
+                .accessibilityAction(named: Text("Keep")) { if !disabled { decide(.kept, photo) } }
+                .accessibilityAction(named: Text("Queue for deletion")) { if !disabled { decide(.queued, photo) } }
+                .highPriorityGesture(
+                    DragGesture(minimumDistance: 16)
+                        .updating($offset) { value, state, _ in
+                            if !disabled && abs(value.translation.width) > abs(value.translation.height) {
+                                state = value.translation.width
+                            }
+                        }
+                        .onEnded { value in
+                            guard !disabled, abs(value.translation.width) > abs(value.translation.height) * 1.2,
+                                  abs(value.translation.width) >= threshold else { return }
+                            decide(value.translation.width > 0 ? .kept : .queued, photo)
+                        }
+                )
+                .disabled(disabled)
+
+                chrome
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+
+                if offset.magnitude > 16 {
+                    let isKeep = offset > 0
+                    Label(isKeep ? "Keep" : "Queue deletion",
+                          systemImage: isKeep ? "checkmark" : "xmark")
+                        .font(.headline)
+                        .foregroundStyle(GalleryTheme.canvas)
+                        .padding(.horizontal, 15)
+                        .padding(.vertical, 9)
+                        .background(isKeep ? GalleryTheme.keep : GalleryTheme.delete, in: Capsule())
+                        .opacity(min(1, offset.magnitude / threshold))
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .clipShape(RoundedRectangle(cornerRadius: fullscreen ? 0 : 25))
+            .overlay {
+                if !fullscreen {
+                    RoundedRectangle(cornerRadius: 25)
+                        .strokeBorder(.white.opacity(0.13))
+                        .allowsHitTesting(false)
+                }
+            }
+            .rotationEffect(.degrees(reduceMotion || fullscreen ? 0 : Double(offset / 25)))
+            .offset(x: reduceMotion ? 0 : offset * (fullscreen ? 0.13 : 0.64))
+            .animation(reduceMotion ? nil : .spring(response: 0.27, dampingFraction: 0.79), value: offset == 0)
+        }
+        .task(id: reload) { await load() }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active && playing { player?.play() }
+            else { player?.pause() }
+        }
+        .onDisappear {
+            player?.pause()
+            looper = nil
+        }
+    }
+
+    @ViewBuilder private var media: some View {
+        if let player {
+            NativeVideo(player: player).allowsHitTesting(false)
+        } else if let photo {
+            Image(uiImage: photo).resizable().scaledToFit()
+        } else if !loadingFailed {
+            ProgressView().tint(GalleryTheme.ink)
+        }
+    }
+
+    private var chrome: some View {
+        VStack {
+            HStack(alignment: .top) {
+                if !badges.isEmpty {
+                    ViewThatFits(in: .horizontal) {
+                        HStack(spacing: 5) { ForEach(badges, id: \.self) { badge($0) } }
+                        VStack(alignment: .leading, spacing: 5) { ForEach(badges, id: \.self) { badge($0) } }
+                    }
+                }
+                Spacer(minLength: 4)
+                Button {
+                    changePanel(panel == .details ? (fullscreen ? .rating : .none) : .details)
+                } label: {
+                    Image(systemName: panel == .details ? "exclamationmark.circle.fill" : "exclamationmark.circle")
+                        .font(.title2)
+                        .frame(width: 46, height: 46)
+                        .background(.black.opacity(0.76), in: Circle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(panel == .details ? "Hide metadata" : "Show metadata")
+                .accessibilityIdentifier("metadata")
+            }
+            .padding(12)
+
+            Spacer(minLength: 8)
+            if loadingFailed {
+                Button {
+                    loadingFailed = false
+                    reload += 1
+                } label: {
+                    Label("Media unavailable · Retry", systemImage: "arrow.clockwise")
+                        .font(.subheadline)
+                        .padding(12)
+                        .background(.black.opacity(0.86), in: Capsule())
+                }
+                .buttonStyle(.plain)
+                Spacer(minLength: 8)
+            }
+            VStack(alignment: .leading, spacing: 10) {
+                if player != nil {
+                    HStack(spacing: 6) {
+                        videoButton(playing ? "pause.fill" : "play.fill",
+                                    label: playing ? "Pause video" : "Play video") {
+                            playing.toggle()
+                            if playing { player?.play() } else { player?.pause() }
+                        }
+                        videoButton(muted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                                    label: muted ? "Unmute video" : "Mute video") {
+                            muted.toggle()
+                            player?.isMuted = muted
+                        }
+                    }
+                }
+                if panel == .rating {
+                    rating.transition(panelTransition)
+                }
+                if panel == .details {
+                    metadata.transition(panelTransition)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 16)
+            .padding(.bottom, panel == .none && player == nil ? 0 : 14)
+            .padding(.top, panel == .none ? 0 : 35)
+            .background(alignment: .bottom) {
+                if panel != .none {
+                    LinearGradient(colors: [.clear, .black.opacity(0.91), .black],
+                                   startPoint: .top, endPoint: .bottom)
+                        .allowsHitTesting(false)
+                }
+            }
+        }
+        .foregroundStyle(GalleryTheme.ink)
+    }
+
+    private var rating: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("Rating").font(.subheadline.weight(.semibold))
+                Spacer()
+                Text(stars == 0 ? "Unrated" : "\(stars) / 5")
+                    .font(.subheadline.monospacedDigit())
+                    .foregroundStyle(GalleryTheme.secondary)
+                    .accessibilityHidden(true)
+            }
+            Slider(value: Binding(get: { Double(stars) }, set: { rate(Int($0)) }), in: 0...5, step: 1)
+                .tint(GalleryTheme.star)
+                .accessibilityLabel("Rating")
+                .accessibilityValue(stars == 0 ? "Unrated" : "\(stars) out of 5")
+                .accessibilityIdentifier("rating")
+        }
+        .disabled(disabled)
+    }
+
+    private var metadata: some View {
+        VStack(alignment: .leading, spacing: 3) {
+            ForEach(Array(details.enumerated()), id: \.offset) { index, value in
+                Text(value)
+                    .font(index == 0 ? .subheadline.weight(.semibold) : .footnote)
+                    .foregroundStyle(index == 0 ? GalleryTheme.ink : GalleryTheme.secondary)
+                    .lineLimit(index == 0 ? 2 : 1)
+                    .textSelection(.enabled)
+            }
+        }
+        .accessibilityIdentifier("media-details")
+    }
+
+    private func badge(_ title: String) -> some View {
+        Text(title)
+            .font(.caption.weight(.semibold))
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(.black.opacity(0.78), in: Capsule())
+    }
+
+    private func videoButton(_ icon: String, label: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon)
+                .font(.footnote.weight(.semibold))
+                .frame(width: 44, height: 44)
+                .background(.black.opacity(0.76), in: Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+
+    private var panelTransition: AnyTransition {
+        reduceMotion ? .identity : .move(edge: .bottom).combined(with: .opacity)
+    }
+
+    private func changePanel(_ next: CardPanel) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) { panel = next }
+    }
+
+    private func load() async {
+        badges = asset.badges
+        details = asset.details
+        if asset.mediaType == .video {
+            guard let item = await PhotosMedia.video(asset), !Task.isCancelled else {
+                if !Task.isCancelled { loadingFailed = true }
+                return
+            }
+            let video = AVQueuePlayer()
+            looper = AVPlayerLooper(player: video, templateItem: item)
+            video.isMuted = muted
+            player = video
+            if scenePhase == .active && playing { video.play() }
+        } else {
+            let image = await PhotosMedia.image(asset, edge: 2048, download: true)
+            guard !Task.isCancelled else { return }
+            photo = image
+            loadingFailed = image == nil
+        }
+    }
+}
+
+struct AssetThumbnail: View {
+    let asset: PHAsset
+    @State private var image: UIImage?
+
+    var body: some View {
+        Color.clear.overlay {
+            if let image { Image(uiImage: image).resizable().scaledToFill() }
+            else { Image(systemName: asset.mediaType == .video ? "video" : "photo").foregroundStyle(GalleryTheme.secondary) }
+        }
+        .background(GalleryTheme.surface)
+        .clipped()
+        .task(id: asset.fingerprint) {
+            let result = await PhotosMedia.image(asset, edge: 168, download: false)
+            if !Task.isCancelled { image = result }
+        }
+        .accessibilityHidden(true)
+    }
+}

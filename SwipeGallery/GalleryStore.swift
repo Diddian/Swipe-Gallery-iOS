@@ -1,0 +1,239 @@
+import Photos
+import SwiftUI
+
+@MainActor
+final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver {
+    @Published private(set) var status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    @Published private(set) var deck: [PHAsset] = []
+    @Published private(set) var current: PHAsset?
+    @Published private(set) var ledger = ReviewLedger()
+    @Published private(set) var working = false
+    @Published private(set) var loaded = false
+    @Published var message: String?
+
+    private var assets: PHFetchResult<PHAsset>?
+    private var cursor = 0
+    private var archive: URL?
+    private let similarity = PhotoSimilarity()
+    private var observing = false
+
+    var canRead: Bool { status == .authorized || status == .limited }
+
+    func open() {
+        status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        if archive == nil && !loaded {
+            do {
+                let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                       appropriateFor: nil, create: true)
+                    .appendingPathComponent("Swipe Gallery", isDirectory: true)
+                try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+                var directory = root
+                var values = URLResourceValues()
+                values.isExcludedFromBackup = true
+                try directory.setResourceValues(values)
+                let file = root.appendingPathComponent("reviews.json")
+                if FileManager.default.fileExists(atPath: file.path) {
+                    ledger = try JSONDecoder().decode(ReviewLedger.self, from: Data(contentsOf: file))
+                }
+                archive = file
+            } catch {
+                message = "Swipe Gallery could not read its review history. Decisions are paused to protect it."
+            }
+        }
+        if canRead && !observing {
+            PHPhotoLibrary.shared().register(self)
+            observing = true
+        }
+        if !canRead && observing {
+            PHPhotoLibrary.shared().unregisterChangeObserver(self)
+            observing = false
+        }
+        refresh()
+        loaded = true
+    }
+
+    func authorize() async {
+        _ = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+        open()
+    }
+
+    nonisolated func photoLibraryDidChange(_ changeInstance: PHChange) {
+        Task { @MainActor [weak self] in self?.refresh() }
+    }
+
+    func select(_ asset: PHAsset) {
+        guard deck.contains(where: { $0.localIdentifier == asset.localIdentifier }) else { return }
+        current = asset
+    }
+
+    func decide(_ action: ReviewLedger.Action, asset: PHAsset, image: UIImage?) async {
+        guard !working, !Task.isCancelled,
+              current?.localIdentifier == asset.localIdentifier, let archive else {
+            if self.archive == nil { openStorageError() }
+            return
+        }
+        working = true
+        defer { working = false }
+        let thumbnail: UIImage?
+        if let image { thumbnail = image } else {
+            thumbnail = await PhotosMedia.image(asset, edge: 150, download: false)
+        }
+        var update = ledger
+        update.record(action, for: asset.localIdentifier, thumbnail: PhotosMedia.preview(thumbnail))
+        guard save(update, to: archive) else { return }
+        deck.removeAll { $0.localIdentifier == asset.localIdentifier }
+        refill()
+        current = deck.first
+    }
+
+    func undo() {
+        guard !working, let target = ledger.undoTarget, let archive else { return }
+        if target.action == .deleted {
+            message = "Recover this item in Photos under Recently Deleted, then return to Swipe Gallery."
+            return
+        }
+        guard let asset = find([target.assetID]).first else {
+            message = "This item is no longer available in the accessible Photos library."
+            return
+        }
+        var update = ledger
+        update.record(.returned, for: target.assetID)
+        guard save(update, to: archive) else { return }
+        deck.removeAll { $0.localIdentifier == target.assetID }
+        deck.insert(asset, at: 0)
+        current = asset
+    }
+
+    func rate(_ stars: Int, for asset: PHAsset) {
+        guard !working, let archive else {
+            if self.archive == nil { openStorageError() }
+            return
+        }
+        var update = ledger
+        update.rate(asset.localIdentifier, stars: stars)
+        _ = save(update, to: archive)
+    }
+
+    func pendingAssets() -> [PHAsset] {
+        find(ledger.pending)
+    }
+
+    func returnPending(_ asset: PHAsset) {
+        guard !working, ledger.decisions[asset.localIdentifier] == .queued, let archive else { return }
+        var update = ledger
+        update.record(.returned, for: asset.localIdentifier)
+        guard save(update, to: archive) else { return }
+        refresh()
+    }
+
+    func emptyQueue() async {
+        guard !working, !ledger.pending.isEmpty, let archive else { return }
+        let requestIDs = ledger.pending
+        let targets = find(requestIDs)
+        if !targets.isEmpty && targets.count != requestIDs.count {
+            message = "Some queued items are unavailable. Review the accessible items or grant Photos access before deleting."
+            return
+        }
+        guard !targets.isEmpty else {
+            message = "No queued items are accessible. Check your Photos access or clear the unavailable entries."
+            return
+        }
+        working = true
+        defer { working = false }
+        do {
+            try await PHPhotoLibrary.shared().performChanges {
+                PHAssetChangeRequest.deleteAssets(targets as NSArray)
+            }
+            var update = ledger
+            for id in requestIDs { update.record(.deleted, for: id) }
+            _ = save(update, to: archive, afterDeletion: true)
+            refresh()
+        } catch {
+            if (error as NSError).code != NSUserCancelledError {
+                message = "Photos did not confirm the deletion. The items are still queued."
+            }
+        }
+    }
+
+    func clearUnavailable() {
+        guard !working, let archive else { return }
+        let visible = Set(pendingAssets().map(\.localIdentifier))
+        var update = ledger
+        for id in ledger.pending where !visible.contains(id) { update.record(.unavailable, for: id) }
+        _ = save(update, to: archive)
+    }
+
+    func similar(to anchor: PHAsset) async -> [PHAsset] {
+        guard anchor.mediaType == .image, let date = anchor.creationDate else { return [] }
+        let nearby = deck.filter { asset in
+            guard asset.mediaType == .image, let captured = asset.creationDate else { return false }
+            return abs(captured.timeIntervalSince(date)) <= 900 && asset.localIdentifier != anchor.localIdentifier
+        }
+        let candidates = Array(nearby.prefix(12))
+        guard !candidates.isEmpty else { return [] }
+        var images: [String: UIImage] = [:]
+        for asset in [anchor] + candidates {
+            if Task.isCancelled { return [] }
+            images[asset.fingerprint] = await PhotosMedia.image(asset, edge: 256, download: false)
+        }
+        let matchedKeys = await similarity.matches(anchor: anchor.fingerprint,
+                                                  candidates: candidates.map(\.fingerprint), previews: images)
+        let matches = candidates.filter { matchedKeys.contains($0.fingerprint) }
+        return matches.isEmpty ? [] : [anchor] + matches
+    }
+
+    private func refresh() {
+        guard canRead else { assets = nil; deck = []; current = nil; return }
+        let preferredID = current?.localIdentifier
+        let options = PHFetchOptions()
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        options.includeAllBurstAssets = true
+        assets = PHAsset.fetchAssets(with: options)
+        cursor = 0
+        deck = []
+        if let preferredID, let existing = find([preferredID]).first, ledger.decisions[preferredID] == nil {
+            deck.append(existing)
+        }
+        refill()
+        current = deck.first
+    }
+
+    private func refill() {
+        guard let assets else { return }
+        var included = Set(deck.map(\.localIdentifier))
+        while deck.count < 24 && cursor < assets.count {
+            let asset = assets.object(at: cursor)
+            cursor += 1
+            if (asset.mediaType == .image || asset.mediaType == .video),
+               ledger.decisions[asset.localIdentifier] == nil, included.insert(asset.localIdentifier).inserted {
+                deck.append(asset)
+            }
+        }
+    }
+
+    private func find(_ ids: [String]) -> [PHAsset] {
+        guard canRead, !ids.isEmpty else { return [] }
+        let result = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: nil)
+        return (0..<result.count).map { result.object(at: $0) }
+    }
+
+    private func save(_ update: ReviewLedger, to file: URL, afterDeletion: Bool = false) -> Bool {
+        do {
+            try JSONEncoder().encode(update).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            ledger = update
+            return true
+        } catch {
+            if afterDeletion {
+                ledger = update
+                message = "Photos moved the items to Recently Deleted, but review history could not be saved."
+            } else {
+                message = "The change could not be saved. Check your available storage and try again."
+            }
+            return false
+        }
+    }
+
+    private func openStorageError() {
+        message = "Swipe Gallery cannot write its review history. Reopen the app to try again."
+    }
+}
