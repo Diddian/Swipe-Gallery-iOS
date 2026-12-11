@@ -56,6 +56,25 @@ private struct GalleryView: View {
     }
 
     var body: some View {
+        completionContent
+            .sheet(item: $sheet) { route in
+                GallerySheetView(route: route, store: store)
+            }
+            .confirmationDialog("Rate selected items", isPresented: $showBatchRating, titleVisibility: .visible) {
+                ForEach(1...5, id: \.self) { stars in
+                    Button(stars == 1 ? "1 star" : "\(stars) stars") { rateSelection(stars) }
+                }
+                Button("Clear ratings") { rateSelection(0) }
+            }
+            .alert("Swipe Gallery", isPresented: Binding(get: { sheet == nil && store.message != nil },
+                                                           set: { if !$0 { store.message = nil } })) {
+                Button("OK") { store.message = nil }
+            } message: {
+                Text(store.message ?? "")
+            }
+    }
+
+    private var galleryLayout: some View {
         VStack(spacing: fullscreen ? 5 : 12) {
             header.disabled(store.working)
 
@@ -82,6 +101,10 @@ private struct GalleryView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background((fullscreen ? Color.black : GalleryTheme.canvas).ignoresSafeArea())
         .foregroundStyle(GalleryTheme.ink)
+    }
+
+    private var observedGallery: some View {
+        galleryLayout
         .task { store.open() }
         .task(id: comparisonAnchor?.fingerprint) {
             guard let anchor = comparisonAnchor else { return }
@@ -108,6 +131,10 @@ private struct GalleryView: View {
             if comparison.count < 2 { comparison = [] }
         }
         .onChange(of: store.library) { _, _ in reconcileLibrary() }
+    }
+
+    private var completionContent: some View {
+        observedGallery
         .onChange(of: crop?.assetID) { _, id in
             if id == nil { cropInput = nil }
         }
@@ -129,21 +156,6 @@ private struct GalleryView: View {
             Button("Not now", role: .cancel) {}
         } message: {
             Text("Only the \(completionIDs.count) items marked for deletion will be moved to Recently Deleted. Kept items stay in Photos.")
-        }
-        .sheet(item: $sheet) { route in
-            GallerySheetView(route: route, store: store)
-        }
-        .confirmationDialog("Rate selected items", isPresented: $showBatchRating, titleVisibility: .visible) {
-            ForEach(1...5, id: \.self) { stars in
-                Button(stars == 1 ? "1 star" : "\(stars) stars") { rateSelection(stars) }
-            }
-            Button("Clear ratings") { rateSelection(0) }
-        }
-        .alert("Swipe Gallery", isPresented: Binding(get: { sheet == nil && store.message != nil },
-                                                       set: { if !$0 { store.message = nil } })) {
-            Button("OK") { store.message = nil }
-        } message: {
-            Text(store.message ?? "")
         }
     }
 

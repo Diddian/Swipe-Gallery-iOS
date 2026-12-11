@@ -4,12 +4,17 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 build_dir="${BUILD_DIR:-$PWD/build}"
 output_dir="${1:-$build_dir}"
-mkdir -p "$output_dir"
+mkdir -p "$build_dir" "$output_dir"
+build_dir="$(cd "$build_dir" && pwd)"
 output_dir="$(cd "$output_dir" && pwd)"
 
-xcodebuild -project SwipeGallery.xcodeproj -scheme SwipeGallery -configuration Release \
-  -destination 'generic/platform=iOS' -derivedDataPath "$build_dir/DerivedData" \
-  CODE_SIGNING_ALLOWED=NO ENABLE_DEBUG_DYLIB=NO ARCHS=arm64 build
+# A target/SDK build does not depend on Xcode's device destination registry.
+# Keep the existing deployment target and IPA output layout.
+xcodebuild -project SwipeGallery.xcodeproj -target SwipeGallery -configuration Release \
+  -arch arm64 -sdk iphoneos -jobs 2 \
+  "SYMROOT=$build_dir/DerivedData/Build/Products" \
+  "OBJROOT=$build_dir/DerivedData/Build/Intermediates.noindex" \
+  CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= ENABLE_DEBUG_DYLIB=NO build
 
 app="$build_dir/DerivedData/Build/Products/Release-iphoneos/SwipeGallery.app"
 test "$(lipo -archs "$app/SwipeGallery")" = arm64
