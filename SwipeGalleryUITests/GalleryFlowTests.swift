@@ -76,6 +76,9 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertTrue(crop.waitForExistence(timeout: 5))
         crop.tap()
         let ratio = app.buttons["crop-ratio"]
+        XCTAssertTrue(ratio.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(app.sliders["rating"].exists)
+        XCTAssertFalse(media.exists)
         XCTAssertEqual(ratio.value as? String, "3:2")
         XCTAssertFalse(app.buttons["rate-crop"].isEnabled)
         ratio.tap()
@@ -123,6 +126,14 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertFalse(app.buttons["keep"].exists)
         tiles.firstMatch.tap()
         XCTAssertTrue(media.waitForExistence(timeout: 5))
+        media.tap()
+        XCTAssertTrue(rating.waitForExistence(timeout: 5))
+        crop.tap()
+        XCTAssertTrue(ratio.waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(rating.exists)
+        app.buttons["cancel-crop"].tap()
+        XCTAssertTrue(media.waitForExistence(timeout: 5))
+        app.buttons.matching(NSPredicate(format: "label == %@", "Close full screen")).firstMatch.tap()
         app.buttons["Back to gallery"].tap()
 
         tiles.firstMatch.press(forDuration: 0.6)
@@ -133,6 +144,8 @@ final class GalleryFlowTests: XCTestCase {
         let progress = app.staticTexts["batch-crop-progress"]
         XCTAssertTrue(progress.waitForExistence(timeout: 5))
         XCTAssertEqual(progress.label, "Crop 1 of 2")
+        XCTAssertTrue(ratio.waitForExistence(timeout: 5))
+        XCTAssertFalse(rating.exists)
         let batchSave = app.buttons["save-crop"]
         expectation(for: enabled, evaluatedWith: batchSave)
         waitForExpectations(timeout: 20)

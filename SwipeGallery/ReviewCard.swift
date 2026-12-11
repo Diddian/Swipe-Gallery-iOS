@@ -76,6 +76,7 @@ struct ReviewCard: View {
 
                 chrome
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                    .zIndex(1)
 
                 if offset.magnitude > 16 {
                     let isKeep = offset > 0

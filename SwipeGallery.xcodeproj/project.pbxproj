@@ -225,7 +225,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				ENABLE_DEBUG_DYLIB = NO;
 				INFOPLIST_FILE = SwipeGallery/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (
@@ -244,7 +244,7 @@
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_IDENTITY = "iPhone Developer";
-				CURRENT_PROJECT_VERSION = 4;
+				CURRENT_PROJECT_VERSION = 5;
 				ENABLE_DEBUG_DYLIB = NO;
 				INFOPLIST_FILE = SwipeGallery/Info.plist;
 				LD_RUNPATH_SEARCH_PATHS = (

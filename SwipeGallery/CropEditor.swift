@@ -15,7 +15,8 @@ struct CropControl: View {
             .padding(.horizontal, 12)
             .frame(minWidth: 46, minHeight: 46)
             .foregroundStyle(GalleryTheme.ink)
-            .galleryGlass(in: Capsule(), interactive: true)
+            .galleryGlass(in: Capsule())
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(ratio == nil ? "Crop photo" : "Next crop ratio")
@@ -31,6 +32,7 @@ struct CropEditor: View {
 
     @State private var image: UIImage?
     @State private var failed = false
+    @State private var preparationFailed = false
     @State private var reload = 0
     @State private var gestureOrigin: CropPlacement?
 
@@ -80,26 +82,52 @@ struct CropEditor: View {
 
                 CropControl(ratio: session.ratioLabel) { session.cycleRatio() }
                     .padding(12)
+                    .zIndex(2)
+
+                if image != nil && preparationFailed {
+                    Button("Retry preparing photo") {
+                        preparationFailed = false
+                        reload += 1
+                    }
+                    .buttonStyle(.bordered)
+                    .padding(12)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                }
             }
         }
         .clipShape(RoundedRectangle(cornerRadius: 25))
         .task(id: reload) {
+            // Restore the original preview path. Editing input can take much longer
+            // (for example with iCloud photos), and must not gate entry into Crop.
+            prepared = nil
+            if image == nil {
+                let preview = await PhotosMedia.image(asset, edge: 2048, download: true)
+                guard !Task.isCancelled else { return }
+                if let preview, preview.size.width > 0, preview.size.height > 0 {
+                    session.sourceSize = preview.size
+                    image = preview
+                }
+            }
+
             guard let preparation = await PhotosMedia.prepareCrop(asset), !Task.isCancelled else {
-                if !Task.isCancelled { failed = true }
+                if !Task.isCancelled {
+                    failed = image == nil
+                    preparationFailed = image != nil
+                }
                 return
             }
-            // Preview the same editing input that Save uses.
-            let photo: UIImage?
-            if let display = preparation.input.displaySizeImage {
-                photo = display
-            } else {
-                photo = await PhotosMedia.image(asset, edge: 2048, download: true)
-            }
             guard !Task.isCancelled, session.assetID == asset.localIdentifier else { return }
-            if let photo, photo.size.width > 0, photo.size.height > 0 {
-                session.sourceSize = photo.size
-                image = photo
+            // When available, use the display image paired with the full-size input.
+            // Do not enable Save until an actual editable input and preview exist.
+            if let display = preparation.input.displaySizeImage,
+               display.size.width > 0, display.size.height > 0 {
+                session.sourceSize = display.size
+                image = display
+            }
+            if image != nil {
                 prepared = preparation
+                preparationFailed = false
+                failed = false
             } else {
                 failed = true
             }

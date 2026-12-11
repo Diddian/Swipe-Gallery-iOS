@@ -122,8 +122,8 @@ private struct GalleryView: View {
                 comparison = []
                 comparisonAnchor = route == .review ? displayedAsset : nil
             }
-            panel = fullscreen ? .rating : .none
             if crop?.assetID != displayedAsset?.localIdentifier { crop = nil }
+            panel = crop == nil && fullscreen ? .rating : .none
             if displayedAsset == nil { fullscreen = false }
         }
         .onChange(of: store.deck.map(\.localIdentifier)) { _, visible in
@@ -449,7 +449,11 @@ private struct GalleryView: View {
     }
 
     private func beginCrop(_ asset: PHAsset) {
-        guard asset.supportsCrop, asset.pixelWidth > 0, asset.pixelHeight > 0 else { return }
+        guard !store.working, asset.supportsCrop, asset.pixelWidth > 0, asset.pixelHeight > 0 else {
+            store.message = "This photo is not currently editable."
+            return
+        }
+        panel = .none
         cropInput = nil
         crop = CropSession(assetID: asset.localIdentifier,
                            sourceSize: CGSize(width: asset.pixelWidth, height: asset.pixelHeight))
