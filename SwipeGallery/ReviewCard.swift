@@ -35,6 +35,7 @@ struct ReviewCard: View {
     @State private var looper: AVPlayerLooper?
     @State private var muted = true
     @State private var playing = true
+    @State private var scrubTime: Double?
     @State private var loadingFailed = false
     @State private var badges: [String] = []
     @State private var details: [String] = []
@@ -104,7 +105,7 @@ struct ReviewCard: View {
         }
         .task(id: reload) { await load() }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active && playing { player?.play() }
+            if phase == .active && playing && scrubTime == nil { player?.play() }
             else { player?.pause() }
         }
         .onDisappear {
@@ -168,7 +169,7 @@ struct ReviewCard: View {
                             videoButton(playing ? "pause.fill" : "play.fill",
                                         label: playing ? "Pause video" : "Play video") {
                                 playing.toggle()
-                                if playing { player?.play() } else { player?.pause() }
+                                if playing && scenePhase == .active && scrubTime == nil { player?.play() } else { player?.pause() }
                             }
                             videoButton(muted ? "speaker.slash.fill" : "speaker.wave.2.fill",
                                         label: muted ? "Unmute video" : "Mute video") {
@@ -181,6 +182,9 @@ struct ReviewCard: View {
                             CropControl(ratio: nil, action: crop).disabled(disabled)
                         }
                     }
+                }
+                if let player {
+                    videoTimeline(player)
                 }
                 if panel == .rating {
                     rating.transition(panelTransition)
@@ -202,6 +206,61 @@ struct ReviewCard: View {
             }
         }
         .foregroundStyle(GalleryTheme.ink)
+    }
+
+    private func videoTimeline(_ player: AVPlayer) -> some View {
+        TimelineView(.periodic(from: .now, by: 0.25)) { _ in
+            let itemDuration = player.currentItem?.duration.seconds ?? 0
+            let duration = itemDuration.isFinite && itemDuration > 0 ? itemDuration : asset.duration
+            if duration.isFinite && duration > 0 {
+                let time = clampedVideoTime(player.currentTime().seconds, duration: duration)
+                let value = clampedVideoTime(scrubTime ?? time, duration: duration)
+                VStack(spacing: 0) {
+                    Slider(value: Binding(get: {
+                        clampedVideoTime(scrubTime ?? player.currentTime().seconds, duration: duration)
+                    }, set: { seconds in
+                        let target = clampedVideoTime(seconds, duration: duration)
+                        if scrubTime != nil { scrubTime = target }
+                        player.seek(to: CMTime(seconds: target, preferredTimescale: 600))
+                    }), in: 0...duration, onEditingChanged: { editing in
+                        if editing {
+                            scrubTime = clampedVideoTime(player.currentTime().seconds, duration: duration)
+                            player.pause()
+                        } else {
+                            if let target = scrubTime {
+                                player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
+                                            toleranceBefore: .zero, toleranceAfter: .zero)
+                            }
+                            scrubTime = nil
+                            if playing && scenePhase == .active { player.play() }
+                        }
+                    })
+                    .tint(GalleryTheme.ink)
+                    .accessibilityLabel("Video playback position")
+                    .accessibilityValue("\(videoTimeLabel(value)) of \(videoTimeLabel(duration))")
+                    .accessibilityIdentifier("video-scrubber")
+                    HStack {
+                        Text(videoTimeLabel(value))
+                        Spacer()
+                        Text(videoTimeLabel(duration))
+                    }
+                    .font(.caption2.monospacedDigit())
+                    .accessibilityHidden(true)
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(.black.opacity(0.76), in: RoundedRectangle(cornerRadius: 12))
+                .disabled(disabled)
+            }
+        }
+    }
+
+    private func clampedVideoTime(_ seconds: Double, duration: Double) -> Double {
+        seconds.isFinite ? min(duration, max(0, seconds)) : 0
+    }
+
+    private func videoTimeLabel(_ seconds: Double) -> String {
+        Duration.seconds(seconds).formatted(.time(pattern: .minuteSecond))
     }
 
     private var rating: some View {

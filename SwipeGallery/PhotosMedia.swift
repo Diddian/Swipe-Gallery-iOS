@@ -54,6 +54,11 @@ extension PHAsset {
     }
 }
 
+struct CropPreparation {
+    let fingerprint: String
+    let input: PHContentEditingInput
+}
+
 @MainActor
 enum PhotosMedia {
     static let manager = PHCachingImageManager()
@@ -63,21 +68,33 @@ enum PhotosMedia {
         options.deliveryMode = .highQualityFormat
         options.resizeMode = .fast
         options.isNetworkAccessAllowed = download
-        return await request { complete in
+        return await request({ complete in
             manager.requestImage(for: asset, targetSize: CGSize(width: edge, height: edge),
                                  contentMode: .aspectFit, options: options) { image, info in
                 guard info?[PHImageResultIsDegradedKey] as? Bool != true else { return }
                 complete(image)
             }
-        }
+        }, cancel: { manager.cancelImageRequest($0) })
     }
 
     static func video(_ asset: PHAsset) async -> AVPlayerItem? {
         let options = PHVideoRequestOptions()
         options.isNetworkAccessAllowed = true
-        return await request { complete in
+        return await request({ complete in
             manager.requestPlayerItem(forVideo: asset, options: options) { item, _ in complete(item) }
-        }
+        }, cancel: { manager.cancelImageRequest($0) })
+    }
+
+    static func prepareCrop(_ asset: PHAsset) async -> CropPreparation? {
+        let options = PHContentEditingInputRequestOptions()
+        options.isNetworkAccessAllowed = true
+        // Edit the current rendered version, including any previous Photos edits.
+        options.canHandleAdjustmentData = { _ in false }
+        let input: PHContentEditingInput? = await request({ complete in
+            asset.requestContentEditingInput(with: options) { input, _ in complete(input) }
+        }, cancel: { asset.cancelContentEditingInputRequest($0) })
+        guard let input, input.fullSizeImageURL != nil, !Task.isCancelled else { return nil }
+        return CropPreparation(fingerprint: asset.fingerprint, input: input)
     }
 
     static func preview(_ image: UIImage?) -> Data? {
@@ -101,10 +118,11 @@ enum PhotosMedia {
         return nil
     }
 
-    private static func request<Value>(
-        _ start: (@escaping @Sendable (Value?) -> Void) -> PHImageRequestID
+    private static func request<Value, RequestID>(
+        _ start: (@escaping @Sendable (Value?) -> Void) -> RequestID,
+        cancel: @escaping (RequestID) -> Void
     ) async -> Value? {
-        let pending = MediaRequest<Value>()
+        let pending = MediaRequest<Value, RequestID>()
         return await withTaskCancellationHandler {
             await withCheckedContinuation { continuation in
                 guard !Task.isCancelled else { continuation.resume(returning: nil); return }
@@ -115,7 +133,7 @@ enum PhotosMedia {
             }
         } onCancel: {
             Task { @MainActor in
-                if let id = pending.id { manager.cancelImageRequest(id) }
+                if let id = pending.id { cancel(id) }
                 pending.finish(nil)
             }
         }
@@ -123,13 +141,14 @@ enum PhotosMedia {
 }
 
 @MainActor
-private final class MediaRequest<Value> {
-    var id: PHImageRequestID?
+private final class MediaRequest<Value, RequestID> {
+    var id: RequestID?
     var continuation: CheckedContinuation<Value?, Never>?
 
     func finish(_ value: Value?) {
         continuation?.resume(returning: value)
         continuation = nil
+        id = nil
     }
 }
 

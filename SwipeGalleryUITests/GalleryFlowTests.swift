@@ -98,7 +98,10 @@ final class GalleryFlowTests: XCTestCase {
         cropPreview.lifetime = .keepAlways
         add(cropPreview)
 
-        app.buttons["save-crop"].tap()
+        let saveCrop = app.buttons["save-crop"]
+        expectation(for: enabled, evaluatedWith: saveCrop)
+        waitForExpectations(timeout: 20)
+        saveCrop.tap()
         let modify = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Modify"]
         if modify.waitForExistence(timeout: 4) { modify.tap() }
         XCTAssertTrue(media.waitForExistence(timeout: 20), app.debugDescription)
@@ -130,10 +133,27 @@ final class GalleryFlowTests: XCTestCase {
         let progress = app.staticTexts["batch-crop-progress"]
         XCTAssertTrue(progress.waitForExistence(timeout: 5))
         XCTAssertEqual(progress.label, "Crop 1 of 2")
-        app.buttons["cancel-crop"].tap()
-        XCTAssertEqual(progress.label, "Crop 2 of 2")
+        let batchSave = app.buttons["save-crop"]
+        expectation(for: enabled, evaluatedWith: batchSave)
+        waitForExpectations(timeout: 20)
+        batchSave.tap()
+        if modify.waitForExistence(timeout: 4) { modify.tap() }
+        expectation(for: NSPredicate(format: "label == %@", "Crop 2 of 2"), evaluatedWith: progress)
+        waitForExpectations(timeout: 20)
         app.buttons["cancel-crop"].tap()
         XCTAssertTrue(grid.waitForExistence(timeout: 5))
         XCTAssertFalse(batchCrop.exists)
+
+        app.buttons["Back to review"].tap()
+        XCTAssertTrue(media.waitForExistence(timeout: 5))
+        media.swipeLeft()
+        let deleteConfirmation = app.buttons["Move 1 to Recently Deleted"]
+        XCTAssertTrue(deleteConfirmation.waitForExistence(timeout: 10))
+        app.buttons["Not now"].tap()
+        XCTAssertTrue(queue.waitForExistence(timeout: 5))
+        XCTAssertEqual(queue.value as? String, "1")
+        queue.tap()
+        XCTAssertTrue(app.buttons["Move 1 to Recently Deleted"].waitForExistence(timeout: 5))
+        app.buttons["Done"].tap()
     }
 }

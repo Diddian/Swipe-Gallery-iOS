@@ -1,5 +1,6 @@
 import Photos
 import SwiftUI
+import UniformTypeIdentifiers
 
 @MainActor
 final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver {
@@ -141,42 +142,53 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         return ids.compactMap { byID[$0] }
     }
 
-    func saveCrop(_ crop: CropSession, for asset: PHAsset) async -> Bool {
-        guard !working, asset.supportsCrop, asset.localIdentifier == crop.assetID else { return false }
+    func saveCrop(_ crop: CropSession, for asset: PHAsset, preparation: CropPreparation) async -> Bool {
+        guard !working, asset.localIdentifier == crop.assetID else { return false }
+        guard asset.supportsCrop else {
+            message = "Photos does not allow editing this item."
+            return false
+        }
         guard let archive else {
             openStorageError()
             return false
         }
-        guard let latest = find([crop.assetID]).first, latest.fingerprint == asset.fingerprint else {
+        guard let latest = find([crop.assetID]).first, latest.fingerprint == preparation.fingerprint,
+              latest.fingerprint == asset.fingerprint else {
             message = "This photo changed in Photos. Reopen the crop editor to load the latest version."
             return false
         }
 
         working = true
         defer { working = false }
-        let options = PHContentEditingInputRequestOptions()
-        options.isNetworkAccessAllowed = true
-        options.canHandleAdjustmentData = { _ in false }
-        let input: PHContentEditingInput? = await withCheckedContinuation { continuation in
-            _ = latest.requestContentEditingInput(with: options) { item, _ in
-                continuation.resume(returning: item)
-            }
-        }
-        guard let input, let source = input.fullSizeImageURL else {
+        let input = preparation.input
+        guard let source = input.fullSizeImageURL else {
             message = "Photos could not load the full-size image. Try again when it’s available."
             return false
         }
 
+        var stage = "prepare JPEG"
         do {
             let output = PHContentEditingOutput(contentEditingInput: input)
             let orientation = input.fullSizeImageOrientation
-            let destination = output.renderedContentURL
+            let destination: URL
+            if #available(iOS 26.0, *), output.supportedRenderedContentTypes.contains(.jpeg) {
+                destination = try output.renderedContentURL(for: .jpeg)
+            } else {
+                destination = output.renderedContentURL
+            }
+            stage = "render crop"
             let preview = try await Task.detached(priority: .userInitiated) {
                 try PhotoCropRenderer.render(source: source, orientation: orientation, crop: crop, output: destination)
             }.value
             output.adjustmentData = PHAdjustmentData(formatIdentifier: "com.diddian.swipegallery.crop",
                                                       formatVersion: "1",
                                                       data: try JSONEncoder().encode(crop.selection))
+            guard !Task.isCancelled else { return false }
+            guard find([crop.assetID]).first?.fingerprint == preparation.fingerprint else {
+                message = "This photo changed while rendering. Reopen the crop editor to load the latest version."
+                return false
+            }
+            stage = "save to Photos"
             try await PHPhotoLibrary.shared().performChanges {
                 PHAssetChangeRequest(for: latest).contentEditingOutput = output
             }
@@ -189,8 +201,9 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             refresh()
             return true
         } catch {
-            if (error as NSError).code != NSUserCancelledError {
-                message = "Photos could not save the crop. Your edits are still open so you can try again."
+            let failure = error as NSError
+            if failure.code != NSUserCancelledError {
+                message = "Could not \(stage) (\(failure.domain) \(failure.code)). Your crop is still open; you can retry."
             }
             return false
         }
@@ -208,9 +221,13 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         refresh()
     }
 
-    func emptyQueue() async {
+    func emptyQueue(expectedIDs: Set<String>? = nil) async {
         guard !working, !ledger.pending.isEmpty, let archive else { return }
         let requestIDs = ledger.pending
+        if let expectedIDs, Set(requestIDs) != expectedIDs {
+            message = "The deletion queue changed. Confirm the current queue before deleting."
+            return
+        }
         let targets = find(requestIDs)
         if !targets.isEmpty && targets.count != requestIDs.count {
             message = "Some queued items are unavailable. Review the accessible items or grant Photos access before deleting."

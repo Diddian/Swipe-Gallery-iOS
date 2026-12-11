@@ -28,12 +28,15 @@ private struct GalleryView: View {
     @State private var batch: CropBatch?
     @State private var fullscreen = false
     @State private var crop: CropSession?
-    @State private var cropReady = false
+    @State private var cropInput: CropPreparation?
     @State private var panel: CardPanel = .none
     @State private var comparison: [PHAsset] = []
     @State private var comparisonAnchor: PHAsset?
     @State private var choosingSimilar = false
     @State private var sheet: GallerySheet?
+    @State private var showCompletionPrompt = false
+    @State private var completionPromptShown = false
+    @State private var completionIDs: [String] = []
 
     private var displayedAsset: PHAsset? {
         switch route {
@@ -45,6 +48,11 @@ private struct GalleryView: View {
 
     private var showsActions: Bool {
         route == .grid ? selection != nil : displayedAsset != nil
+    }
+
+    private var reviewCompletionReady: Bool {
+        route == .review && store.loaded && store.canRead && store.current == nil &&
+            !store.ledger.pending.isEmpty && !store.working && sheet == nil && store.message == nil
     }
 
     var body: some View {
@@ -100,6 +108,28 @@ private struct GalleryView: View {
             if comparison.count < 2 { comparison = [] }
         }
         .onChange(of: store.library) { _, _ in reconcileLibrary() }
+        .onChange(of: crop?.assetID) { _, id in
+            if id == nil { cropInput = nil }
+        }
+        .onChange(of: store.current?.localIdentifier) { _, id in
+            if id != nil { completionPromptShown = false }
+        }
+        .onChange(of: store.ledger.pending.isEmpty) { _, empty in
+            if empty { completionPromptShown = false }
+        }
+        .onChange(of: reviewCompletionReady, initial: true) { _, ready in
+            if ready && !completionPromptShown { promptToDeleteReviewedItems() }
+        }
+        .confirmationDialog("Delete reviewed items?", isPresented: $showCompletionPrompt,
+                            titleVisibility: .visible) {
+            Button("Move \(completionIDs.count) to Recently Deleted", role: .destructive) {
+                let ids = Set(completionIDs)
+                Task { await store.emptyQueue(expectedIDs: ids) }
+            }
+            Button("Not now", role: .cancel) {}
+        } message: {
+            Text("Only the \(completionIDs.count) items marked for deletion will be moved to Recently Deleted. Kept items stay in Photos.")
+        }
         .sheet(item: $sheet) { route in
             GallerySheetView(route: route, store: store)
         }
@@ -119,7 +149,7 @@ private struct GalleryView: View {
 
     @ViewBuilder private func card(for asset: PHAsset) -> some View {
         if let session = Binding($crop), session.wrappedValue.assetID == asset.localIdentifier {
-            CropEditor(asset: asset, session: session, ready: $cropReady)
+            CropEditor(asset: asset, session: session, prepared: $cropInput)
                 .id(asset.localIdentifier)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.horizontal, fullscreen ? 0 : 16)
@@ -268,7 +298,7 @@ private struct GalleryView: View {
                     Image(systemName: "checkmark.circle").font(.largeTitle).accessibilityHidden(true)
                     Text("You’re caught up").font(.title2.weight(.semibold))
                     if !store.ledger.pending.isEmpty {
-                        Button("Review deletion queue") { sheet = .queue }.buttonStyle(.bordered)
+                        Button("Delete queued items…", action: promptToDeleteReviewedItems).buttonStyle(.bordered)
                     } else {
                         Text("New photos and videos will appear here.").foregroundStyle(GalleryTheme.secondary)
                     }
@@ -284,6 +314,13 @@ private struct GalleryView: View {
         }
         .defaultScrollAnchor(.center)
         .scrollBounceBehavior(.basedOnSize)
+    }
+
+    private func promptToDeleteReviewedItems() {
+        guard !store.ledger.pending.isEmpty, !store.working else { return }
+        completionIDs = store.ledger.pending.sorted()
+        completionPromptShown = true
+        showCompletionPrompt = true
     }
 
     private var relatedPhotos: some View {
@@ -383,9 +420,9 @@ private struct GalleryView: View {
             .disabled(true)
             .opacity(0.35)
         actionButton("checkmark", text: store.working ? "Saving" : "Save", tint: GalleryTheme.keep, id: "save-crop") {
-            guard let crop else { return }
+            guard let crop, let cropInput else { return }
             Task {
-                if await store.saveCrop(crop, for: asset) {
+                if await store.saveCrop(crop, for: asset, preparation: cropInput) {
                     if batch != nil {
                         advanceBatch()
                     } else {
@@ -395,13 +432,13 @@ private struct GalleryView: View {
                 }
             }
         }
-        .disabled(!cropReady)
-        .opacity(cropReady ? 1 : 0.4)
+        .disabled(cropInput == nil)
+        .opacity(cropInput == nil ? 0.4 : 1)
     }
 
     private func beginCrop(_ asset: PHAsset) {
         guard asset.supportsCrop, asset.pixelWidth > 0, asset.pixelHeight > 0 else { return }
-        cropReady = false
+        cropInput = nil
         crop = CropSession(assetID: asset.localIdentifier,
                            sourceSize: CGSize(width: asset.pixelWidth, height: asset.pixelHeight))
     }
@@ -445,6 +482,7 @@ private struct GalleryView: View {
             selection = nil
             batch = nil
             crop = nil
+            cropInput = nil
             fullscreen = false
         }
     }
@@ -530,6 +568,7 @@ private struct GalleryView: View {
             selection = nil
             batch = nil
             crop = nil
+            cropInput = nil
             fullscreen = false
         } else if route == .card, let inspectedAsset, !store.working {
             if let latest = store.assets(for: [inspectedAsset.localIdentifier]).first {

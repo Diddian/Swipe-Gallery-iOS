@@ -38,7 +38,7 @@ struct PhotoGrid: View {
         return ZStack { AssetThumbnail(asset: asset, edge: 320, download: true) }
             .aspectRatio(1, contentMode: .fit)
             .overlay(alignment: .topLeading) {
-                if decision == .queued || decision == .kept {
+                if selection != nil, decision == .queued || decision == .kept {
                     badge(decision == .queued ? "trash" : "checkmark")
                         .padding(4)
                 }
@@ -76,7 +76,7 @@ struct PhotoGrid: View {
             .accessibilityElement(children: .ignore)
             .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
             .accessibilityLabel("\(video ? "Video" : "Photo"), \(asset.creationLabel)")
-            .accessibilityValue(decision?.label ?? "")
+            .accessibilityValue(selection == nil ? "" : (decision?.label ?? ""))
             .accessibilityIdentifier("grid-item")
             .accessibilityAction { activate(asset) }
             .accessibilityAction(named: Text("Toggle selection")) { select(asset) }

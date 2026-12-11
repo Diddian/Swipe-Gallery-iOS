@@ -27,7 +27,7 @@ struct CropControl: View {
 struct CropEditor: View {
     let asset: PHAsset
     @Binding var session: CropSession
-    @Binding var ready: Bool
+    @Binding var prepared: CropPreparation?
 
     @State private var image: UIImage?
     @State private var failed = false
@@ -84,12 +84,22 @@ struct CropEditor: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: 25))
         .task(id: reload) {
-            let photo = await PhotosMedia.image(asset, edge: 2048, download: true)
-            guard !Task.isCancelled else { return }
+            guard let preparation = await PhotosMedia.prepareCrop(asset), !Task.isCancelled else {
+                if !Task.isCancelled { failed = true }
+                return
+            }
+            // Preview the same editing input that Save uses.
+            let photo: UIImage?
+            if let display = preparation.input.displaySizeImage {
+                photo = display
+            } else {
+                photo = await PhotosMedia.image(asset, edge: 2048, download: true)
+            }
+            guard !Task.isCancelled, session.assetID == asset.localIdentifier else { return }
             if let photo, photo.size.width > 0, photo.size.height > 0 {
                 session.sourceSize = photo.size
                 image = photo
-                ready = true
+                prepared = preparation
             } else {
                 failed = true
             }
