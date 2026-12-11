@@ -22,24 +22,31 @@ enum CropRatio: String, CaseIterable {
 
 struct CropPlacement: Equatable {
     var ratio: CropRatio = .twoThree
+    var landscape = false
     var center = CGPoint(x: 0.5, y: 0.5)
     var zoom: CGFloat = 1
 }
 
 struct CropSession {
     let assetID: String
-    var sourceSize: CGSize
+    let sessionID = UUID()
+    var sourceSize: CGSize {
+        didSet { constrainCenter() }
+    }
     private(set) var placement = CropPlacement()
     private var undoStack: [CropPlacement] = []
 
     init(assetID: String, sourceSize: CGSize) {
         self.assetID = assetID
         self.sourceSize = sourceSize
+        placement.landscape = sourceSize.width >= sourceSize.height
     }
 
     var canUndo: Bool { !undoStack.isEmpty }
+    var canFlipOrientation: Bool { placement.ratio != .original && placement.ratio != .square }
+    var orientationLabel: String { placement.landscape ? "Landscape" : "Portrait" }
     var ratioSides: (width: Int, height: Int)? {
-        placement.ratio.sides(landscape: sourceSize.width >= sourceSize.height)
+        placement.ratio.sides(landscape: placement.landscape)
     }
 
     var aspect: CGFloat {
@@ -63,6 +70,14 @@ struct CropSession {
         let previous = placement
         let index = ratios.firstIndex(of: placement.ratio) ?? 0
         placement.ratio = ratios[(index + 1) % ratios.count]
+        constrainCenter()
+        finishStep(from: previous)
+    }
+
+    mutating func flipOrientation() {
+        guard canFlipOrientation else { return }
+        let previous = placement
+        placement.landscape.toggle()
         constrainCenter()
         finishStep(from: previous)
     }

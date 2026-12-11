@@ -202,6 +202,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             return true
         } catch {
             let failure = error as NSError
+            GalleryDiagnostics.record("crop.save.error stage=\(stage) code=\(failure.code)")
             if failure.code != NSUserCancelledError {
                 message = "Could not \(stage) (\(failure.domain) \(failure.code)). Your crop is still open; you can retry."
             }

@@ -80,7 +80,10 @@ struct CropEditor: View {
                     }
                 }
 
-                CropControl(ratio: session.ratioLabel) { session.cycleRatio() }
+                CropControl(ratio: session.ratioLabel) {
+                    session.cycleRatio()
+                    GalleryDiagnostics.record("crop.ratio \(session.ratioLabel)")
+                }
                     .padding(12)
                     .zIndex(2)
 
@@ -99,20 +102,28 @@ struct CropEditor: View {
         .task(id: reload) {
             // Restore the original preview path. Editing input can take much longer
             // (for example with iCloud photos), and must not gate entry into Crop.
+            GalleryDiagnostics.record("crop.preview.start")
             prepared = nil
             if image == nil {
                 let preview = await PhotosMedia.image(asset, edge: 2048, download: true)
-                guard !Task.isCancelled else { return }
+                guard !Task.isCancelled else {
+                    GalleryDiagnostics.record("crop.preview.cancelled")
+                    return
+                }
                 if let preview, preview.size.width > 0, preview.size.height > 0 {
                     session.sourceSize = preview.size
                     image = preview
                 }
             }
 
+            GalleryDiagnostics.record("crop.input.start preview=\(image != nil)")
             guard let preparation = await PhotosMedia.prepareCrop(asset), !Task.isCancelled else {
                 if !Task.isCancelled {
                     failed = image == nil
                     preparationFailed = image != nil
+                    GalleryDiagnostics.record("crop.input.unavailable")
+                } else {
+                    GalleryDiagnostics.record("crop.input.cancelled")
                 }
                 return
             }
@@ -128,10 +139,13 @@ struct CropEditor: View {
                 prepared = preparation
                 preparationFailed = false
                 failed = false
+                GalleryDiagnostics.record("crop.input.ready")
             } else {
                 failed = true
+                GalleryDiagnostics.record("crop.preview.unavailable")
             }
         }
+        .onDisappear { GalleryDiagnostics.record("crop.editor.disappear") }
     }
 
     private func preview(_ image: UIImage, frame: CGSize, center: CGPoint) -> some View {
@@ -160,7 +174,10 @@ struct CropEditor: View {
                              translation: value.first?.translation ?? .zero, frame: frame)
             }
             .onEnded { _ in
-                if let gestureOrigin { session.finishStep(from: gestureOrigin) }
+                if let gestureOrigin {
+                    session.finishStep(from: gestureOrigin)
+                    GalleryDiagnostics.record("crop.gesture.end")
+                }
                 gestureOrigin = nil
             }
     }

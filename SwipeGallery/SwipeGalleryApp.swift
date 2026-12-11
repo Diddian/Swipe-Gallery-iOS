@@ -1,6 +1,54 @@
 import Photos
 import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
+
+// Local, bounded diagnostic breadcrumbs. Never include a filename, photo ID,
+// GPS metadata, image, account detail or raw error description.
+@MainActor
+enum GalleryDiagnostics {
+    private static let limit = 120
+    private static let formatter = ISO8601DateFormatter()
+    private static let file = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)
+        .first?.appendingPathComponent("Swipe Gallery", isDirectory: true)
+        .appendingPathComponent("diagnostics.txt")
+    private static var events: [String] = {
+        guard let file, let data = try? Data(contentsOf: file),
+              let previous = String(data: data, encoding: .utf8) else { return [] }
+        return previous.split(whereSeparator: \.isNewline).suffix(limit).map(String.init)
+    }()
+    private static var started = false
+    private static var storageOK = true
+
+    static func start() {
+        guard !started else { return }
+        started = true
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"
+        record("launch build=\(build) os=\(ProcessInfo.processInfo.operatingSystemVersionString)")
+    }
+
+    static func record(_ event: String) {
+        events.append("\(formatter.string(from: Date())) \(String(event.prefix(160)))")
+        if events.count > limit { events.removeFirst(events.count - limit) }
+        guard let file else { storageOK = false; return }
+        do {
+            var directory = file.deletingLastPathComponent()
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            var values = URLResourceValues()
+            values.isExcludedFromBackup = true
+            try directory.setResourceValues(values)
+            try Data(events.joined(separator: "\n").utf8).write(to: file, options: .atomic)
+            storageOK = true
+        } catch {
+            storageOK = false
+        }
+    }
+
+    static func report() -> String {
+        "Swipe Gallery diagnostic log v1\nLocal breadcrumbs, not an iOS crash stack.\nPersistence: \(storageOK ? "OK" : "unavailable")\n\n"
+            + events.joined(separator: "\n")
+    }
+}
 
 @main
 struct SwipeGalleryApp: App {
@@ -105,7 +153,7 @@ private struct GalleryView: View {
 
     private var observedGallery: some View {
         galleryLayout
-        .task { store.open() }
+        .task { GalleryDiagnostics.start(); store.open() }
         .task(id: comparisonAnchor?.fingerprint) {
             guard let anchor = comparisonAnchor else { return }
             let group = await store.similar(to: anchor)
@@ -122,7 +170,9 @@ private struct GalleryView: View {
                 comparison = []
                 comparisonAnchor = route == .review ? displayedAsset : nil
             }
-            if crop?.assetID != displayedAsset?.localIdentifier { crop = nil }
+            if let crop, crop.assetID != displayedAsset?.localIdentifier {
+                endCrop("asset changed")
+            }
             panel = crop == nil && fullscreen ? .rating : .none
             if displayedAsset == nil { fullscreen = false }
         }
@@ -135,9 +185,6 @@ private struct GalleryView: View {
 
     private var completionContent: some View {
         observedGallery
-        .onChange(of: crop?.assetID) { _, id in
-            if id == nil { cropInput = nil }
-        }
         .onChange(of: store.current?.localIdentifier) { _, id in
             if id != nil { completionPromptShown = false }
         }
@@ -160,9 +207,10 @@ private struct GalleryView: View {
     }
 
     @ViewBuilder private func card(for asset: PHAsset) -> some View {
-        if let session = Binding($crop), session.wrappedValue.assetID == asset.localIdentifier {
-            CropEditor(asset: asset, session: session, prepared: $cropInput)
-                .id(asset.localIdentifier)
+        if let snapshot = crop, snapshot.assetID == asset.localIdentifier {
+            CropEditor(asset: asset, session: cropBinding(for: snapshot),
+                       prepared: cropPreparationBinding(for: snapshot.sessionID))
+                .id(snapshot.sessionID)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.horizontal, fullscreen ? 0 : 16)
                 .disabled(store.working)
@@ -180,6 +228,28 @@ private struct GalleryView: View {
                 relatedPhotos.transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 8)))
             }
         }
+    }
+
+    // An unwrapped optional Binding can read nil during view teardown. Keep
+    // a safe snapshot for the retiring view and reject all stale writes.
+    private func cropBinding(for snapshot: CropSession) -> Binding<CropSession> {
+        Binding(get: {
+            if let current = crop, current.sessionID == snapshot.sessionID { return current }
+            return snapshot
+        }, set: { updated in
+            guard crop?.sessionID == snapshot.sessionID,
+                  updated.sessionID == snapshot.sessionID else { return }
+            crop = updated
+        })
+    }
+
+    private func cropPreparationBinding(for id: UUID) -> Binding<CropPreparation?> {
+        Binding(get: {
+            crop?.sessionID == id ? cropInput : nil
+        }, set: { updated in
+            guard crop?.sessionID == id else { return }
+            cropInput = updated
+        })
     }
 
     private var header: some View {
@@ -420,27 +490,44 @@ private struct GalleryView: View {
 
     @ViewBuilder private func cropActions(for asset: PHAsset) -> some View {
         actionButton("xmark", text: batch == nil ? "Cancel" : "Skip", tint: GalleryTheme.delete, id: "cancel-crop") {
-            if batch != nil { advanceBatch() }
-            else { crop = nil }
+            guard !store.working else { return }
+            if batch != nil {
+                endCrop("skip")
+                advanceBatch()
+            } else {
+                endCrop("cancel")
+            }
         }
         actionButton("arrow.uturn.backward", text: "Return", tint: GalleryTheme.ink, id: "undo-crop") {
             crop?.undo()
+            GalleryDiagnostics.record("crop.undo")
         }
         .disabled(crop?.canUndo != true)
         .opacity(crop?.canUndo == true ? 1 : 0.4)
-        actionButton("star", text: "Rate", tint: GalleryTheme.star, id: "rate-crop") {}
-            .disabled(true)
-            .opacity(0.35)
+        let landscape = crop?.placement.landscape == true
+        actionButton(landscape ? "rectangle" : "rectangle.portrait",
+                     text: landscape ? "Landscape" : "Portrait", tint: GalleryTheme.ink, id: "crop-orientation") {
+            crop?.flipOrientation()
+            if let crop { GalleryDiagnostics.record("crop.orientation \(crop.orientationLabel) ratio=\(crop.ratioLabel)") }
+        }
+        .accessibilityLabel("Crop orientation")
+        .accessibilityValue(landscape ? "Landscape" : "Portrait")
+        .accessibilityHint("Switch between landscape and portrait")
+        .disabled(crop?.canFlipOrientation != true)
+        .opacity(crop?.canFlipOrientation == true ? 1 : 0.4)
         actionButton("checkmark", text: store.working ? "Saving" : "Save", tint: GalleryTheme.keep, id: "save-crop") {
-            guard let crop, let cropInput else { return }
+            guard let crop, let cropInput, !store.working else { return }
+            GalleryDiagnostics.record("crop.save.request ratio=\(crop.ratioLabel)")
             Task {
-                if await store.saveCrop(crop, for: asset, preparation: cropInput) {
-                    if batch != nil {
-                        advanceBatch()
-                    } else {
-                        self.crop = nil
-                        if route == .card { reconcileLibrary() }
-                    }
+                guard self.crop?.sessionID == crop.sessionID else { return }
+                let saved = await store.saveCrop(crop, for: asset, preparation: cropInput)
+                GalleryDiagnostics.record(saved ? "crop.save.success" : "crop.save.failed")
+                guard saved, self.crop?.sessionID == crop.sessionID else { return }
+                endCrop("saved")
+                if batch != nil {
+                    advanceBatch()
+                } else if route == .card {
+                    reconcileLibrary()
                 }
             }
         }
@@ -457,6 +544,16 @@ private struct GalleryView: View {
         cropInput = nil
         crop = CropSession(assetID: asset.localIdentifier,
                            sourceSize: CGSize(width: asset.pixelWidth, height: asset.pixelHeight))
+        GalleryDiagnostics.record("crop.open \(batch == nil ? "single" : "batch")")
+    }
+
+    private func endCrop(_ reason: String) {
+        guard crop != nil else { return }
+        GalleryDiagnostics.record("crop.close.begin \(reason) prepared=\(cropInput != nil)")
+        crop = nil
+        cropInput = nil
+        panel = fullscreen ? .rating : .none
+        GalleryDiagnostics.record("crop.close.end \(reason)")
     }
 
     private func actionButton(_ symbol: String, text: String, tint: Color, id: String,
@@ -497,9 +594,9 @@ private struct GalleryView: View {
             inspectedAsset = nil
             selection = nil
             batch = nil
-            crop = nil
-            cropInput = nil
+            endCrop("grid")
             fullscreen = false
+            panel = .none
         }
     }
 
@@ -583,9 +680,9 @@ private struct GalleryView: View {
             inspectedAsset = nil
             selection = nil
             batch = nil
-            crop = nil
-            cropInput = nil
+            endCrop("access lost")
             fullscreen = false
+            panel = .none
         } else if route == .card, let inspectedAsset, !store.working {
             if let latest = store.assets(for: [inspectedAsset.localIdentifier]).first {
                 self.inspectedAsset = latest
@@ -627,6 +724,7 @@ private struct GallerySheetView: View {
     @ObservedObject var store: GalleryStore
     @Environment(\.dismiss) private var dismiss
     @State private var confirmClear = false
+    @State private var copiedLog = false
 
     var body: some View {
         NavigationStack {
@@ -636,7 +734,22 @@ private struct GallerySheetView: View {
             }
             .navigationTitle(route.title)
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .toolbar {
+                if route == .history {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button(copiedLog ? "Copied" : "Copy Log") {
+                            GalleryDiagnostics.record("diagnostics.copy")
+                            UIPasteboard.general.setItems(
+                                [[UTType.utf8PlainText.identifier: GalleryDiagnostics.report()]],
+                                options: [.localOnly: true]
+                            )
+                            copiedLog = true
+                        }
+                        .accessibilityIdentifier("copy-diagnostic-log")
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
         }
     }
 

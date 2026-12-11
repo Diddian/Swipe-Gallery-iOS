@@ -22,6 +22,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: xcodebuild -version
+      - name: Crop geometry regression
+        run: |
+          xcrun swiftc SwipeGallery/CropSession.swift scripts/check-crop-session.swift -o "$RUNNER_TEMP/crop-check"
+          "$RUNNER_TEMP/crop-check"
       - run: scripts/build-ipa.sh "${{ runner.temp }}/swipe-gallery"
       - uses: actions/upload-artifact@v4
         with:

@@ -80,7 +80,20 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertFalse(app.sliders["rating"].exists)
         XCTAssertFalse(media.exists)
         XCTAssertEqual(ratio.value as? String, "3:2")
-        XCTAssertFalse(app.buttons["rate-crop"].isEnabled)
+        XCTAssertFalse(app.buttons["rate-crop"].exists)
+        let orientation = app.buttons["crop-orientation"]
+        XCTAssertEqual(orientation.value as? String, "Landscape")
+        orientation.tap()
+        XCTAssertEqual(ratio.value as? String, "2:3")
+        XCTAssertEqual(orientation.value as? String, "Portrait")
+        app.buttons["undo-crop"].tap()
+        XCTAssertEqual(ratio.value as? String, "3:2")
+        app.buttons["cancel-crop"].tap()
+        XCTAssertTrue(media.waitForExistence(timeout: 5))
+        XCTAssertFalse(ratio.exists)
+        crop.tap()
+        XCTAssertTrue(ratio.waitForExistence(timeout: 5))
+        XCTAssertEqual(ratio.value as? String, "3:2")
         ratio.tap()
         XCTAssertEqual(ratio.value as? String, "5:4")
         let undoCrop = app.buttons["undo-crop"]
@@ -116,6 +129,10 @@ final class GalleryFlowTests: XCTestCase {
 
         app.buttons["Review history"].tap()
         XCTAssertTrue(app.staticTexts["Cropped"].waitForExistence(timeout: 5))
+        let copyLog = app.buttons["copy-diagnostic-log"]
+        XCTAssertTrue(copyLog.waitForExistence(timeout: 5))
+        copyLog.tap()
+        XCTAssertEqual(copyLog.label, "Copied")
 
         app.buttons["Done"].tap()
         app.buttons["open-grid"].tap()
