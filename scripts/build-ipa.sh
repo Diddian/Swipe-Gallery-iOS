@@ -24,7 +24,15 @@ temp="$(mktemp -d)"
 trap 'rm -rf "$temp"' EXIT
 mkdir "$temp/Payload"
 ditto "$app" "$temp/Payload/SwipeGallery.app"
-ditto -c -k --norsrc --keepParent "$temp/Payload" "$temp/Swipe-Gallery-iOS.ipa"
-unzip -tq "$temp/Swipe-Gallery-iOS.ipa"
-mv "$temp/Swipe-Gallery-iOS.ipa" "$output_dir/Swipe-Gallery-iOS.ipa"
-(cd "$output_dir" && shasum -a 256 Swipe-Gallery-iOS.ipa > Swipe-Gallery-iOS.ipa.sha256)
+ipa_name=Swipe-Gallery-iOS.ipa
+checksum_name="$ipa_name.sha256"
+ditto -c -k --norsrc --keepParent "$temp/Payload" "$temp/$ipa_name"
+unzip -tq "$temp/$ipa_name"
+mv "$temp/$ipa_name" "$output_dir/$ipa_name"
+(
+  cd "$output_dir"
+  shasum -a 256 "$ipa_name" > "$checksum_name"
+  shasum -a 256 -c "$checksum_name"
+)
+
+printf '\nIPA: %s\nSHA-256: %s\n' "$output_dir/$ipa_name" "$output_dir/$checksum_name"
