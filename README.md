@@ -15,6 +15,6 @@ Swipe Gallery is a native iOS 17+ app for reviewing the photos and videos in App
 
 ## Build and import
 
-Open `SwipeGallery.xcodeproj` in Xcode. For an unsigned arm64 device IPA, run `scripts/build-ipa.sh` with Xcode 26 or newer selected. GitHub Actions also packages the IPA on the build branch.
+Open `SwipeGallery.xcodeproj` in Xcode. For an unsigned arm64 device IPA, run `scripts/build-ipa.sh` with Xcode 26 or newer selected. Look for the absolute `IPA:` path at the end of the build. By default the file goes to `build/Swipe-Gallery-iOS.ipa`; pass a directory, such as `scripts/build-ipa.sh "$HOME/Desktop"`, to choose another location. GitHub Actions also packages the IPA on the build branch.
 
 Import `Swipe-Gallery-iOS.ipa` with the **+** button in [LiveContainer](https://livecontainer.github.io/docs/installation/standalone). LiveContainer handles guest signing. Grant Photos access when prompted.
