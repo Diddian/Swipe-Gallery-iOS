@@ -3,18 +3,19 @@ import Photos
 import SwiftUI
 
 enum GalleryTheme {
-    // A charcoal light table keeps the image, rather than the controls, in focus.
-    static let canvas = Color(red: 0.075, green: 0.082, blue: 0.075)
-    static let stage = Color(red: 0.045, green: 0.050, blue: 0.046)
-    static let surface = Color(red: 0.117, green: 0.131, blue: 0.116)
-    static let mediaPlate = Color(red: 0.082, green: 0.089, blue: 0.081)
-    static let ink = Color(red: 0.96, green: 0.96, blue: 0.93)
-    static let secondary = Color(red: 0.75, green: 0.78, blue: 0.73)
-    static let hairline = Color.white.opacity(0.14)
-    static let keep = Color(red: 0.86, green: 0.92, blue: 0.76)
-    static let delete = Color(red: 1, green: 0.68, blue: 0.62)
-    static let star = Color(red: 0.96, green: 0.80, blue: 0.55)
+    // Black gallery stock, warm paper type and high-contrast film-review controls.
+    static let canvas = Color(red: 0.068, green: 0.061, blue: 0.077)
+    static let stage = Color(red: 0.017, green: 0.015, blue: 0.023)
+    static let surface = Color(red: 0.142, green: 0.131, blue: 0.160)
+    static let mediaPlate = Color(red: 0.080, green: 0.072, blue: 0.098)
+    static let ink = Color(red: 0.97, green: 0.95, blue: 0.93)
+    static let secondary = Color(red: 0.75, green: 0.71, blue: 0.78)
+    static let hairline = Color.white.opacity(0.19)
+    static let keep = Color(red: 0.91, green: 0.97, blue: 0.59)
+    static let delete = Color(red: 1, green: 0.75, blue: 0.70)
+    static let star = Color(red: 1, green: 0.83, blue: 0.55)
     static let stageRadius: CGFloat = 21
+    static let viewfinderRadius: CGFloat = 12
 }
 
 enum CardPanel {
@@ -97,12 +98,14 @@ struct ReviewCard: View {
                         .accessibilityHidden(true)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: fullscreen ? 0 : GalleryTheme.stageRadius))
+            .clipShape(RoundedRectangle(cornerRadius: fullscreen ? 0 : GalleryTheme.viewfinderRadius))
             .overlay {
                 if !fullscreen {
-                    RoundedRectangle(cornerRadius: GalleryTheme.stageRadius)
-                        .strokeBorder(GalleryTheme.hairline)
+                    ViewfinderCorners()
+                        .strokeBordered()
+                        .padding(8)
                         .allowsHitTesting(false)
+                        .accessibilityHidden(true)
                 }
             }
             .rotationEffect(.degrees(reduceMotion || fullscreen ? 0 : Double(offset / 25)))
@@ -347,6 +350,29 @@ struct ReviewCard: View {
             photo = image
             loadingFailed = image == nil
         }
+    }
+}
+
+private struct ViewfinderCorners: Shape {
+    func path(in rect: CGRect) -> Path {
+        let span = max(0, min(15, min(rect.width, rect.height) / 2))
+        return Path { path in
+            for (x, dx) in [(rect.minX, CGFloat(1)), (rect.maxX, CGFloat(-1))] {
+                for (y, dy) in [(rect.minY, CGFloat(1)), (rect.maxY, CGFloat(-1))] {
+                    path.move(to: CGPoint(x: x, y: y + dy * span))
+                    path.addLine(to: CGPoint(x: x, y: y))
+                    path.addLine(to: CGPoint(x: x + dx * span, y: y))
+                }
+            }
+        }
+    }
+
+    func strokeBordered() -> some View {
+        stroke(.black.opacity(0.85), style: StrokeStyle(lineWidth: 3.5, lineCap: .round, lineJoin: .round))
+            .overlay {
+                stroke(GalleryTheme.ink.opacity(0.80),
+                       style: StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .round))
+            }
     }
 }
 

@@ -9,17 +9,19 @@ struct PhotoGrid: View {
     let select: (PHAsset) -> Void
     @Binding var scrollAnchor: String?
 
-    private let columns = Array(repeating: GridItem(.flexible(minimum: 1), spacing: 2), count: 4)
+    private let columns = Array(repeating: GridItem(.flexible(minimum: 1), spacing: 8), count: 3)
 
     var body: some View {
         if let library, library.count > 0 {
             ScrollView {
-                LazyVGrid(columns: columns, spacing: 2) {
+                LazyVGrid(columns: columns, spacing: 8) {
                     ForEach(LibraryAssets(items: library), id: \.localIdentifier) { asset in
                         cell(asset)
                     }
                 }
                 .scrollTargetLayout()
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
             }
             .scrollPosition(id: $scrollAnchor)
             .accessibilityIdentifier("photo-grid")
@@ -63,8 +65,15 @@ struct PhotoGrid: View {
                         .padding(4)
                 }
             }
+            .clipShape(RoundedRectangle(cornerRadius: 5))
+            .padding(5)
+            .background(GalleryTheme.surface, in: RoundedRectangle(cornerRadius: 9))
             .overlay {
-                Rectangle().strokeBorder(selected ? GalleryTheme.keep : .clear, lineWidth: 3)
+                RoundedRectangle(cornerRadius: 9)
+                    .strokeBorder(selected ? GalleryTheme.keep : GalleryTheme.hairline,
+                                  lineWidth: selected ? 2 : 1)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
             }
             .contentShape(Rectangle())
             .gesture(LongPressGesture(minimumDuration: 0.4).exclusively(before: TapGesture()).onEnded { result in
