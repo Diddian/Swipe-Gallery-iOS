@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 
 enum CropRatio: String, CaseIterable {
     case original, twoThree, fourFive, threeFour, twoOne, sixteenNine, square, fiveSeven, threeFive
