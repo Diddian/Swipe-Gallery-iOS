@@ -7,22 +7,6 @@ final class GalleryFlowTests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
 
-        let skipTour = app.buttons["skip-swipe-tour"]
-        if skipTour.waitForExistence(timeout: 3) {
-            let start = app.buttons["finish-swipe-tour"]
-            XCTAssertTrue(start.exists)
-            XCTAssertFalse(start.isEnabled)
-            XCTAssertFalse(app.buttons["Allow Photos access"].exists)
-            app.buttons["practice-queue"].tap()
-            XCTAssertFalse(start.isEnabled)
-            app.buttons["practice-keep"].tap()
-            XCTAssertTrue(start.isEnabled)
-            start.tap()
-            app.terminate()
-            app.launch()
-            XCTAssertFalse(skipTour.exists)
-        }
-
         let access = app.buttons["Allow Photos access"]
         if access.waitForExistence(timeout: 5) {
             access.tap()
@@ -36,6 +20,18 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertTrue(media.waitForExistence(timeout: 12))
         let queue = app.buttons["queue"]
         XCTAssertEqual(queue.value as? String, "0")
+        let coach = app.buttons["skip-swipe-coach"]
+        if coach.exists {
+            XCTAssertTrue(media.exists, "The real review layout hosts practice")
+            app.buttons["delete"].tap()
+            XCTAssertEqual(queue.value as? String, "0", "Coaching cannot queue a real photo")
+            XCTAssertTrue(app.descendants(matching: .any)["practice-feedback"].exists)
+            app.buttons["keep"].tap()
+            XCTAssertFalse(coach.exists)
+            XCTAssertTrue(media.exists)
+            XCTAssertEqual(queue.value as? String, "0")
+        }
+        XCTAssertTrue(app.buttons["previous-photo"].exists)
         XCTAssertGreaterThan(media.frame.width / app.frame.width, 0.94, "Review stage must be almost edge-to-edge")
         for identifier in ["delete", "undo", "rate", "keep"] {
             let control = app.buttons[identifier]

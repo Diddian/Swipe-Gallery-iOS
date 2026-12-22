@@ -33,6 +33,7 @@ struct ReviewCard: View {
     let browse: (ReviewBrowseDirection) -> Void
     let showGrid: () -> Void
     let motion: Namespace.ID?
+    let nudge: CGFloat
     let decide: (ReviewLedger.Action, UIImage?) -> Void
     let rate: (Int) -> Void
 
@@ -59,6 +60,7 @@ struct ReviewCard: View {
                 media
                     .frame(width: geometry.size.width, height: geometry.size.height)
                     .galleryMediaMotion(id: asset.localIdentifier, in: motion)
+                    .offset(x: nudge)
                     .accessibilityHidden(true)
 
                 Color.clear
@@ -151,6 +153,9 @@ struct ReviewCard: View {
                     }
                 }
                 Spacer(minLength: 4)
+                videoButton("chevron.left", label: "Previous photo") { browse(.previous) }
+                    .accessibilityIdentifier("previous-photo")
+                    .disabled(disabled)
                 Button {
                     changePanel(panel == .details ? .none : .details)
                 } label: {
