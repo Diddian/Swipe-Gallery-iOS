@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		18951216ADE14FDCAC752018 /* BestShotView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18951216ADE14FDCAC752017 /* BestShotView.swift */; };
 		12F70BDA1832B12A5FE94164 /* ReviewLedger.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2384E647C49F69BB1FED19C /* ReviewLedger.swift */; };
 		40D4831D91C36343E1EE6779 /* CropEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = D9417EDB88144510BC6A21A5 /* CropEditor.swift */; };
 		42580558E1C28641407DC6EB /* CropSession.swift in Sources */ = {isa = PBXBuildFile; fileRef = 243619846FDD6A32E3EB2325 /* CropSession.swift */; };
@@ -39,6 +40,7 @@
 /* End PBXContainerItemProxy section */
 
 /* Begin PBXFileReference section */
+		18951216ADE14FDCAC752017 /* BestShotView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BestShotView.swift; sourceTree = "<group>"; };
 		04F47DFFF0BB6BA87AE99B45 /* GalleryStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryStore.swift; sourceTree = "<group>"; };
 		243619846FDD6A32E3EB2325 /* CropSession.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CropSession.swift; sourceTree = "<group>"; };
 		3723942D63F13FEE514AFF3C /* SwipeGallery.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = SwipeGallery.app; sourceTree = BUILT_PRODUCTS_DIR; };
@@ -95,6 +97,7 @@
 				8CABC206E57BF74A714A4E0D /* PhotoGrid.swift */,
 				C136F137020D46330F539EB1 /* PhotosMedia.swift */,
 				5AE4683010E5E8127F5E81C1 /* ReviewCard.swift */,
+				18951216ADE14FDCAC752017 /* BestShotView.swift */,
 				7FDAA36CF5514653BA9DB0AF /* ReviewExperience.swift */,
 				98B6A501E13A4F5C9CBFEA46 /* GalleryExperienceViews.swift */,
 				AC9C3DA2526740B8971638F8 /* ReviewMediaTransform.swift */,
@@ -222,6 +225,7 @@
 				CA034F8089C85DDD2E6CE3A0 /* PhotoGrid.swift in Sources */,
 				65A5D0D3A57B21DA1AC1CCCE /* PhotosMedia.swift in Sources */,
 				5D37B4A41EA1B407102B830A /* ReviewCard.swift in Sources */,
+				18951216ADE14FDCAC752018 /* BestShotView.swift in Sources */,
 				38245EE0741E4F6A90B5A30F /* ReviewExperience.swift in Sources */,
 				7382EDB522A64EFAAAF804E5 /* GalleryExperienceViews.swift in Sources */,
 				320C4FBFBD404DFA9D933038 /* ReviewMediaTransform.swift in Sources */,
