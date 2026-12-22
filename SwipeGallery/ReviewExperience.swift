@@ -7,6 +7,10 @@ struct SwipeTourProgress {
     private var choices: [ReviewSwipePolicy.Direction] = []
 
     static func shouldPresent(hasFinished: Bool) -> Bool { !hasFinished }
+
+    static func blocksLiveAction(startedInPractice: Bool, coachActive: Bool) -> Bool {
+        startedInPractice || coachActive
+    }
     var isComplete: Bool { hasQueued && hasKept }
 
     mutating func record(_ direction: ReviewSwipePolicy.Direction) {
@@ -54,8 +58,10 @@ struct KeptReviewPass<Item> {
         if current != nil { position += 1 }
     }
 
-    mutating func browse(_ direction: ReviewBrowseDirection) {
-        if let destination = direction.destination(from: position, count: count) { position = destination }
+    @discardableResult mutating func browse(_ direction: ReviewBrowseDirection) -> Bool {
+        guard let destination = direction.destination(from: position, count: count) else { return false }
+        position = destination
+        return true
     }
 
     mutating func replaceCurrent(with item: Item) {

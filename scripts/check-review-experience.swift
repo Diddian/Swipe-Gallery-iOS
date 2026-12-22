@@ -85,6 +85,12 @@ struct ReviewExperienceRegression {
         check(secondPass.current == "a", "kept side taps can move both ways without advancing decisions")
         practice.undoLast()
         check(!practice.isComplete, "demo Return only removes last practice state")
+        check(SwipeTourProgress.blocksLiveAction(startedInPractice: true, coachActive: false),
+              "a practice gesture finishing after Skip cannot become a real decision")
+        check(SwipeTourProgress.blocksLiveAction(startedInPractice: false, coachActive: true),
+              "an active coach always intercepts decision requests")
+        check(!SwipeTourProgress.blocksLiveAction(startedInPractice: false, coachActive: false),
+              "normal post-practice gestures reach the existing decision handler")
         print("PASS: \(passed) review experience fixtures")
     }
 }

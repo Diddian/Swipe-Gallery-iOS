@@ -63,12 +63,12 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         Task { @MainActor [weak self] in self?.refresh() }
     }
 
-    func browseReview(_ direction: ReviewBrowseDirection) {
-        guard !working, let current, let index = deck.firstIndex(where: { $0.localIdentifier == current.localIdentifier }) else { return }
+    func browseReview(_ direction: ReviewBrowseDirection) -> Bool {
+        guard !working, let current, let index = deck.firstIndex(where: { $0.localIdentifier == current.localIdentifier }) else { return false }
         if direction == .next && index + 1 == deck.count { refill(minimum: deck.count + 1) }
-        if let destination = direction.destination(from: index, count: deck.count) {
-            self.current = deck[destination]
-        }
+        guard let destination = direction.destination(from: index, count: deck.count) else { return false }
+        self.current = deck[destination]
+        return true
     }
 
     func libraryNeighbor(from asset: PHAsset, direction: ReviewBrowseDirection) -> PHAsset? {

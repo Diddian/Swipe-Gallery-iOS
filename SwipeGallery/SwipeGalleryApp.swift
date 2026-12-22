@@ -241,19 +241,20 @@ struct GalleryView: View {
                 .padding(.horizontal, fullscreen ? 0 : 16)
                 .disabled(store.working)
         } else {
+            let practiceOnly = coachActive
             ReviewCard(asset: asset, fullscreen: fullscreen, disabled: store.working,
-                       stars: coachActive ? practiceRating : store.ledger.ratings[asset.localIdentifier, default: 0],
+                       stars: practiceOnly ? practiceRating : store.ledger.ratings[asset.localIdentifier, default: 0],
                        panel: $panel, expand: toggleFullscreen, crop: { beginCrop(asset) },
                        transformCopy: { beginTransformCopy(asset) },
                        browse: { direction in browse(direction, from: asset) },
                        showGrid: { openGrid(from: asset) }, motion: reduceMotion ? nil : mediaMotion,
                        nudge: coachActive && !reduceMotion ? coachNudge : 0,
-                       decide: { action, image in submit(action, asset: asset, image: image) },
+                       decide: { action, image in submit(action, asset: asset, image: image, practiceOnly: practiceOnly) },
                        rate: { stars in
-                           if coachActive { practiceRating = stars }
+                           if practiceOnly || coachActive { practiceRating = stars }
                            else { store.rate(stars, for: [asset.localIdentifier]) }
                        })
-                .id(asset.fingerprint)
+                .id(asset.fingerprint + (practiceOnly ? ":coach" : ":review"))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.horizontal, fullscreen ? 0 : 6)
 
@@ -553,8 +554,9 @@ struct GalleryView: View {
     }
 
     @ViewBuilder private func actions(for asset: PHAsset) -> some View {
+        let practiceOnly = coachActive
         decisionPad("arrow.left", text: "Queue", tint: GalleryTheme.delete, id: "delete") {
-            submit(.queued, asset: asset)
+            submit(.queued, asset: asset, practiceOnly: practiceOnly)
         }
         .accessibilityLabel("Queue for deletion")
         if route != .kept {
@@ -574,7 +576,7 @@ struct GalleryView: View {
             animate { panel = panel == .rating ? .none : .rating }
         }
         decisionPad("arrow.right", text: "Keep", tint: GalleryTheme.keep, id: "keep") {
-            submit(.kept, asset: asset)
+            submit(.kept, asset: asset, practiceOnly: practiceOnly)
         }
     }
 
@@ -744,8 +746,10 @@ struct GalleryView: View {
         }
     }
 
-    private func submit(_ action: ReviewLedger.Action, asset: PHAsset, image: UIImage? = nil) {
-        if coachActive, action == .queued || action == .kept {
+    private func submit(_ action: ReviewLedger.Action, asset: PHAsset, image: UIImage? = nil,
+                        practiceOnly: Bool) {
+        if SwipeTourProgress.blocksLiveAction(startedInPractice: practiceOnly, coachActive: coachActive) {
+            guard coachActive, action == .queued || action == .kept else { return }
             coachProgress.record(action == .kept ? .right : .left)
             if coachProgress.isComplete {
                 finishCoach()
@@ -836,16 +840,19 @@ struct GalleryView: View {
         }
     }
 
-    private func browse(_ direction: ReviewBrowseDirection, from asset: PHAsset) {
-        guard !store.working, crop == nil, displayedAsset?.localIdentifier == asset.localIdentifier else { return }
+    private func browse(_ direction: ReviewBrowseDirection, from asset: PHAsset) -> Bool {
+        guard !store.working, crop == nil, displayedAsset?.localIdentifier == asset.localIdentifier else { return false }
         switch route {
-        case .review: store.browseReview(direction)
-        case .grid: break
+        case .review: return store.browseReview(direction)
+        case .grid: return false
         case .card:
-            if let neighbor = store.libraryNeighbor(from: asset, direction: direction) { inspectedAsset = neighbor }
+            guard let neighbor = store.libraryNeighbor(from: asset, direction: direction) else { return false }
+            inspectedAsset = neighbor
+            return true
         case .kept:
-            keptPass?.browse(direction)
+            guard keptPass?.browse(direction) == true else { return false }
             refreshKeptCurrent()
+            return true
         }
     }
 

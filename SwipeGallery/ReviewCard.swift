@@ -31,7 +31,7 @@ struct ReviewCard: View {
     let expand: () -> Void
     let crop: () -> Void
     let transformCopy: () -> Void
-    let browse: (ReviewBrowseDirection) -> Void
+    let browse: (ReviewBrowseDirection) -> Bool
     let showGrid: () -> Void
     let motion: Namespace.ID?
     let nudge: CGFloat
@@ -69,15 +69,15 @@ struct ReviewCard: View {
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Review media")
                 .accessibilityIdentifier("media")
-                .accessibilityAction(named: Text("Previous item")) { if !disabled { browse(.previous) } }
-                .accessibilityAction(named: Text("Next item")) { if !disabled { browse(.next) } }
-                .accessibilityAction(named: Text("Open gallery grid")) { if !disabled { showGrid() } }
+                .accessibilityAction(named: Text("Previous item")) { navigate(.previous) }
+                .accessibilityAction(named: Text("Next item")) { navigate(.next) }
+                .accessibilityAction(named: Text("Open gallery grid")) { presentGrid() }
                 .onTapGesture(coordinateSpace: .local) { location in
                     guard !disabled, let direction = ReviewBrowseDirection.at(x: location.x, width: geometry.size.width) else { return }
-                    browse(direction)
+                    navigate(direction)
                 }
                 .simultaneousGesture(LongPressGesture(minimumDuration: 0.42, maximumDistance: 11)
-                    .onEnded { _ in if !disabled { showGrid() } })
+                    .onEnded { _ in presentGrid() })
                 .accessibilityAction(named: Text("Keep")) { if !disabled { decide(.kept, photo) } }
                 .accessibilityAction(named: Text("Queue for deletion")) { if !disabled { decide(.queued, photo) } }
                 .highPriorityGesture(
@@ -134,6 +134,18 @@ struct ReviewCard: View {
         }
     }
 
+    private func navigate(_ direction: ReviewBrowseDirection) {
+        guard !disabled else { return }
+        player?.pause()
+        if !browse(direction), playing && scenePhase == .active && scrubTime == nil { player?.play() }
+    }
+
+    private func presentGrid() {
+        guard !disabled else { return }
+        player?.pause()
+        showGrid()
+    }
+
     @ViewBuilder private var media: some View {
         if let player {
             NativeVideo(player: player).allowsHitTesting(false)
@@ -154,7 +166,7 @@ struct ReviewCard: View {
                     }
                 }
                 Spacer(minLength: 4)
-                videoButton("chevron.left", label: "Previous photo") { browse(.previous) }
+                videoButton("chevron.left", label: "Previous photo") { navigate(.previous) }
                     .accessibilityIdentifier("previous-photo")
                     .disabled(disabled)
                 Button {
