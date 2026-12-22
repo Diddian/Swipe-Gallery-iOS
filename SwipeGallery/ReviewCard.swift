@@ -30,6 +30,7 @@ struct ReviewCard: View {
     @Binding var panel: CardPanel
     let expand: () -> Void
     let crop: () -> Void
+    let transformCopy: () -> Void
     let browse: (ReviewBrowseDirection) -> Void
     let showGrid: () -> Void
     let motion: Namespace.ID?
@@ -190,7 +191,7 @@ struct ReviewCard: View {
                 Spacer(minLength: 8)
             }
             VStack(alignment: .leading, spacing: 10) {
-                if player != nil || asset.supportsCrop {
+                if player != nil || asset.supportsCrop || asset.supportsTransformCopy {
                     HStack(spacing: 6) {
                         if player != nil {
                             videoButton(playing ? "pause.fill" : "play.fill",
@@ -207,6 +208,13 @@ struct ReviewCard: View {
                         Spacer(minLength: 0)
                         if asset.supportsCrop {
                             CropControl(ratio: nil, action: crop).disabled(disabled)
+                        }
+                        if asset.supportsTransformCopy {
+                            videoButton(asset.mediaType == .video ? "crop.rotate" : "rotate.right",
+                                        label: asset.mediaType == .video ? "Crop or rotate video" : "Rotate photo",
+                                        action: transformCopy)
+                                .accessibilityIdentifier("transform-media-copy")
+                                .disabled(disabled)
                         }
                     }
                 }

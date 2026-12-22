@@ -1,0 +1,70 @@
+import Foundation
+import CoreGraphics
+
+struct ReviewMediaTransform: Equatable {
+    enum Framing: CaseIterable {
+        case original, square, portrait, landscape
+
+        var ratio: CGFloat? {
+            switch self {
+            case .original: nil
+            case .square: 1
+            case .portrait: 4.0 / 5.0
+            case .landscape: 16.0 / 9.0
+            }
+        }
+
+        var label: String {
+            switch self {
+            case .original: "Original"
+            case .square: "1:1"
+            case .portrait: "4:5"
+            case .landscape: "16:9"
+            }
+        }
+    }
+
+    private(set) var quarterTurns = 0
+    var framing: Framing = .original
+    var hasChanges: Bool { quarterTurns != 0 || framing != .original }
+
+    mutating func rotateClockwise() { quarterTurns = (quarterTurns + 1) % 4 }
+
+    struct Output {
+        let renderedSize: CGSize
+        let transform: CGAffineTransform
+    }
+
+    /// The order matters: imported orientation first, user rotation second,
+    /// then crop in the final display coordinate system.
+    func videoGeometry(natural: CGSize, preferred: CGAffineTransform) -> Output? {
+        guard natural.width.isFinite, natural.height.isFinite, natural.width >= 2, natural.height >= 2 else { return nil }
+        let source = CGRect(origin: .zero, size: natural)
+        let oriented = source.applying(preferred).standardized
+        guard oriented.width.isFinite, oriented.height.isFinite, oriented.width >= 2, oriented.height >= 2 else { return nil }
+        let upright = preferred.concatenating(CGAffineTransform(translationX: -oriented.minX, y: -oriented.minY))
+        let rotation: CGAffineTransform
+        switch quarterTurns {
+        case 1: rotation = CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 0, ty: 0)
+        case 2: rotation = CGAffineTransform(a: -1, b: 0, c: 0, d: -1, tx: 0, ty: 0)
+        case 3: rotation = CGAffineTransform(a: 0, b: -1, c: 1, d: 0, tx: 0, ty: 0)
+        default: rotation = .identity
+        }
+        let rotated = CGRect(origin: .zero, size: oriented.size).applying(rotation).standardized
+        guard let crop = cropRect(in: rotated.size, evenPixels: true) else { return nil }
+        let correction = CGAffineTransform(translationX: -rotated.minX - crop.minX,
+                                           y: -rotated.minY - crop.minY)
+        return Output(renderedSize: crop.size, transform: upright.concatenating(rotation).concatenating(correction))
+    }
+
+    func cropRect(in size: CGSize, evenPixels: Bool = false) -> CGRect? {
+        guard size.width.isFinite, size.height.isFinite, size.width >= 2, size.height >= 2 else { return nil }
+        let ratio = framing.ratio ?? (size.width / size.height)
+        let width = min(size.width, size.height * ratio)
+        let height = min(size.height, size.width / ratio)
+        let unit: CGFloat = evenPixels ? 2 : 1
+        let w = floor(width / unit) * unit, h = floor(height / unit) * unit
+        guard w >= 2, h >= 2 else { return nil }
+        return CGRect(x: floor((size.width - w) / 2), y: floor((size.height - h) / 2), width: w, height: h)
+    }
+}

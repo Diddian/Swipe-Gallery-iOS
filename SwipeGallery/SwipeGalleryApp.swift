@@ -89,6 +89,7 @@ struct GalleryView: View {
     @State private var comparisonAnchor: PHAsset?
     @State private var choosingSimilar = false
     @State private var sheet: GallerySheet?
+    @State private var mediaEditor: ReviewMediaEditRequest?
     @State private var deletionIntent: QueueDeletionIntent?
     @State private var matchedAssetID: String?
     @Namespace private var mediaMotion
@@ -114,6 +115,11 @@ struct GalleryView: View {
         completionContent
             .sheet(item: $sheet) { route in
                 GallerySheetView(route: route, store: store)
+            }
+            .sheet(item: $mediaEditor) { request in
+                ReviewMediaEditor(asset: request.asset) { asset, file in
+                    try await store.saveTransformCopy(for: asset, file: file)
+                }
             }
             .confirmationDialog("Rate selected items", isPresented: $showBatchRating, titleVisibility: .visible) {
                 ForEach(1...5, id: \.self) { stars in
@@ -169,7 +175,8 @@ struct GalleryView: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .disabled(store.working)
             } else if let asset = displayedAsset {
-                card(for: asset)
+                if mediaEditor == nil { card(for: asset) }
+                else { Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity) }
             } else {
                 emptyState
             }
@@ -237,6 +244,7 @@ struct GalleryView: View {
             ReviewCard(asset: asset, fullscreen: fullscreen, disabled: store.working,
                        stars: coachActive ? practiceRating : store.ledger.ratings[asset.localIdentifier, default: 0],
                        panel: $panel, expand: toggleFullscreen, crop: { beginCrop(asset) },
+                       transformCopy: { beginTransformCopy(asset) },
                        browse: { direction in browse(direction, from: asset) },
                        showGrid: { openGrid(from: asset) }, motion: reduceMotion ? nil : mediaMotion,
                        nudge: coachActive && !reduceMotion ? coachNudge : 0,
@@ -656,6 +664,16 @@ struct GalleryView: View {
         }
         .disabled(cropInput == nil)
         .opacity(cropInput == nil ? 0.4 : 1)
+    }
+
+    private func beginTransformCopy(_ asset: PHAsset) {
+        if coachActive {
+            showPractice("Skip practice to edit", icon: "rotate.right")
+            return
+        }
+        guard !store.working, asset.supportsTransformCopy else { return }
+        // Remove the review card (and its video player) while the editor owns playback.
+        mediaEditor = ReviewMediaEditRequest(asset: asset)
     }
 
     private func beginCrop(_ asset: PHAsset) {

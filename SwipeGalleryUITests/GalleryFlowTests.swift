@@ -107,6 +107,21 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Returned to review"].exists)
 
         app.buttons["Done"].tap()
+        let transform = app.buttons["transform-media-copy"]
+        XCTAssertTrue(transform.waitForExistence(timeout: 5))
+        transform.tap()
+        let rotate = app.buttons["rotate-media-copy"]
+        XCTAssertTrue(rotate.waitForExistence(timeout: 10))
+        let saveCopy = app.buttons["save-media-copy"]
+        XCTAssertFalse(saveCopy.isEnabled, "An unchanged preview cannot create a copy")
+        let enabledRotation = NSPredicate(format: "enabled == true")
+        expectation(for: enabledRotation, evaluatedWith: rotate)
+        waitForExpectations(timeout: 10)
+        rotate.tap()
+        XCTAssertTrue(saveCopy.isEnabled)
+        app.buttons["cancel-media-copy"].tap()
+        XCTAssertTrue(media.waitForExistence(timeout: 5), "Rotation cancel returns without saving")
+
         let crop = app.buttons["crop"]
         XCTAssertTrue(crop.waitForExistence(timeout: 5))
         crop.tap()

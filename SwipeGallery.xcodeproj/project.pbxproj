@@ -13,6 +13,9 @@
 		5D37B4A41EA1B407102B830A /* ReviewCard.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5AE4683010E5E8127F5E81C1 /* ReviewCard.swift */; };
 		38245EE0741E4F6A90B5A30F /* ReviewExperience.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7FDAA36CF5514653BA9DB0AF /* ReviewExperience.swift */; };
 		7382EDB522A64EFAAAF804E5 /* GalleryExperienceViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = 98B6A501E13A4F5C9CBFEA46 /* GalleryExperienceViews.swift */; };
+		320C4FBFBD404DFA9D933038 /* ReviewMediaTransform.swift in Sources */ = {isa = PBXBuildFile; fileRef = AC9C3DA2526740B8971638F8 /* ReviewMediaTransform.swift */; };
+		9943E10AB18C41058B168C7F /* ReviewMediaRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 778E18B1AE18410BBD24C1E5 /* ReviewMediaRenderer.swift */; };
+		B0A8BD6779A24E0D9C46F70E /* ReviewMediaEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9D4CACCDD0C64FF18E042741 /* ReviewMediaEditor.swift */; };
 		EE18AA3185904907ADA88A45 /* ReviewSwipePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9DD8CC7897054DE785701445 /* ReviewSwipePolicy.swift */; };
 		5E3943B0D11E3998330C94E0 /* PhotoCropRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = 745CFAB9E064730AAB9665A2 /* PhotoCropRenderer.swift */; };
 		65A5D0D3A57B21DA1AC1CCCE /* PhotosMedia.swift in Sources */ = {isa = PBXBuildFile; fileRef = C136F137020D46330F539EB1 /* PhotosMedia.swift */; };
@@ -44,6 +47,9 @@
 		5AE4683010E5E8127F5E81C1 /* ReviewCard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewCard.swift; sourceTree = "<group>"; };
 		7FDAA36CF5514653BA9DB0AF /* ReviewExperience.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewExperience.swift; sourceTree = "<group>"; };
 		98B6A501E13A4F5C9CBFEA46 /* GalleryExperienceViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GalleryExperienceViews.swift; sourceTree = "<group>"; };
+		AC9C3DA2526740B8971638F8 /* ReviewMediaTransform.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewMediaTransform.swift; sourceTree = "<group>"; };
+		778E18B1AE18410BBD24C1E5 /* ReviewMediaRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewMediaRenderer.swift; sourceTree = "<group>"; };
+		9D4CACCDD0C64FF18E042741 /* ReviewMediaEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewMediaEditor.swift; sourceTree = "<group>"; };
 		9DD8CC7897054DE785701445 /* ReviewSwipePolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ReviewSwipePolicy.swift; sourceTree = "<group>"; };
 		745CFAB9E064730AAB9665A2 /* PhotoCropRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoCropRenderer.swift; sourceTree = "<group>"; };
 		7CB29C2F066D6C39F252FC66 /* SwipeGalleryApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwipeGalleryApp.swift; sourceTree = "<group>"; };
@@ -91,6 +97,9 @@
 				5AE4683010E5E8127F5E81C1 /* ReviewCard.swift */,
 				7FDAA36CF5514653BA9DB0AF /* ReviewExperience.swift */,
 				98B6A501E13A4F5C9CBFEA46 /* GalleryExperienceViews.swift */,
+				AC9C3DA2526740B8971638F8 /* ReviewMediaTransform.swift */,
+				778E18B1AE18410BBD24C1E5 /* ReviewMediaRenderer.swift */,
+				9D4CACCDD0C64FF18E042741 /* ReviewMediaEditor.swift */,
 				9DD8CC7897054DE785701445 /* ReviewSwipePolicy.swift */,
 				C2384E647C49F69BB1FED19C /* ReviewLedger.swift */,
 				7CB29C2F066D6C39F252FC66 /* SwipeGalleryApp.swift */,
@@ -215,6 +224,9 @@
 				5D37B4A41EA1B407102B830A /* ReviewCard.swift in Sources */,
 				38245EE0741E4F6A90B5A30F /* ReviewExperience.swift in Sources */,
 				7382EDB522A64EFAAAF804E5 /* GalleryExperienceViews.swift in Sources */,
+				320C4FBFBD404DFA9D933038 /* ReviewMediaTransform.swift in Sources */,
+				9943E10AB18C41058B168C7F /* ReviewMediaRenderer.swift in Sources */,
+				B0A8BD6779A24E0D9C46F70E /* ReviewMediaEditor.swift in Sources */,
 				EE18AA3185904907ADA88A45 /* ReviewSwipePolicy.swift in Sources */,
 				12F70BDA1832B12A5FE94164 /* ReviewLedger.swift in Sources */,
 				CA8DDEFC38695FCE7548EC8F /* SwipeGalleryApp.swift in Sources */,

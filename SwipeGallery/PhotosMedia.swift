@@ -10,6 +10,14 @@ extension PHAsset {
             && playbackStyle != .imageAnimated && canPerform(.content)
     }
 
+    var supportsTransformCopy: Bool {
+        switch mediaType {
+        case .image: !mediaSubtypes.contains(.photoLive) && playbackStyle != .imageAnimated
+        case .video: true
+        default: false
+        }
+    }
+
     var fingerprint: String {
         "\(localIdentifier):\(modificationDate?.timeIntervalSinceReferenceDate ?? 0)"
     }
@@ -82,6 +90,23 @@ enum PhotosMedia {
         options.isNetworkAccessAllowed = true
         return await request({ complete in
             manager.requestPlayerItem(forVideo: asset, options: options) { item, _ in complete(item) }
+        }, cancel: { manager.cancelImageRequest($0) })
+    }
+
+    struct VideoSource {
+        let asset: AVAsset
+        let audioMix: AVAudioMix?
+    }
+
+    static func videoSource(_ asset: PHAsset) async -> VideoSource? {
+        let options = PHVideoRequestOptions()
+        options.isNetworkAccessAllowed = true
+        options.version = .current
+        options.deliveryMode = .highQualityFormat
+        return await request({ complete in
+            manager.requestAVAsset(forVideo: asset, options: options) { item, mix, _ in
+                complete(item.map { VideoSource(asset: $0, audioMix: mix) })
+            }
         }, cancel: { manager.cancelImageRequest($0) })
     }
 
