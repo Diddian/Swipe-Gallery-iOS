@@ -54,22 +54,23 @@ enum GalleryDiagnostics {
 struct SwipeGalleryApp: App {
     var body: some Scene {
         WindowGroup {
-            GalleryView()
+            GalleryLaunchView()
                 .preferredColorScheme(.dark)
         }
     }
 }
 
-private struct GalleryView: View {
+struct GalleryView: View {
     @StateObject private var store = GalleryStore()
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
 
-    private enum Route { case review, grid, card }
+    private enum Route { case review, grid, card, kept }
 
     @State private var route = Route.review
     @State private var inspectedAsset: PHAsset?
+    @State private var keptPass: KeptReviewPass<PHAsset>?
     @State private var selection: Set<String>?
     @State private var scrollAnchor: String?
     @State private var showBatchRating = false
@@ -91,6 +92,7 @@ private struct GalleryView: View {
         case .review: store.current
         case .grid: nil
         case .card: inspectedAsset
+        case .kept: keptPass?.current
         }
     }
 
@@ -120,6 +122,7 @@ private struct GalleryView: View {
             } message: {
                 Text(store.message ?? "")
             }
+            .queueClearFeedback(store.deletionReceipt, active: sheet == nil)
     }
 
     private var galleryLayout: some View {
@@ -290,6 +293,21 @@ private struct GalleryView: View {
                 iconButton("chevron.down", label: "Close full screen", action: toggleFullscreen)
                     .galleryGlass(in: Circle(), interactive: true)
                 Spacer(minLength: 4)
+            } else if route == .kept, let keptPass {
+                iconButton("chevron.left", label: "End kept review", action: closeKeptReview)
+                    .galleryGlass(in: Circle(), interactive: true)
+                    .accessibilityIdentifier("end-kept-review")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Review kept")
+                        .font(.title2.weight(.heavy))
+                        .accessibilityAddTraits(.isHeader)
+                    Text("\(keptPass.position + 1) of \(keptPass.count)")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(GalleryTheme.secondary)
+                        .accessibilityIdentifier("kept-review-progress")
+                }
+                Spacer(minLength: 4)
+                queueButton
             } else {
                 if route == .card {
                     iconButton("chevron.left", label: "Back to gallery", action: openGrid)
@@ -395,6 +413,17 @@ private struct GalleryView: View {
                     } else {
                         Text("New photos and videos will appear here.").foregroundStyle(GalleryTheme.secondary)
                     }
+                    if store.ledger.hasKept {
+                        Button(action: openKeptReview) {
+                            Label("Review kept", systemImage: "photo.on.rectangle.angled")
+                                .font(.subheadline.weight(.semibold))
+                                .frame(minHeight: 44)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .tint(GalleryTheme.keep)
+                        .foregroundStyle(GalleryTheme.canvas)
+                        .accessibilityIdentifier("review-kept")
+                    }
                     if store.ledger.undoTarget != nil {
                         Button("Return last item") { store.undo() }.buttonStyle(.bordered)
                     }
@@ -496,11 +525,13 @@ private struct GalleryView: View {
             submit(.queued, asset: asset)
         }
         .accessibilityLabel("Queue for deletion")
-        reviewTool("arrow.uturn.backward", text: "Return", tint: GalleryTheme.ink, id: "undo") {
+        if route != .kept {
+            reviewTool("arrow.uturn.backward", text: "Return", tint: GalleryTheme.ink, id: "undo") {
                 if let restored = store.undo(), route == .card { inspectedAsset = restored }
             }
             .disabled(store.ledger.undoTarget == nil)
             .opacity(store.ledger.undoTarget == nil ? 0.4 : 1)
+        }
         let rated = store.ledger.ratings[asset.localIdentifier] != nil
         reviewTool(rated || panel == .rating ? "star.fill" : "star", text: "Rate",
                      tint: GalleryTheme.star, id: "rate") {
@@ -651,6 +682,21 @@ private struct GalleryView: View {
     }
 
     private func submit(_ action: ReviewLedger.Action, asset: PHAsset, image: UIImage? = nil) {
+        if route == .kept {
+            guard !store.working, keptPass?.current?.localIdentifier == asset.localIdentifier else { return }
+            if action == .kept {
+                // It was already kept. Moving forward is not a new ledger event.
+                advanceKeptReview()
+            } else if action == .queued {
+                let id = asset.localIdentifier
+                Task {
+                    guard route == .kept, keptPass?.current?.localIdentifier == id else { return }
+                    if await store.decide(.queued, ids: [id], image: image),
+                       route == .kept, keptPass?.current?.localIdentifier == id { advanceKeptReview() }
+                }
+            }
+            return
+        }
         Task {
             if await store.decide(action, ids: [asset.localIdentifier], image: image), route == .card {
                 openGrid()
@@ -658,9 +704,51 @@ private struct GalleryView: View {
         }
     }
 
+    private func openKeptReview() {
+        guard route == .review, displayedAsset == nil, !store.working else { return }
+        let pass = KeptReviewPass(store.keptAssets())
+        guard pass.current != nil else {
+            store.message = "No kept items are in the accessible Photos library."
+            return
+        }
+        animate {
+            keptPass = pass
+            route = .kept
+            fullscreen = false
+            panel = .none
+        }
+    }
+
+    private func advanceKeptReview() {
+        keptPass?.advance()
+        refreshKeptCurrent()
+    }
+
+    private func refreshKeptCurrent() {
+        while let id = keptPass?.current?.localIdentifier {
+            if let latest = store.assets(for: [id]).first {
+                keptPass?.replaceCurrent(with: latest)
+                return
+            }
+            keptPass?.advance()
+        }
+        closeKeptReview()
+    }
+
+    private func closeKeptReview() {
+        animate {
+            endCrop("kept review ended")
+            keptPass = nil
+            route = .review
+            fullscreen = false
+            panel = .none
+        }
+    }
+
     private func openGrid() {
         animate {
             route = .grid
+            keptPass = nil
             inspectedAsset = nil
             selection = nil
             batch = nil
@@ -747,12 +835,15 @@ private struct GalleryView: View {
     private func reconcileLibrary() {
         if !store.canRead {
             route = .review
+            keptPass = nil
             inspectedAsset = nil
             selection = nil
             batch = nil
             endCrop("access lost")
             fullscreen = false
             panel = .none
+        } else if route == .kept, !store.working {
+            refreshKeptCurrent()
         } else if route == .card, let inspectedAsset, !store.working {
             if let latest = store.assets(for: [inspectedAsset.localIdentifier]).first {
                 self.inspectedAsset = latest
@@ -821,6 +912,7 @@ private struct GallerySheetView: View {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
             }
         }
+        .queueClearFeedback(store.deletionReceipt, active: route == .queue)
     }
 
     private var queue: some View {
