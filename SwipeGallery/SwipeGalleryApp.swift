@@ -760,14 +760,13 @@ struct GalleryView: View {
         }
         if route == .kept {
             guard !store.working, keptPass?.current?.localIdentifier == asset.localIdentifier else { return }
-            if action == .kept {
-                // It was already kept. Moving forward is not a new ledger event.
+            let id = asset.localIdentifier
+            if store.ledger.canAdvanceKeptWithoutWrite(action, for: id) {
                 advanceKeptReview()
-            } else if action == .queued {
-                let id = asset.localIdentifier
+            } else if action == .queued || action == .kept {
                 Task {
                     guard route == .kept, keptPass?.current?.localIdentifier == id else { return }
-                    if await store.decide(.queued, ids: [id], image: image),
+                    if await store.decide(action, ids: [id], image: image),
                        route == .kept, keptPass?.current?.localIdentifier == id { advanceKeptReview() }
                 }
             }

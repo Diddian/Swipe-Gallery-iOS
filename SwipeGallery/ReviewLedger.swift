@@ -38,6 +38,10 @@ struct ReviewLedger: Codable {
         decisions.compactMap { $0.value == .kept ? $0.key : nil }.sorted()
     }
 
+    func canAdvanceKeptWithoutWrite(_ action: Action, for id: String) -> Bool {
+        action == .kept && decisions[id] == .kept
+    }
+
     var undoTarget: Entry? {
         history.reversed().first { entry in
             entry.action == .deleted
