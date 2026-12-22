@@ -78,6 +78,16 @@ final class GalleryFlowTests: XCTestCase {
             XCTAssertEqual(queue.value as? String, "0")
         }
         XCTAssertTrue(app.buttons["previous-photo"].exists)
+        media.pinch(withScale: 2, velocity: 1)
+        let resetZoom = app.buttons["reset-review-zoom"]
+        XCTAssertTrue(resetZoom.waitForExistence(timeout: 5))
+        XCTAssertEqual(queue.value as? String, "0", "A pinch is never a review decision")
+        media.swipeLeft()
+        XCTAssertTrue(resetZoom.exists, "A zoomed drag pans rather than browsing away")
+        XCTAssertEqual(queue.value as? String, "0", "A zoomed gesture cannot queue a photo")
+        resetZoom.tap()
+        XCTAssertFalse(resetZoom.exists)
+        XCTAssertEqual(media.value as? String, "100%")
         XCTAssertGreaterThan(media.frame.width / app.frame.width, 0.94, "Review stage must be almost edge-to-edge")
         for identifier in ["delete", "undo", "rate", "keep"] {
             let control = app.buttons[identifier]

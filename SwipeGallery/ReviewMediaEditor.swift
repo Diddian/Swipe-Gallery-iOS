@@ -9,7 +9,7 @@ struct ReviewMediaEditRequest: Identifiable {
 
 struct ReviewMediaEditor: View {
     let asset: PHAsset
-    let saveCopy: (PHAsset, URL) async throws -> Void
+    let startCopy: (PHAsset, ReviewCopySource, ReviewMediaTransform) -> Bool
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -23,8 +23,6 @@ struct ReviewMediaEditor: View {
     @State private var player: AVPlayer?
     @State private var selection = ReviewMediaTransform()
     @State private var error: String?
-    @State private var saved = false
-    @State private var saving = false
     @State private var generation = 0
 
     var body: some View {
@@ -49,27 +47,19 @@ struct ReviewMediaEditor: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(saved ? "Done" : "Cancel") { dismiss() }
-                        .disabled(saving)
+                    Button("Cancel") { dismiss() }
                         .accessibilityIdentifier("cancel-media-copy")
                 }
                 ToolbarItem(placement: .confirmationAction) {
-                    if saving {
-                        ProgressView().accessibilityLabel("Saving copy")
-                    } else if saved {
-                        Label("Copy saved", systemImage: "checkmark").foregroundStyle(GalleryTheme.keep)
-                    } else {
-                        Button("Save copy") { Task { await apply() } }
-                            .disabled(preparation == nil || !selection.hasChanges || error != nil)
-                            .accessibilityIdentifier("save-media-copy")
-                    }
+                    Button("Save copy", action: apply)
+                        .disabled(preparation == nil || !selection.hasChanges || error != nil)
+                        .accessibilityIdentifier("save-media-copy")
                 }
             }
         }
-        .interactiveDismissDisabled(saving)
         .task(id: generation) { await prepare() }
         .onChange(of: selection) { _, _ in
-            if !saved { error = nil; updatePlayerComposition() }
+            error = nil; updatePlayerComposition()
         }
         .onChange(of: scenePhase) { _, phase in if phase != .active { player?.pause() } }
         .onDisappear { player?.pause() }
@@ -138,7 +128,7 @@ struct ReviewMediaEditor: View {
             .accessibilityLabel("Rotate clockwise")
             .accessibilityIdentifier("rotate-media-copy")
         }
-        .disabled(preparation == nil || saving || saved)
+        .disabled(preparation == nil)
     }
 
     private func prepare() async {
@@ -170,34 +160,15 @@ struct ReviewMediaEditor: View {
         catch { self.error = "The video preview isn’t available." }
     }
 
-    private func apply() async {
-        guard let preparation, selection.hasChanges, !saving, !saved, error == nil else { return }
-        saving = true
-        player?.pause()
-        let edit = selection
-        let isVideo = asset.mediaType == .video
-        let scratch = FileManager.default.temporaryDirectory
-            .appendingPathComponent("swipe-copy-" + UUID().uuidString, isDirectory: true)
-        defer { saving = false; try? FileManager.default.removeItem(at: scratch) }
-
-        do {
-            try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
-            let output = scratch.appendingPathComponent(isVideo ? "Copy.mov" : "Copy.jpg")
-            switch preparation {
-            case .video(let source):
-                try await source.exportCopy(selection: edit, to: output)
-            case .still(let prepared, _):
-                guard let source = prepared.input.fullSizeImageURL else { throw ReviewMediaRenderError.unavailable }
-                try await Task.detached(priority: .userInitiated) {
-                    try ReviewImageCopy.export(source, selection: edit, to: output)
-                }.value
-            }
-            try Task.checkCancellation()
-            try await saveCopy(asset, output)
-            saved = true
-        } catch {
-            self.error = (error as? LocalizedError)?.errorDescription
-                ?? "The copy couldn’t be saved. Your original is unchanged."
+    private func apply() {
+        guard let preparation, selection.hasChanges, error == nil else { return }
+        let source: ReviewCopySource = switch preparation {
+        case .video(let source): .video(source)
+        case .still(let prepared, _): .still(prepared)
+        }
+        if startCopy(asset, source, selection) {
+            player?.pause()
+            dismiss()
         }
     }
 }

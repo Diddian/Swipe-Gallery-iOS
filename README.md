@@ -23,3 +23,8 @@ Import `Swipe-Gallery-iOS.ipa` with the **+** button in [LiveContainer](https://
 A **Best Shot** button appears when the current photo has visual matches among nearby unreviewed photos. Swipe the comparison or tap a thumbnail. Pick a keeper, review the rest together, then explicitly confirm the queue change. This keeps one and queues the others; it never deletes them. The usual deletion queue and Photos confirmation are separate. **Return** reopens the whole group if it is still the latest intact review decision; individual queue returns remain available.
 
 No similar photos? Open **Review history → Try sample burst**. The same flow uses three drawn sample frames without Photos access or real decisions. If Photos access is unavailable or review is complete, the sample is also available on the empty screen.
+
+### Inspect and copy media
+Pinch a photo or video in review, then drag to inspect it. Reset zoom to use swipes and edge taps again; the previous-photo button and playback controls remain available while zoomed. VoiceOver also exposes zoom in, zoom out, and reset on the media.
+
+**Save copy** returns to the gallery while an edited copy is prepared and added to Photos. Compatible rotate-only clips change orientation metadata without re-encoding; crops and incompatible sources still render. The original is never replaced. iOS permits limited background time, so stay in the app for long edits when possible. A copy isn't marked saved until Photos confirms it.

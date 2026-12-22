@@ -26,6 +26,7 @@ struct ReviewMediaTransform: Equatable {
 
     private(set) var quarterTurns = 0
     var framing: Framing = .original
+    var isRotationOnly: Bool { quarterTurns != 0 && framing == .original }
     var hasChanges: Bool { quarterTurns != 0 || framing != .original }
 
     mutating func rotateClockwise() { quarterTurns = (quarterTurns + 1) % 4 }
