@@ -1,0 +1,76 @@
+name: Package Swipe Gallery light-table preview
+
+on:
+  push:
+    branches: [preview/swipe-gallery-light-table-3b57e5c]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: swipe-gallery-light-table-preview
+  cancel-in-progress: false
+
+jobs:
+  package:
+    runs-on: macos-15
+    timeout-minutes: 18
+    env:
+      SOURCE_SHA: 3b57e5c49fb13f2498f089ab253feeda4be61ca8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Confirm approved source and Xcode
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$SOURCE_SHA"
+          test "$(git diff --name-only HEAD^ HEAD)" = .github/workflows/swipe-gallery-light-table-preview.yml
+          for app in /Applications/Xcode_26.3.app /Applications/Xcode_26.3.0.app; do
+            if test -x "$app/Contents/Developer/usr/bin/xcodebuild"; then
+              echo "DEVELOPER_DIR=$app/Contents/Developer" >> "$GITHUB_ENV"
+              "$app/Contents/Developer/usr/bin/xcodebuild" -version
+              exit 0
+            fi
+          done
+          echo "Xcode 26.3 unavailable on the macos-15 image"
+          exit 1
+      - name: Crop regression, IPA build and identity validation
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun swiftc SwipeGallery/CropSession.swift scripts/check-crop-session.swift -o "$RUNNER_TEMP/crop-check"
+          "$RUNNER_TEMP/crop-check"
+          out="$RUNNER_TEMP/swipe-gallery"
+          scripts/build-ipa.sh "$out"
+          (
+            cd "$out"
+            shasum -c Swipe-Gallery-iOS.ipa.sha256
+            unzip -p Swipe-Gallery-iOS.ipa Payload/SwipeGallery.app/Info.plist > built-info.plist
+            appid="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' built-info.plist)"
+            version="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' built-info.plist)"
+            build="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' built-info.plist)"
+            test "$appid" = com.diddian.swipegallery
+            test "$version" = 1.2
+            test "$build" = 6
+            {
+              printf 'Source SHA: %s\nBuild SHA: %s\nBundle: %s\nVersion: %s (%s)\nBytes: %s\n' \
+              "$SOURCE_SHA" "$GITHUB_SHA" "$appid" "$version" "$build" "$(stat -f %z Swipe-Gallery-iOS.ipa)"
+              cat Swipe-Gallery-iOS.ipa.sha256
+            } | tee Swipe-Gallery-iOS-Build-Receipt.txt >> "$GITHUB_STEP_SUMMARY"
+            cat Swipe-Gallery-iOS-Build-Receipt.txt
+          )
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/swipe-gallery/Swipe-Gallery-iOS.ipa
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
+      - uses: actions/upload-artifact@v7
+        with:
+          path: ${{ runner.temp }}/swipe-gallery/Swipe-Gallery-iOS-Build-Receipt.txt
+          archive: false
+          if-no-files-found: error
+          retention-days: 14
