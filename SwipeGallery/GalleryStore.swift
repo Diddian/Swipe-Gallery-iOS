@@ -268,11 +268,18 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             throw ReviewMediaRenderError.unavailable
         }
         try Task.checkCancellation()
-        let kind: PHAssetResourceType = asset.mediaType == .video ? .video : .photo
-        // Creating a new asset is deliberate. No change request targets the original.
+        let video = asset.mediaType == .video
+        let kind: PHAssetResourceType = video ? .video : .photo
+        guard let ownedCopy = ReviewCopyScratch.ownedRegularFile(
+            file, root: FileManager.default.temporaryDirectory, video: video
+        ) else { throw ReviewMediaRenderError.invalidExport }
+        // Only the app-created scratch file can move. Photos avoids a second
+        // intermediate copy, and no change request ever targets the original.
         try await PHPhotoLibrary.shared().performChanges {
+            let options = PHAssetResourceCreationOptions()
+            options.shouldMoveFile = true
             let request = PHAssetCreationRequest.forAsset()
-            request.addResource(with: kind, fileURL: file, options: nil)
+            request.addResource(with: kind, fileURL: ownedCopy, options: options)
         }
     }
 

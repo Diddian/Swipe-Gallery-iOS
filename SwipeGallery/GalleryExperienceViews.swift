@@ -127,3 +127,70 @@ extension View {
         }
     }
 }
+
+/// Shared full-width dock; mode changes never move the four thumb positions.
+struct ReviewDock<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        HStack(spacing: 6, content: content)
+            .padding(.top, 6)
+            .overlay(alignment: .top) {
+                Rectangle().fill(GalleryTheme.hairline).frame(height: 1)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 16)
+            .accessibilityIdentifier("review-dock")
+    }
+}
+
+struct ReviewDockButton: View {
+    let symbol: String
+    let title: LocalizedStringKey
+    let identifier: String
+    var style = Style.standard
+    var iconOnly = false
+    var accessibilityTitle: LocalizedStringKey? = nil
+    let action: () -> Void
+    @Environment(\.isEnabled) private var enabled
+
+    enum Style {
+        case standard, favourite, delete, keep
+
+        var tint: Color {
+            switch self {
+            case .standard: GalleryTheme.ink
+            case .favourite: GalleryTheme.star
+            case .delete: GalleryTheme.delete
+            case .keep: GalleryTheme.keep
+            }
+        }
+
+        var filled: Bool { self == .delete || self == .keep }
+    }
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: symbol)
+                    .font(.subheadline.weight(.bold))
+                    .accessibilityHidden(true)
+                if !iconOnly {
+                    Text(title).font(.caption.weight(.semibold))
+                        .lineLimit(1).minimumScaleFactor(0.65)
+                }
+            }
+            .padding(.horizontal, 3)
+            .frame(minWidth: 44, maxWidth: .infinity, minHeight: 55)
+            .foregroundStyle(style.filled ? GalleryTheme.canvas : style.tint)
+            .galleryPlate(in: RoundedRectangle(cornerRadius: 12),
+                          fill: style.filled ? style.tint : GalleryTheme.surface)
+            .opacity(enabled ? 1 : 0.42)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(accessibilityTitle ?? title))
+        .accessibilityIdentifier(identifier)
+    }
+}

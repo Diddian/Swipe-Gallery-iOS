@@ -15,7 +15,9 @@ final class GalleryFlowTests: XCTestCase {
         }
         XCTAssertTrue(sample.waitForExistence(timeout: 5))
         sample.tap()
-        XCTAssertTrue(app.navigationBars["Sample burst"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["inline-review-title"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["inline-review-title"].label, "Sample burst")
+        XCTAssertFalse(app.navigationBars["Sample burst"].exists, "Best Shot is inline")
         let review = app.buttons["best-shot-review"]
         XCTAssertFalse(review.isEnabled)
         app.buttons["best-shot-frame-2"].tap()
@@ -28,14 +30,12 @@ final class GalleryFlowTests: XCTestCase {
         review.tap()
         XCTAssertTrue(app.staticTexts["Keep 1"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Queue 2"].exists)
-        let stageQueue = app.buttons["best-shot-queue"]
-        stageQueue.tap()
-        let confirm = app.buttons["Confirm sample"]
+        let confirm = app.buttons["best-shot-confirm"]
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
-        app.buttons["Cancel"].tap()
-        XCTAssertTrue(stageQueue.waitForExistence(timeout: 5))
+        app.buttons["best-shot-back"].tap()
+        XCTAssertTrue(review.waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["Sample complete"].exists)
-        stageQueue.tap()
+        review.tap()
         XCTAssertTrue(confirm.waitForExistence(timeout: 5))
         confirm.tap()
         XCTAssertTrue(app.staticTexts["Sample complete"].waitForExistence(timeout: 5))
@@ -99,16 +99,14 @@ final class GalleryFlowTests: XCTestCase {
         reviewConsole.lifetime = .keepAlways
         add(reviewConsole)
 
-        let fullScreenControl = app.buttons["open-full-screen"]
+        XCTAssertFalse(app.buttons["open-full-screen"].exists)
         media.tap()
-        XCTAssertTrue(fullScreenControl.exists, "The center tap must not navigate")
+        XCTAssertTrue(media.exists, "The center tap must not navigate")
         let rating = app.sliders["rating"]
         XCTAssertFalse(rating.exists)
         media.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         media.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).tap()
         XCTAssertEqual(queue.value as? String, "0", "Browse taps never queue")
-        fullScreenControl.tap()
-        XCTAssertFalse(rating.exists, "Fullscreen must not open rating")
         app.buttons["rate"].tap()
         XCTAssertTrue(rating.waitForExistence(timeout: 5))
         rating.adjust(toNormalizedSliderPosition: 0.8)
@@ -124,10 +122,10 @@ final class GalleryFlowTests: XCTestCase {
         app.buttons["rate"].tap()
         XCTAssertTrue(rating.waitForExistence(timeout: 5))
 
-        let fullScreen = XCTAttachment(screenshot: app.screenshot())
-        fullScreen.name = "Full screen with rating"
-        fullScreen.lifetime = .keepAlways
-        add(fullScreen)
+        let ratingCapture = XCTAttachment(screenshot: app.screenshot())
+        ratingCapture.name = "Clean review with favourite rating"
+        ratingCapture.lifetime = .keepAlways
+        add(ratingCapture)
 
         media.swipeLeft()
         let undo = app.buttons["undo"]
@@ -140,7 +138,6 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertTrue(rating.waitForExistence(timeout: 5))
         XCTAssertEqual(rating.value as? String, "4 out of 5")
 
-        app.buttons.matching(NSPredicate(format: "label == %@", "Close full screen")).firstMatch.tap()
         XCTAssertTrue(queue.waitForExistence(timeout: 5))
         XCTAssertEqual(queue.value as? String, "0")
 
@@ -165,11 +162,17 @@ final class GalleryFlowTests: XCTestCase {
         app.buttons["Done"].tap()
         let transform = app.buttons["transform-media-copy"]
         XCTAssertTrue(transform.waitForExistence(timeout: 5))
+        let reviewSlots = ["delete", "undo", "rate", "keep"].map { app.buttons[$0].frame.midX }
         transform.tap()
+        XCTAssertTrue(app.staticTexts["inline-review-title"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.navigationBars["Rotate photo"].exists)
         let rotate = app.buttons["rotate-media-copy"]
         XCTAssertTrue(rotate.waitForExistence(timeout: 10))
         let saveCopy = app.buttons["save-media-copy"]
         XCTAssertFalse(saveCopy.isEnabled, "An unchanged preview cannot create a copy")
+        for (index, id) in ["cancel-media-copy", "rotate-media-copy", "reset-media-copy", "save-media-copy"].enumerated() {
+            XCTAssertEqual(app.buttons[id].frame.midX, reviewSlots[index], accuracy: 3, "Dock position must not move")
+        }
         let enabledRotation = NSPredicate(format: "enabled == true")
         expectation(for: enabledRotation, evaluatedWith: rotate)
         waitForExpectations(timeout: 10)
@@ -255,7 +258,6 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertFalse(app.buttons["keep"].exists)
         tiles.firstMatch.tap()
         XCTAssertTrue(media.waitForExistence(timeout: 5))
-        app.buttons["open-full-screen"].tap()
         app.buttons["rate"].tap()
         XCTAssertTrue(rating.waitForExistence(timeout: 5))
         crop.tap()
@@ -263,7 +265,6 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertFalse(rating.exists)
         app.buttons["cancel-crop"].tap()
         XCTAssertTrue(media.waitForExistence(timeout: 5))
-        app.buttons.matching(NSPredicate(format: "label == %@", "Close full screen")).firstMatch.tap()
         app.buttons["Back to gallery"].tap()
 
         tiles.firstMatch.press(forDuration: 0.6)
@@ -312,6 +313,7 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertTrue(reviewKept.waitForExistence(timeout: 5))
         reviewKept.tap()
         XCTAssertTrue(app.staticTexts["kept-review-progress"].waitForExistence(timeout: 5))
+        for id in ["delete", "undo", "rate", "keep"] { XCTAssertTrue(app.buttons[id].exists) }
         XCTAssertTrue(media.exists)
         XCTAssertEqual(app.buttons["queue"].value as? String, "1")
         app.buttons["end-kept-review"].tap()

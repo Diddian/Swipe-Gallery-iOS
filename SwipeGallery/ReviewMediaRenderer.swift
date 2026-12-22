@@ -78,11 +78,11 @@ struct ReviewVideoPreview {
     }
 
     private func exportRotationMetadata(selection: ReviewMediaTransform, to url: URL) async throws {
-        // Restrict passthrough to standard, directly copied media. Mixed/edited assets and
-        // tracks this composition does not own go through the established renderer.
-        guard source is AVURLAsset else { throw ReviewMediaRenderError.unsupported }
-        let sourceTracks = try await source.load(.tracks)
-        guard sourceTracks.count == 1 + audioTracks.count,
+        // PhotoKit may expose the current version as a composition. Eligibility
+        // depends on the tracks being safely copyable, not on the asset's subclass.
+        let (composable, sourceTracks) = try await source.load(.isComposable, .tracks)
+        let auxiliaryTracks = sourceTracks.filter { $0.mediaType == .timecode }
+        guard composable, sourceTracks.count == 1 + audioTracks.count + auxiliaryTracks.count,
               let geometry = selection.videoGeometry(natural: naturalSize, preferred: preferred),
               let upright = ReviewMediaTransform().videoGeometry(natural: naturalSize, preferred: preferred),
               CGRect(origin: .zero, size: naturalSize).applying(geometry.transform).standardized.size == geometry.renderedSize,
@@ -95,8 +95,10 @@ struct ReviewVideoPreview {
             throw ReviewMediaRenderError.unsupported
         }
 
+        let originals = [track] + audioTracks + auxiliaryTracks
         let copy = AVMutableComposition()
-        for original in [track] + audioTracks {
+        var copiedByID: [CMPersistentTrackID: AVMutableCompositionTrack] = [:]
+        for original in originals {
             try Task.checkCancellation()
             let range = try await original.load(.timeRange)
             guard range.start.isNumeric, range.duration.isNumeric, range.start.seconds >= 0,
@@ -106,7 +108,26 @@ struct ReviewVideoPreview {
                 throw ReviewMediaRenderError.unsupported
             }
             try target.insertTimeRange(range, of: original, at: range.start)
+            target.isEnabled = try await original.load(.isEnabled)
             if original.mediaType == .video { target.preferredTransform = geometry.transform }
+            if original.mediaType == .audio {
+                target.preferredVolume = try await original.load(.preferredVolume)
+                target.languageCode = try await original.load(.languageCode)
+                target.extendedLanguageTag = try await original.load(.extendedLanguageTag)
+            }
+            copiedByID[original.trackID] = target
+        }
+        // Timecode stays bound to its A/V track. Copying its bytes alone loses that relationship.
+        for original in originals {
+            guard let target = copiedByID[original.trackID] else { throw ReviewMediaRenderError.unsupported }
+            for kind in try await original.load(.availableTrackAssociationTypes) {
+                for associated in try await original.loadAssociatedTracks(ofType: kind) {
+                    guard let associatedCopy = copiedByID[associated.trackID] else {
+                        throw ReviewMediaRenderError.unsupported
+                    }
+                    target.addTrackAssociation(to: associatedCopy, type: kind)
+                }
+            }
         }
 
         guard let session = AVAssetExportSession(asset: copy, presetName: AVAssetExportPresetPassthrough) else {
@@ -114,7 +135,8 @@ struct ReviewVideoPreview {
         }
         session.metadata = try await source.load(.metadata)
         try await export(session, to: url)
-        try await validate(url, selection: selection, expectedPassthroughMatrix: geometry.transform)
+        try await validate(url, selection: selection, expectedPassthroughMatrix: geometry.transform,
+                           auxiliaryTracks: auxiliaryTracks)
     }
 
     private func exportRenderedCopy(selection: ReviewMediaTransform, to url: URL) async throws {
@@ -156,7 +178,8 @@ struct ReviewVideoPreview {
     }
 
     private func validate(_ url: URL, selection: ReviewMediaTransform,
-                          expectedPassthroughMatrix: CGAffineTransform?) async throws {
+                          expectedPassthroughMatrix: CGAffineTransform?,
+                          auxiliaryTracks: [AVAssetTrack] = []) async throws {
         let copy = AVURLAsset(url: url)
         let outputVideo = try await copy.loadTracks(withMediaType: .video)
         let outputAudio = try await copy.loadTracks(withMediaType: .audio)
@@ -177,6 +200,25 @@ struct ReviewVideoPreview {
                   try await Self.sameTiming(track, video, tolerance: max(0.04, frameDuration.seconds)) else {
                 throw ReviewMediaRenderError.invalidExport
             }
+            let outputAuxiliary = try await copy.loadTracks(withMediaType: .timecode)
+            guard outputAuxiliary.count == auxiliaryTracks.count,
+                  try await copy.load(.tracks).count == 1 + audioTracks.count + auxiliaryTracks.count else {
+                throw ReviewMediaRenderError.invalidExport
+            }
+            let sourceTracks = [track] + audioTracks + auxiliaryTracks
+            let outputTracks = [video] + outputAudio + outputAuxiliary
+            for (original, copied) in zip(sourceTracks, outputTracks) {
+                guard try await original.load(.isEnabled) == copied.load(.isEnabled),
+                      try await Self.associations(original, in: sourceTracks)
+                        == Self.associations(copied, in: outputTracks) else {
+                    throw ReviewMediaRenderError.invalidExport
+                }
+            }
+            for (original, copied) in zip(auxiliaryTracks, outputAuxiliary) {
+                guard try await Self.codecs(original) == Self.codecs(copied),
+                      try await Self.sameTiming(original, copied, tolerance: max(0.04, frameDuration.seconds))
+                else { throw ReviewMediaRenderError.invalidExport }
+            }
         }
 
         for (original, copied) in zip(audioTracks, outputAudio) {
@@ -191,6 +233,23 @@ struct ReviewVideoPreview {
                 }
             }
         }
+    }
+
+    private static func associations(_ track: AVAssetTrack, in family: [AVAssetTrack])
+        async throws -> [AVAssetTrack.AssociationType: Set<Int>] {
+        var result: [AVAssetTrack.AssociationType: Set<Int>] = [:]
+        for kind in try await track.load(.availableTrackAssociationTypes) {
+            let peers = try await track.loadAssociatedTracks(ofType: kind)
+            if !peers.isEmpty {
+                result[kind] = try Set(peers.map { peer in
+                    guard let position = family.firstIndex(where: { $0.trackID == peer.trackID }) else {
+                        throw ReviewMediaRenderError.invalidExport
+                    }
+                    return position
+                })
+            }
+        }
+        return result
     }
 
     private static func codecs(_ track: AVAssetTrack) async throws -> Set<FourCharCode> {

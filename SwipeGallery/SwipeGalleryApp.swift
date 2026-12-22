@@ -74,6 +74,10 @@ struct GalleryView: View {
     @State private var practiceRating = 0
 
     private enum Route { case review, grid, card, kept }
+    private enum InlineMode {
+        case transform(ReviewMediaEditRequest)
+        case bestShot(BestShotSource)
+    }
 
     @State private var route = Route.review
     @State private var inspectedAsset: PHAsset?
@@ -82,15 +86,13 @@ struct GalleryView: View {
     @State private var scrollAnchor: String?
     @State private var showBatchRating = false
     @State private var batch: CropBatch?
-    @State private var fullscreen = false
     @State private var crop: CropSession?
     @State private var cropInput: CropPreparation?
     @State private var panel: CardPanel = .none
     @State private var comparison: [PHAsset] = []
     @State private var comparisonAnchor: PHAsset?
-    @State private var bestShot: BestShotSource?
+    @State private var inlineMode: InlineMode?
     @State private var sheet: GallerySheet?
-    @State private var mediaEditor: ReviewMediaEditRequest?
     @State private var deletionIntent: QueueDeletionIntent?
     @State private var matchedAssetID: String?
     @Namespace private var mediaMotion
@@ -105,33 +107,19 @@ struct GalleryView: View {
     }
 
     private var showsActions: Bool {
-        route == .grid ? selection != nil : displayedAsset != nil
+        inlineMode == nil && (route == .grid ? selection != nil : displayedAsset != nil)
     }
 
     private var coachActive: Bool {
-        SwipeTourProgress.shouldPresent(hasFinished: finishedCoach) && route == .review && displayedAsset != nil
+        SwipeTourProgress.shouldPresent(hasFinished: finishedCoach) && route == .review && displayedAsset != nil && inlineMode == nil
     }
 
     var body: some View {
         completionContent
             .sheet(item: $sheet) { route in
-                GallerySheetView(route: route, store: store)
-            }
-            .sheet(item: $bestShot) { source in
-                switch source {
-                case .sample:
-                    BestShotView(source: source)
-                case .library(let snapshots):
-                    BestShotView(source: source) { decision, thumbnails in
-                        store.saveBestShot(decision, snapshots: snapshots, thumbnails: thumbnails)
-                    }
-                }
-            }
-            .sheet(item: $mediaEditor) { request in
-                ReviewMediaEditor(asset: request.asset) { asset, source, edit in
-                    mediaCopyJob.start(asset: asset, source: source, selection: edit) { asset, file in
-                        try await store.saveTransformCopy(for: asset, file: file)
-                    }
+                GallerySheetView(route: route, store: store) {
+                    sheet = nil
+                    openSample()
                 }
             }
             .confirmationDialog("Rate selected items", isPresented: $showBatchRating, titleVisibility: .visible) {
@@ -152,7 +140,7 @@ struct GalleryView: View {
                 guard coachActive, !didNudge, !reduceMotion else { return }
                 didNudge = true
                 try? await Task.sleep(for: .milliseconds(520))
-                guard !Task.isCancelled, coachActive, !fullscreen, !coachProgress.hasKept,
+                guard !Task.isCancelled, coachActive, !coachProgress.hasKept,
                       !coachProgress.hasQueued else { return }
                 withAnimation(.easeInOut(duration: 0.16)) { coachNudge = -6 }
                 try? await Task.sleep(for: .milliseconds(160))
@@ -162,7 +150,7 @@ struct GalleryView: View {
     }
 
     private var galleryLayout: some View {
-        VStack(spacing: fullscreen ? 5 : 8) {
+        VStack(spacing: 8) {
             header.disabled(store.working)
             copyStatus
             if coachActive {
@@ -182,32 +170,55 @@ struct GalleryView: View {
                 .accessibilityIdentifier("review-coach")
             }
 
-            if route == .grid {
+            if let inlineMode {
+                inlineContent(inlineMode)
+            } else if route == .grid {
                 PhotoGrid(library: store.library, decisions: store.ledger.decisions, selection: selection,
                           activate: activateGridItem, select: selectGridItem, scrollAnchor: $scrollAnchor,
                           motion: reduceMotion ? nil : mediaMotion, matchedAssetID: matchedAssetID)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .disabled(store.working)
             } else if let asset = displayedAsset {
-                if mediaEditor == nil { card(for: asset) }
-                else { Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity) }
+                card(for: asset)
             } else {
                 emptyState
             }
 
             if showsActions {
                 footer
-                    .padding(.horizontal, 16)
-                    .padding(.top, 2)
                     .transition(reduceMotion ? .identity : .move(edge: .bottom).combined(with: .opacity))
             }
         }
-        .frame(maxWidth: fullscreen || route == .grid ? .infinity : 650, maxHeight: .infinity)
+        .frame(maxWidth: route == .grid ? .infinity : 650, maxHeight: .infinity)
         .padding(.bottom, route == .grid && selection == nil ? 0 : 5)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(GalleryTheme.canvas.ignoresSafeArea())
         .foregroundStyle(GalleryTheme.ink)
     }
+
+    @ViewBuilder private func inlineContent(_ mode: InlineMode) -> some View {
+        switch mode {
+        case .transform(let request):
+            ReviewMediaEditor(request: request, close: closeInlineMode) { asset, source, edit in
+                mediaCopyJob.start(asset: asset, source: source, selection: edit) { asset, file in
+                    try await store.saveTransformCopy(for: asset, file: file)
+                }
+            }
+            .id(request.asset.fingerprint)
+        case .bestShot(let source):
+            switch source {
+            case .sample:
+                BestShotView(source: source, onClose: closeInlineMode)
+            case .library(let snapshots):
+                BestShotView(source: source, onClose: closeInlineMode) { decision, thumbnails in
+                    store.saveBestShot(decision, snapshots: snapshots, thumbnails: thumbnails)
+                }
+            }
+        }
+    }
+
+    private func closeInlineMode() { inlineMode = nil }
+    private func openSample() { inlineMode = .bestShot(.sample) }
 
     @ViewBuilder private var copyStatus: some View {
         switch mediaCopyJob.status {
@@ -263,7 +274,8 @@ struct GalleryView: View {
                 endCrop("asset changed")
             }
             panel = .none
-            if displayedAsset == nil { fullscreen = false }
+            if case .transform(let request) = inlineMode,
+               request.asset.fingerprint != displayedAsset?.fingerprint { closeInlineMode() }
         }
         .onChange(of: store.deck.map(\.localIdentifier)) { _, visible in
             comparison.removeAll { !visible.contains($0.localIdentifier) }
@@ -279,18 +291,39 @@ struct GalleryView: View {
 
     @ViewBuilder private func card(for asset: PHAsset) -> some View {
         if let snapshot = crop, snapshot.assetID == asset.localIdentifier {
-            CropEditor(asset: asset, session: cropBinding(for: snapshot),
-                       prepared: cropPreparationBinding(for: snapshot.sessionID))
-                .id(snapshot.sessionID)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.horizontal, fullscreen ? 0 : 16)
-                .disabled(store.working)
+            VStack(spacing: 4) {
+                CropEditor(asset: asset, session: cropBinding(for: snapshot),
+                           prepared: cropPreparationBinding(for: snapshot.sessionID))
+                    .id(snapshot.sessionID)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.horizontal, 16)
+                HStack {
+                    Spacer()
+                    Button {
+                        crop?.cycleRatio()
+                        if let crop { GalleryDiagnostics.record("crop.ratio \(crop.ratioLabel)") }
+                    } label: {
+                        Label(snapshot.ratioLabel, systemImage: "crop")
+                            .font(.footnote.weight(.semibold))
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Next crop ratio")
+                    .accessibilityValue(snapshot.ratioLabel)
+                    .accessibilityIdentifier("crop-ratio")
+                }
+                .padding(.horizontal, 16)
+            }
+            .disabled(store.working)
         } else {
             let practiceOnly = coachActive
-            ReviewCard(asset: asset, fullscreen: fullscreen, disabled: store.working,
+            let canCrop = asset.supportsCrop || (asset.mediaType == .video && asset.supportsTransformCopy)
+            let canCompare = route == .review && comparison.count >= 2 && !coachActive
+            ReviewCard(asset: asset, disabled: store.working,
                        stars: practiceOnly ? practiceRating : store.ledger.ratings[asset.localIdentifier, default: 0],
-                       panel: $panel, expand: toggleFullscreen, crop: { beginCrop(asset) },
-                       transformCopy: { beginTransformCopy(asset) },
+                       panel: $panel, crop: canCrop ? { beginCrop(asset) } : nil,
+                       transformCopy: asset.supportsTransformCopy ? { beginTransformCopy(asset) } : nil,
+                       bestShot: canCompare ? openBestShot : nil,
                        browse: { direction in browse(direction, from: asset) },
                        showGrid: { openGrid(from: asset) }, motion: reduceMotion ? nil : mediaMotion,
                        nudge: coachActive && !reduceMotion ? coachNudge : 0,
@@ -301,11 +334,7 @@ struct GalleryView: View {
                        })
                 .id(asset.fingerprint + (practiceOnly ? ":coach" : ":review"))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.horizontal, fullscreen ? 0 : 6)
-
-            if route == .review && comparison.count >= 2 && !fullscreen && !coachActive {
-                bestShotButton.transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 8)))
-            }
+                .padding(.horizontal, 6)
         }
     }
 
@@ -333,7 +362,13 @@ struct GalleryView: View {
 
     private var header: some View {
         HStack(spacing: 5) {
-            if let batch {
+            if let inlineMode {
+                Text(inlineModeTitle(inlineMode))
+                    .font(.title2.weight(.semibold))
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("inline-review-title")
+                Spacer(minLength: 4)
+            } else if let batch {
                 Text("Crop \(batch.position) of \(batch.count)")
                     .font(.title2.weight(.semibold).monospacedDigit())
                     .tracking(-0.45)
@@ -365,10 +400,6 @@ struct GalleryView: View {
                 } else {
                     headerTextButton("Cancel") { animate { selection = nil } }
                 }
-            } else if fullscreen {
-                iconButton("chevron.down", label: "Close full screen", action: toggleFullscreen)
-                    .galleryGlass(in: Circle(), interactive: true)
-                Spacer(minLength: 4)
             } else if route == .kept, let keptPass {
                 iconButton("chevron.left", label: "End kept review", action: closeKeptReview)
                     .galleryGlass(in: Circle(), interactive: true)
@@ -383,6 +414,7 @@ struct GalleryView: View {
                         .accessibilityIdentifier("kept-review-progress")
                 }
                 Spacer(minLength: 4)
+                infoButton
                 queueButton
             } else {
                 if route == .card {
@@ -409,6 +441,7 @@ struct GalleryView: View {
                     if store.status == .limited {
                         iconButton("photo.stack", label: "Manage selected photos", action: presentLimitedLibrary)
                     }
+                    if displayedAsset != nil { infoButton }
                     queueButton
                     iconButton("clock.arrow.circlepath", label: "Review history") { sheet = .history }
                     iconButton("square.grid.3x3", label: "Open gallery grid", action: openGrid)
@@ -423,6 +456,20 @@ struct GalleryView: View {
         }
         .padding(.horizontal, 16)
         .padding(.top, 5)
+    }
+
+    private func inlineModeTitle(_ mode: InlineMode) -> LocalizedStringKey {
+        switch mode {
+        case .transform(let request): request.enteringCrop ? "Crop video" : "Rotate"
+        case .bestShot(let source): source.isSample ? "Sample burst" : "Best Shot"
+        }
+    }
+
+    private var infoButton: some View {
+        iconButton("info.circle", label: panel == .details ? "Hide information" : "Show information") {
+            animate { panel = panel == .details ? .none : .details }
+        }
+        .accessibilityIdentifier("metadata")
     }
 
     private var queueButton: some View {
@@ -499,9 +546,7 @@ struct GalleryView: View {
                                 .font(.subheadline.weight(.semibold))
                                 .frame(minHeight: 44)
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(GalleryTheme.keep)
-                        .foregroundStyle(GalleryTheme.canvas)
+                        .buttonStyle(.bordered)
                         .accessibilityIdentifier("review-kept")
                     }
                     if store.ledger.undoTarget != nil {
@@ -509,7 +554,7 @@ struct GalleryView: View {
                     }
                 }
                 if store.loaded {
-                    Button("Try sample burst") { bestShot = .sample }
+                    Button("Try sample burst", action: openSample)
                         .buttonStyle(.bordered)
                         .accessibilityIdentifier("try-best-shot-sample")
                 }
@@ -528,50 +573,20 @@ struct GalleryView: View {
         deletionIntent = QueueDeletionIntent(ids: store.ledger.pending)
     }
 
-    private var bestShotButton: some View {
-        Button {
-            guard route == .review, !coachActive, !store.working, comparison.count >= 2,
-                  let anchor = displayedAsset,
-                  comparison.contains(where: { $0.fingerprint == anchor.fingerprint }) else { return }
-            bestShot = .library([anchor] + comparison.filter { $0.localIdentifier != anchor.localIdentifier })
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: "square.on.square")
-                Text("Best Shot").font(.subheadline.weight(.semibold))
-                Spacer()
-                Text("\(comparison.count) similar").font(.caption.monospacedDigit())
-                    .foregroundStyle(GalleryTheme.secondary)
-                Image(systemName: "chevron.right").font(.caption.weight(.semibold))
-                    .accessibilityHidden(true)
-            }
-            .padding(.horizontal, 12)
-            .frame(minHeight: 44)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .galleryPlate(in: RoundedRectangle(cornerRadius: 8), fill: GalleryTheme.surface)
-        .padding(.horizontal, 16)
-        .disabled(store.working)
-        .accessibilityIdentifier("open-best-shot")
+    private func openBestShot() {
+        guard route == .review, !coachActive, !store.working, comparison.count >= 2,
+              let anchor = displayedAsset,
+              comparison.contains(where: { $0.fingerprint == anchor.fingerprint }) else { return }
+        panel = .none
+        inlineMode = .bestShot(.library([anchor] + comparison.filter { $0.localIdentifier != anchor.localIdentifier }))
     }
 
     private var footer: some View {
-        Group {
-            if route != .grid, crop == nil, let asset = displayedAsset {
-                HStack(spacing: 6) { actions(for: asset) }
-                    .padding(.top, 6)
-                    .overlay(alignment: .top) {
-                        Rectangle().fill(GalleryTheme.hairline).frame(height: 1)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
-                    }
-            } else {
-                HStack(spacing: 3) {
-                    if route == .grid { bulkActions }
-                    else if let asset = displayedAsset { cropActions(for: asset) }
-                }
-                .padding(3)
-                .galleryPlate(in: Capsule(), fill: GalleryTheme.surface)
+        ReviewDock {
+            if route == .grid { bulkActions }
+            else if let asset = displayedAsset {
+                if crop == nil { actions(for: asset) }
+                else { cropActions(for: asset) }
             }
         }
         .disabled(store.working)
@@ -594,75 +609,34 @@ struct GalleryView: View {
 
     @ViewBuilder private func actions(for asset: PHAsset) -> some View {
         let practiceOnly = coachActive
-        decisionPad("arrow.left", text: "Queue", tint: GalleryTheme.delete, id: "delete") {
+        let canUndo = practiceOnly ? coachProgress.hasKept || coachProgress.hasQueued : store.ledger.undoTarget != nil
+        ReviewDockButton(symbol: "xmark", title: "Delete", identifier: "delete", style: .delete,
+                         accessibilityTitle: "Queue for deletion") {
             submit(.queued, asset: asset, practiceOnly: practiceOnly)
         }
-        .accessibilityLabel("Queue for deletion")
-        if route != .kept {
-            let canUndo = coachActive ? (coachProgress.hasKept || coachProgress.hasQueued) : store.ledger.undoTarget != nil
-            reviewTool("arrow.uturn.backward", text: "Return", tint: GalleryTheme.ink, id: "undo") {
-                if coachActive {
-                    coachProgress.undoLast()
-                    showPractice("Returned in practice", icon: "arrow.uturn.backward")
-                } else if let restored = store.undo(), route == .card { inspectedAsset = restored }
+        ReviewDockButton(symbol: "arrow.uturn.backward", title: "Return", identifier: "undo", iconOnly: true,
+                         accessibilityTitle: !practiceOnly && store.canUndoBestShotGroup ? "Return Best Shot group" : "Return") {
+            if practiceOnly {
+                coachProgress.undoLast()
+                showPractice("Returned in practice", icon: "arrow.uturn.backward")
+            } else if let restored = store.undo() {
+                if route == .card { inspectedAsset = restored }
+                if route == .kept { refreshKeptCurrent() }
             }
-            .accessibilityLabel(!coachActive && store.canUndoBestShotGroup ? "Return Best Shot group" : "Return")
-            .disabled(!canUndo)
-            .opacity(canUndo ? 1 : 0.4)
         }
+        .disabled(!canUndo)
         let rated = store.ledger.ratings[asset.localIdentifier] != nil
-        reviewTool(rated || panel == .rating ? "star.fill" : "star", text: "Rate",
-                     tint: GalleryTheme.star, id: "rate") {
+        ReviewDockButton(symbol: rated || panel == .rating ? "star.fill" : "star", title: "Favourite",
+                         identifier: "rate", style: .favourite) {
             animate { panel = panel == .rating ? .none : .rating }
         }
-        decisionPad("arrow.right", text: "Keep", tint: GalleryTheme.keep, id: "keep") {
+        ReviewDockButton(symbol: "checkmark", title: "Keep", identifier: "keep", style: .keep) {
             submit(.kept, asset: asset, practiceOnly: practiceOnly)
         }
     }
 
-    private func decisionPad(_ symbol: String, text: LocalizedStringKey, tint: Color,
-                             id: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            ViewThatFits(in: .horizontal) {
-                HStack(spacing: 6) {
-                    Image(systemName: symbol).accessibilityHidden(true)
-                    Text(text).fixedSize()
-                }
-                VStack(spacing: 2) {
-                    Image(systemName: symbol).accessibilityHidden(true)
-                    Text(text).lineLimit(1).minimumScaleFactor(0.65)
-                }
-            }
-            .font(.subheadline.weight(.bold))
-            .padding(.horizontal, 4)
-            .padding(.vertical, 7)
-            .frame(minWidth: 44, maxWidth: .infinity, minHeight: 55)
-            .foregroundStyle(GalleryTheme.canvas)
-            .background(tint, in: RoundedRectangle(cornerRadius: 14))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(text))
-        .accessibilityIdentifier(id)
-    }
-
-    private func reviewTool(_ symbol: String, text: LocalizedStringKey, tint: Color,
-                            id: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.body.weight(.semibold))
-                .foregroundStyle(tint)
-                .frame(width: 44, height: 55)
-                .galleryPlate(in: RoundedRectangle(cornerRadius: 14), fill: GalleryTheme.surface)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(Text(text))
-        .accessibilityIdentifier(id)
-    }
-
     @ViewBuilder private func cropActions(for asset: PHAsset) -> some View {
-        actionButton("xmark", text: batch == nil ? "Cancel" : "Skip", tint: GalleryTheme.delete, id: "cancel-crop") {
+        ReviewDockButton(symbol: "xmark", title: batch == nil ? "Cancel" : "Skip", identifier: "cancel-crop") {
             guard !store.working else { return }
             if batch != nil {
                 endCrop("skip")
@@ -671,15 +645,14 @@ struct GalleryView: View {
                 endCrop("cancel")
             }
         }
-        actionButton("arrow.uturn.backward", text: "Return", tint: GalleryTheme.ink, id: "undo-crop") {
+        ReviewDockButton(symbol: "arrow.uturn.backward", title: "Return", identifier: "undo-crop", iconOnly: true) {
             crop?.undo()
             GalleryDiagnostics.record("crop.undo")
         }
         .disabled(crop?.canUndo != true)
-        .opacity(crop?.canUndo == true ? 1 : 0.4)
         let landscape = crop?.placement.landscape == true
-        actionButton(landscape ? "rectangle" : "rectangle.portrait",
-                     text: landscape ? "Landscape" : "Portrait", tint: GalleryTheme.ink, id: "crop-orientation") {
+        ReviewDockButton(symbol: landscape ? "rectangle" : "rectangle.portrait",
+                         title: landscape ? "Landscape" : "Portrait", identifier: "crop-orientation") {
             crop?.flipOrientation()
             if let crop { GalleryDiagnostics.record("crop.orientation \(crop.orientationLabel) ratio=\(crop.ratioLabel)") }
         }
@@ -687,8 +660,7 @@ struct GalleryView: View {
         .accessibilityValue(landscape ? "Landscape" : "Portrait")
         .accessibilityHint("Switch between landscape and portrait")
         .disabled(crop?.canFlipOrientation != true)
-        .opacity(crop?.canFlipOrientation == true ? 1 : 0.4)
-        actionButton("checkmark", text: store.working ? "Saving" : "Save", tint: GalleryTheme.keep, id: "save-crop", emphasized: true) {
+        ReviewDockButton(symbol: "checkmark", title: store.working ? "Saving" : "Save", identifier: "save-crop", style: .keep) {
             guard let crop, let cropInput, !store.working else { return }
             GalleryDiagnostics.record("crop.save.request ratio=\(crop.ratioLabel)")
             Task {
@@ -705,10 +677,9 @@ struct GalleryView: View {
             }
         }
         .disabled(cropInput == nil)
-        .opacity(cropInput == nil ? 0.4 : 1)
     }
 
-    private func beginTransformCopy(_ asset: PHAsset) {
+    private func beginTransformCopy(_ asset: PHAsset, enteringCrop: Bool = false) {
         if coachActive {
             showPractice("Skip practice to edit", icon: "rotate.right")
             return
@@ -718,11 +689,15 @@ struct GalleryView: View {
             showPractice("One copy at a time", icon: "clock")
             return
         }
-        // Remove the review card (and its video player) while the editor owns playback.
-        mediaEditor = ReviewMediaEditRequest(asset: asset)
+        panel = .none
+        inlineMode = .transform(ReviewMediaEditRequest(asset: asset, enteringCrop: enteringCrop))
     }
 
     private func beginCrop(_ asset: PHAsset) {
+        if asset.mediaType == .video {
+            beginTransformCopy(asset, enteringCrop: true)
+            return
+        }
         if coachActive {
             showPractice("Skip practice to edit", icon: "crop")
             return
@@ -833,7 +808,6 @@ struct GalleryView: View {
         animate {
             keptPass = pass
             route = .kept
-            fullscreen = false
             panel = .none
         }
     }
@@ -859,7 +833,6 @@ struct GalleryView: View {
             endCrop("kept review ended")
             keptPass = nil
             route = .review
-            fullscreen = false
             panel = .none
         }
     }
@@ -878,7 +851,6 @@ struct GalleryView: View {
             selection = nil
             batch = nil
             endCrop("grid")
-            fullscreen = false
             panel = .none
         }
     }
@@ -978,13 +950,14 @@ struct GalleryView: View {
 
     private func reconcileLibrary() {
         if !store.canRead {
+            if case .bestShot(.library) = inlineMode { closeInlineMode() }
+            if case .transform = inlineMode { closeInlineMode() }
             route = .review
             keptPass = nil
             inspectedAsset = nil
             selection = nil
             batch = nil
             endCrop("access lost")
-            fullscreen = false
             panel = .none
         } else if route == .kept, !store.working {
             refreshKeptCurrent()
@@ -996,13 +969,6 @@ struct GalleryView: View {
             } else {
                 openGrid()
             }
-        }
-    }
-
-    private func toggleFullscreen() {
-        animate {
-            fullscreen.toggle()
-            panel = .none
         }
     }
 
@@ -1027,11 +993,11 @@ private enum GallerySheet: String, Identifiable {
 private struct GallerySheetView: View {
     let route: GallerySheet
     @ObservedObject var store: GalleryStore
+    let trySample: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var confirmClear = false
     @State private var deletionIntent: QueueDeletionIntent?
     @State private var copiedLog = false
-    @State private var showSampleBurst = false
 
     var body: some View {
         NavigationStack {
@@ -1059,7 +1025,6 @@ private struct GallerySheetView: View {
             }
         }
         .queueClearFeedback(store.deletionReceipt, active: route == .queue)
-        .sheet(isPresented: $showSampleBurst) { BestShotView(source: .sample) }
     }
 
     private var queue: some View {
@@ -1130,9 +1095,7 @@ private struct GallerySheetView: View {
 
     private var history: some View {
         List {
-            Button {
-                showSampleBurst = true
-            } label: {
+            Button(action: trySample) {
                 Label("Try sample burst", systemImage: "square.on.square")
                     .frame(minHeight: 44)
                     .contentShape(Rectangle())

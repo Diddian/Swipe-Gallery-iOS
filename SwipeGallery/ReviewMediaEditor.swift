@@ -2,15 +2,16 @@ import AVKit
 import Photos
 import SwiftUI
 
-struct ReviewMediaEditRequest: Identifiable {
+struct ReviewMediaEditRequest {
     let asset: PHAsset
-    var id: String { asset.localIdentifier }
+    var enteringCrop = false
 }
 
 struct ReviewMediaEditor: View {
-    let asset: PHAsset
+    let request: ReviewMediaEditRequest
+    let close: () -> Void
+    private var asset: PHAsset { request.asset }
     let startCopy: (PHAsset, ReviewCopySource, ReviewMediaTransform) -> Bool
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
@@ -26,37 +27,16 @@ struct ReviewMediaEditor: View {
     @State private var generation = 0
 
     var body: some View {
-        NavigationStack {
-            VStack(spacing: 14) {
-                preview.frame(maxHeight: .infinity)
-                if let error {
-                    Text(error).font(.footnote.weight(.medium))
-                        .foregroundStyle(GalleryTheme.delete)
-                        .accessibilityIdentifier("media-copy-error")
-                }
-                controls
-                Text("Saves a copy. The original stays untouched.")
-                    .font(.footnote)
-                    .foregroundStyle(GalleryTheme.secondary)
+        VStack(spacing: 8) {
+            preview.frame(maxHeight: .infinity).padding(.horizontal, 6)
+            if let error {
+                Text(error).font(.footnote.weight(.medium)).foregroundStyle(GalleryTheme.delete)
+                    .padding(.horizontal, 16).accessibilityIdentifier("media-copy-error")
             }
-            .padding(16)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(GalleryTheme.canvas)
-            .foregroundStyle(GalleryTheme.ink)
-            .navigationTitle(asset.mediaType == .video ? "Edit video" : "Rotate photo")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") { dismiss() }
-                        .accessibilityIdentifier("cancel-media-copy")
-                }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save copy", action: apply)
-                        .disabled(preparation == nil || !selection.hasChanges || error != nil)
-                        .accessibilityIdentifier("save-media-copy")
-                }
-            }
+            controls
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .accessibilityIdentifier("inline-media-editor")
         .task(id: generation) { await prepare() }
         .onChange(of: selection) { _, _ in
             error = nil; updatePlayerComposition()
@@ -95,40 +75,34 @@ struct ReviewMediaEditor: View {
     }
 
     private var controls: some View {
-        HStack(spacing: 10) {
-            if asset.mediaType == .video {
-                Menu {
-                    ForEach(ReviewMediaTransform.Framing.allCases, id: \.self) { framing in
-                        Button {
-                            selection.framing = framing
-                        } label: {
-                            Label(framing.label, systemImage: selection.framing == framing ? "checkmark" : "crop")
-                        }
-                    }
-                } label: {
-                    Label(selection.framing.label, systemImage: "crop")
-                        .frame(minHeight: 44)
-                        .padding(.horizontal, 12)
-                        .galleryPlate(in: RoundedRectangle(cornerRadius: 12), fill: GalleryTheme.surface)
-                }
-                .accessibilityLabel("Video crop ratio")
-                .accessibilityValue(selection.framing.label)
-            }
-            Button {
+        ReviewDock {
+            ReviewDockButton(symbol: "xmark", title: "Cancel", identifier: "cancel-media-copy", action: close)
+            ReviewDockButton(symbol: "rotate.right", title: "Rotate", identifier: "rotate-media-copy",
+                             accessibilityTitle: "Rotate clockwise") {
                 withAnimation(reduceMotion || asset.mediaType == .video ? nil : .easeInOut(duration: 0.18)) {
                     selection.rotateClockwise()
                 }
-            } label: {
-                Label("Rotate", systemImage: "rotate.right")
-                    .frame(minHeight: 44)
-                    .padding(.horizontal, 12)
-                    .galleryPlate(in: RoundedRectangle(cornerRadius: 12), fill: GalleryTheme.surface)
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Rotate clockwise")
-            .accessibilityIdentifier("rotate-media-copy")
+            .disabled(preparation == nil)
+            if asset.mediaType == .video {
+                ReviewDockButton(symbol: "crop", title: LocalizedStringKey(selection.framing.label),
+                                 identifier: "video-copy-ratio", accessibilityTitle: "Next video crop ratio") {
+                    let choices = ReviewMediaTransform.Framing.allCases
+                    let current = choices.firstIndex(of: selection.framing) ?? 0
+                    selection.framing = choices[(current + 1) % choices.count]
+                }
+                .accessibilityValue(selection.framing.label)
+                .disabled(preparation == nil)
+            } else {
+                ReviewDockButton(symbol: "arrow.counterclockwise", title: "Reset", identifier: "reset-media-copy") {
+                    selection = ReviewMediaTransform()
+                }
+                .disabled(!selection.hasChanges)
+            }
+            ReviewDockButton(symbol: "checkmark", title: "Save copy", identifier: "save-media-copy",
+                             style: .keep, action: apply)
+                .disabled(preparation == nil || !selection.hasChanges || error != nil)
         }
-        .disabled(preparation == nil)
     }
 
     private func prepare() async {
@@ -168,7 +142,7 @@ struct ReviewMediaEditor: View {
         }
         if startCopy(asset, source, selection) {
             player?.pause()
-            dismiss()
+            close()
         }
     }
 }

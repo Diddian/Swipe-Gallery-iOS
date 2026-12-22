@@ -24,13 +24,12 @@ enum CardPanel {
 
 struct ReviewCard: View {
     let asset: PHAsset
-    let fullscreen: Bool
     let disabled: Bool
     let stars: Int
     @Binding var panel: CardPanel
-    let expand: () -> Void
-    let crop: () -> Void
-    let transformCopy: () -> Void
+    let crop: (() -> Void)?
+    let transformCopy: (() -> Void)?
+    let bestShot: (() -> Void)?
     let browse: (ReviewBrowseDirection) -> Bool
     let showGrid: () -> Void
     let motion: Namespace.ID?
@@ -49,52 +48,20 @@ struct ReviewCard: View {
     @State private var playing = true
     @State private var scrubTime: Double?
     @State private var loadingFailed = false
-    @State private var badges: [String] = []
     @State private var details: [String] = []
     @State private var reload = 0
 
     var body: some View {
-        GeometryReader { geometry in
-            let threshold = ReviewSwipePolicy.settleDistance(width: geometry.size.width)
-            ZStack {
-                Rectangle().fill(GalleryTheme.stage)
-
-                media
-                    .frame(width: geometry.size.width, height: geometry.size.height)
-                    .scaleEffect(zoom.scale)
-                    .offset(zoom.offset)
-                    .galleryMediaMotion(id: asset.localIdentifier, in: motion)
-                    .offset(x: nudge)
-                    .accessibilityHidden(true)
-
-                gestureSurface(geometry.size)
-
-                chrome
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-                    .zIndex(1)
-
-                if offset.magnitude > ReviewSwipePolicy.startDistance {
-                    let isKeep = offset > 0
-                    Label(isKeep ? "Keep" : "Queue deletion",
-                          systemImage: isKeep ? "checkmark" : "xmark")
-                        .font(.headline)
-                        .foregroundStyle(GalleryTheme.canvas)
-                        .padding(.horizontal, 15)
-                        .padding(.vertical, 9)
-                        .background(isKeep ? GalleryTheme.keep : GalleryTheme.delete, in: Capsule())
-                        .opacity(min(1, offset.magnitude / threshold))
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-            }
-            .clipShape(RoundedRectangle(cornerRadius: fullscreen ? 0 : GalleryTheme.viewfinderRadius))
-            .rotationEffect(.degrees(reduceMotion || fullscreen ? 0 : Double(offset / 25)))
-            .offset(x: reduceMotion ? 0 : offset * (fullscreen ? 0.13 : 0.64))
-            .animation(reduceMotion ? nil : .spring(response: 0.27, dampingFraction: 0.79), value: offset == 0)
+        VStack(spacing: 4) {
+            stage
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if let player { playbackBar(player) }
+            if panel == .rating { rating.transition(panelTransition) }
+            if panel == .details { metadata.transition(panelTransition) }
+            toolRail
         }
-        .onChange(of: asset.fingerprint) { _, _ in resetZoom() }
-        .onChange(of: fullscreen) { _, _ in resetZoom() }
         .task(id: reload) { await load() }
+        .onChange(of: asset.fingerprint) { _, _ in resetZoom() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active && playing && scrubTime == nil { player?.play() }
             else { player?.pause() }
@@ -102,6 +69,42 @@ struct ReviewCard: View {
         .onDisappear {
             player?.pause()
             looper = nil
+        }
+    }
+
+    private var stage: some View {
+        GeometryReader { geometry in
+            let threshold = ReviewSwipePolicy.settleDistance(width: geometry.size.width)
+            ZStack {
+                Rectangle().fill(GalleryTheme.stage)
+                media
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    .scaleEffect(zoom.scale)
+                    .offset(zoom.offset)
+                    .galleryMediaMotion(id: asset.localIdentifier, in: motion)
+                    .offset(x: nudge)
+                    .accessibilityHidden(true)
+                gestureSurface(geometry.size)
+                if loadingFailed {
+                    Button("Media unavailable · Retry") { loadingFailed = false; reload += 1 }
+                        .buttonStyle(.bordered)
+                }
+                if offset.magnitude > ReviewSwipePolicy.startDistance {
+                    let isKeep = offset > 0
+                    Label(isKeep ? "Keep" : "Queue deletion", systemImage: isKeep ? "checkmark" : "xmark")
+                        .font(.headline)
+                        .foregroundStyle(GalleryTheme.canvas)
+                        .padding(.horizontal, 15).padding(.vertical, 9)
+                        .background(isKeep ? GalleryTheme.keep : GalleryTheme.delete, in: Capsule())
+                        .opacity(min(1, offset.magnitude / threshold))
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+            }
+            .clipped()
+            .rotationEffect(.degrees(reduceMotion ? 0 : Double(offset / 25)))
+            .offset(x: reduceMotion ? 0 : offset * 0.64)
+            .animation(reduceMotion ? nil : .spring(response: 0.27, dampingFraction: 0.79), value: offset == 0)
         }
     }
 
@@ -174,108 +177,57 @@ struct ReviewCard: View {
         }
     }
 
-    private var chrome: some View {
-        VStack {
-            HStack(alignment: .top) {
-                if !badges.isEmpty {
-                    ViewThatFits(in: .horizontal) {
-                        HStack(spacing: 5) { ForEach(badges, id: \.self) { badge($0) } }
-                        VStack(alignment: .leading, spacing: 5) { ForEach(badges, id: \.self) { badge($0) } }
-                    }
-                }
-                Spacer(minLength: 4)
-                if zoom.isZoomed {
-                    videoButton("arrow.down.right.and.arrow.up.left", label: "Reset zoom", action: resetZoom)
-                        .accessibilityIdentifier("reset-review-zoom")
-                        .disabled(disabled)
-                }
-                videoButton("chevron.left", label: "Previous photo") { navigate(.previous) }
-                    .accessibilityIdentifier("previous-photo")
-                    .disabled(disabled)
-                Button {
-                    changePanel(panel == .details ? .none : .details)
-                } label: {
-                    Image(systemName: panel == .details ? "exclamationmark.circle.fill" : "exclamationmark.circle")
-                        .font(.title3.weight(.semibold))
-                        .frame(width: 46, height: 46)
-                        .galleryPlate(in: Circle(), fill: GalleryTheme.mediaPlate)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(panel == .details ? "Hide metadata" : "Show metadata")
-                .accessibilityIdentifier("metadata")
-                if !fullscreen {
-                    videoButton("arrow.up.left.and.arrow.down.right", label: "Open full screen", action: expand)
-                        .accessibilityIdentifier("open-full-screen")
-                        .disabled(disabled)
-                }
+    private var toolRail: some View {
+        HStack(spacing: 3) {
+            tool("chevron.left", title: "Previous photo", id: "previous-photo", iconOnly: true) { navigate(.previous) }
+            Spacer(minLength: 0)
+            if zoom.isZoomed {
+                tool("arrow.down.right.and.arrow.up.left", title: "Reset zoom",
+                     id: "reset-review-zoom", iconOnly: true, action: resetZoom)
             }
-            .padding(12)
-
-            Spacer(minLength: 8)
-            if loadingFailed {
-                Button {
-                    loadingFailed = false
-                    reload += 1
-                } label: {
-                    Label("Media unavailable · Retry", systemImage: "arrow.clockwise")
-                        .font(.subheadline)
-                        .padding(12)
-                        .galleryPlate(in: Capsule(), fill: GalleryTheme.mediaPlate)
-                }
-                .buttonStyle(.plain)
-                Spacer(minLength: 8)
-            }
-            VStack(alignment: .leading, spacing: 10) {
-                if player != nil || asset.supportsCrop || asset.supportsTransformCopy {
-                    HStack(spacing: 6) {
-                        if player != nil {
-                            videoButton(playing ? "pause.fill" : "play.fill",
-                                        label: playing ? "Pause video" : "Play video") {
-                                playing.toggle()
-                                if playing && scenePhase == .active && scrubTime == nil { player?.play() } else { player?.pause() }
-                            }
-                            videoButton(muted ? "speaker.slash.fill" : "speaker.wave.2.fill",
-                                        label: muted ? "Unmute video" : "Mute video") {
-                                muted.toggle()
-                                player?.isMuted = muted
-                            }
-                        }
-                        Spacer(minLength: 0)
-                        if asset.supportsCrop {
-                            CropControl(ratio: nil, action: crop).disabled(disabled)
-                        }
-                        if asset.supportsTransformCopy {
-                            videoButton(asset.mediaType == .video ? "crop.rotate" : "rotate.right",
-                                        label: asset.mediaType == .video ? "Crop or rotate video" : "Rotate photo",
-                                        action: transformCopy)
-                                .accessibilityIdentifier("transform-media-copy")
-                                .disabled(disabled)
-                        }
-                    }
-                }
-                if let player {
-                    videoTimeline(player)
-                }
-                if panel == .rating {
-                    rating.transition(panelTransition)
-                }
-                if panel == .details {
-                    metadata.transition(panelTransition)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 16)
-            .padding(.bottom, panel == .none && player == nil && !asset.supportsCrop ? 0 : 14)
-            .padding(.top, panel == .none ? 0 : 35)
-            .background(alignment: .bottom) {
-                if panel != .none {
-                    LinearGradient(colors: [.clear, .black.opacity(0.91), .black],
-                                   startPoint: .top, endPoint: .bottom)
-                        .allowsHitTesting(false)
-                }
-            }
+            if let crop { tool("crop", title: "Crop", id: "crop", action: crop) }
+            if let transformCopy { tool("rotate.right", title: "Rotate", id: "transform-media-copy", action: transformCopy) }
+            if let bestShot { tool("square.on.square", title: "Best Shot", id: "open-best-shot", action: bestShot) }
         }
-        .foregroundStyle(GalleryTheme.ink)
+        .padding(.horizontal, 10)
+        .disabled(disabled)
+        .accessibilityIdentifier("review-tool-rail")
+    }
+
+    private func tool(_ symbol: String, title: LocalizedStringKey, id: String,
+                      iconOnly: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Image(systemName: symbol).accessibilityHidden(true)
+                if !iconOnly { Text(title).lineLimit(1).minimumScaleFactor(0.7) }
+            }
+            .font(.footnote.weight(.semibold))
+            .padding(.horizontal, 5)
+            .frame(minWidth: 44, minHeight: 44)
+            .foregroundStyle(GalleryTheme.ink)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(title))
+        .accessibilityIdentifier(id)
+    }
+
+    private func playbackBar(_ player: AVPlayer) -> some View {
+        HStack(spacing: 3) {
+            tool(playing ? "pause.fill" : "play.fill", title: playing ? "Pause video" : "Play video",
+                 id: "video-playback", iconOnly: true) {
+                playing.toggle()
+                if playing && scenePhase == .active && scrubTime == nil { player.play() } else { player.pause() }
+            }
+            tool(muted ? "speaker.slash.fill" : "speaker.wave.2.fill", title: muted ? "Unmute video" : "Mute video",
+                 id: "video-mute", iconOnly: true) {
+                muted.toggle()
+                player.isMuted = muted
+            }
+            videoTimeline(player)
+        }
+        .padding(.horizontal, 10)
+        .disabled(disabled)
     }
 
     private func videoTimeline(_ player: AVPlayer) -> some View {
@@ -349,6 +301,7 @@ struct ReviewCard: View {
                 .accessibilityValue(stars == 0 ? "Unrated" : "\(stars) out of 5")
                 .accessibilityIdentifier("rating")
         }
+        .padding(.horizontal, 16)
         .disabled(disabled)
     }
 
@@ -362,38 +315,16 @@ struct ReviewCard: View {
                     .textSelection(.enabled)
             }
         }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 16)
         .accessibilityIdentifier("media-details")
-    }
-
-    private func badge(_ title: String) -> some View {
-        Text(title)
-            .font(.caption.weight(.semibold))
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .galleryPlate(in: Capsule(), fill: GalleryTheme.mediaPlate)
-    }
-
-    private func videoButton(_ icon: String, label: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon)
-                .font(.footnote.weight(.semibold))
-                .frame(width: 44, height: 44)
-                .galleryPlate(in: Circle(), fill: GalleryTheme.mediaPlate)
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(label)
     }
 
     private var panelTransition: AnyTransition {
         reduceMotion ? .identity : .move(edge: .bottom).combined(with: .opacity)
     }
 
-    private func changePanel(_ next: CardPanel) {
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) { panel = next }
-    }
-
     private func load() async {
-        badges = asset.badges
         details = asset.details
         if asset.mediaType == .video {
             guard let item = await PhotosMedia.video(asset), !Task.isCancelled else {

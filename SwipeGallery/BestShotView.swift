@@ -28,19 +28,19 @@ enum BestShotSource: Identifiable {
 struct BestShotView: View {
     let source: BestShotSource
     let applyToLibrary: ((BestShotDecision, [String: Data]) -> String?)?
-    @Environment(\.dismiss) private var dismiss
+    let onClose: () -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var selection: BestShotSelection
     @State private var review: BestShotDecision?
-    @State private var confirm = false
     @State private var previews: [String: UIImage] = [:]
     @State private var loading = false
     @State private var sampleFinished = false
     @State private var error: String?
 
-    init?(source: BestShotSource, applyToLibrary: ((BestShotDecision, [String: Data]) -> String?)? = nil) {
+    init?(source: BestShotSource, onClose: @escaping () -> Void, applyToLibrary: ((BestShotDecision, [String: Data]) -> String?)? = nil) {
         guard let selection = BestShotSelection(ids: source.ids) else { return nil }
         self.source = source
+        self.onClose = onClose
         self.applyToLibrary = applyToLibrary
         _selection = State(initialValue: selection)
     }
@@ -49,44 +49,26 @@ struct BestShotView: View {
     private var canChoose: Bool { source.isSample || previews[selection.currentID] != nil }
 
     var body: some View {
-        NavigationStack {
-            Group {
-                if sampleFinished {
+        Group {
+            if sampleFinished {
+                VStack(spacing: 8) {
                     ContentUnavailableView("Sample complete", systemImage: "checkmark.circle",
                                            description: Text("No photos or review history changed."))
-                } else if let review {
-                    reviewGroup(review)
-                } else {
-                    comparison
-                }
-            }
-            .background(GalleryTheme.canvas)
-            .foregroundStyle(GalleryTheme.ink)
-            .navigationTitle(source.isSample ? "Sample burst" : "Best Shot")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    if review != nil && !sampleFinished {
-                        Button("Back", action: back).accessibilityIdentifier("best-shot-back")
+                        .frame(maxHeight: .infinity)
+                    ReviewDock {
+                        ReviewDockButton(symbol: "xmark", title: "Close", identifier: "best-shot-close", action: onClose)
+                        dockPlaceholder
+                        dockPlaceholder
+                        ReviewDockButton(symbol: "checkmark", title: "Done", identifier: "best-shot-done",
+                                         style: .keep, action: onClose)
                     }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(sampleFinished ? "Done" : "Close") { dismiss() }
-                        .accessibilityIdentifier("best-shot-close")
-                }
-            }
-            .confirmationDialog("Keep one and queue the rest?", isPresented: $confirm, titleVisibility: .visible) {
-                if let review {
-                    Button(source.isSample ? "Confirm sample" : "Keep 1, queue \(review.queueIDs.count)") {
-                        commit(review)
-                    }
-                    .accessibilityIdentifier("best-shot-confirm")
-                }
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text(source.isSample ? "Practice only. Nothing changes in Photos." : "Nothing is deleted. Return undoes the group; the deletion queue lets you return single photos.")
-            }
+            } else if let review { reviewGroup(review) }
+            else { comparison }
         }
+        .background(GalleryTheme.canvas)
+        .foregroundStyle(GalleryTheme.ink)
+        .accessibilityIdentifier("inline-best-shot")
         .task {
             guard case .library(let assets) = source else { return }
             loading = true
@@ -124,41 +106,37 @@ struct BestShotView: View {
                     else { Text("Some previews aren’t on this device. No choices can be saved.")
                         .font(.footnote).foregroundStyle(GalleryTheme.secondary) }
                 }
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 8) { comparisonActions }
-                    VStack(spacing: 8) { comparisonActions }
-                }
             }
-            .padding(.horizontal, 16).padding(.bottom, 8)
+            .padding(.horizontal, 16)
+            comparisonActions
         }
         .background(GalleryTheme.canvas)
     }
 
-    private var comparisonActions: some View {
-        Group {
-            Button {
-                selection.chooseCurrent()
-            } label: {
-                Label(selection.currentID == selection.keeperID ? "Keeper" : "Pick keeper",
-                      systemImage: selection.currentID == selection.keeperID ? "checkmark.circle.fill" : "checkmark.circle")
-                    .frame(minHeight: 44)
-            }
-            .buttonStyle(.bordered)
-            .tint(selection.currentID == selection.keeperID ? GalleryTheme.keep : GalleryTheme.ink)
-            .disabled(!canChoose || selection.currentID == selection.keeperID)
-            .accessibilityIdentifier("best-shot-keeper")
+    private var dockPlaceholder: some View {
+        Color.clear.frame(minWidth: 44, maxWidth: .infinity, minHeight: 55)
+            .accessibilityHidden(true).allowsHitTesting(false)
+    }
 
-            Button {
+    private var comparisonActions: some View {
+        let isKeeper = selection.currentID == selection.keeperID
+        return ReviewDock {
+            ReviewDockButton(symbol: "xmark", title: "Cancel", identifier: "best-shot-close", action: onClose)
+            ReviewDockButton(symbol: "chevron.left", title: "Previous", identifier: "best-shot-previous", iconOnly: true) {
+                guard let current = selection.ids.firstIndex(of: selection.currentID), current > 0 else { return }
+                selection.browse(to: selection.ids[current - 1])
+            }
+            .disabled(selection.currentID == selection.ids.first)
+            ReviewDockButton(symbol: isKeeper ? "checkmark.circle.fill" : "star",
+                             title: isKeeper ? "Keeper" : "Pick keeper", identifier: "best-shot-keeper",
+                             style: .favourite) { selection.chooseCurrent() }
+                .disabled(!canChoose || isKeeper)
+            ReviewDockButton(symbol: "list.bullet", title: "Review choices",
+                             identifier: "best-shot-review", style: .keep) {
                 guard ready else { return }
                 review = selection.decision
-            } label: {
-                Text("Review choices").frame(minHeight: 44)
             }
-            .buttonStyle(.borderedProminent)
-            .tint(GalleryTheme.ink)
-            .foregroundStyle(GalleryTheme.canvas)
             .disabled(selection.decision == nil || !ready)
-            .accessibilityIdentifier("best-shot-review")
         }
     }
 
@@ -203,6 +181,7 @@ struct BestShotView: View {
     }
 
     private func reviewGroup(_ decision: BestShotDecision) -> some View {
+        VStack(spacing: 8) {
         ScrollView {
             VStack(alignment: .leading, spacing: 15) {
                 Text("Keep 1").font(.headline).accessibilityAddTraits(.isHeader)
@@ -217,23 +196,19 @@ struct BestShotView: View {
                             .accessibilityLabel("Queue shot \((selection.ids.firstIndex(of: id) ?? 0) + 1)")
                     }
                 }
+                Text(source.isSample ? "Practice only." : "Nothing is deleted.")
+                    .font(.footnote).foregroundStyle(GalleryTheme.secondary)
                 if let error { Text(error).font(.footnote).accessibilityAddTraits(.updatesFrequently) }
             }
             .padding(16)
         }
-        .safeAreaInset(edge: .bottom) {
-            Button {
-                confirm = true
-            } label: {
-                Text(source.isSample ? "Review sample queue" : "Review queue change")
-                    .frame(maxWidth: .infinity, minHeight: 44)
+            ReviewDock {
+                ReviewDockButton(symbol: "xmark", title: "Cancel", identifier: "best-shot-close", action: onClose)
+                ReviewDockButton(symbol: "chevron.left", title: "Back", identifier: "best-shot-back", action: back)
+                dockPlaceholder
+                ReviewDockButton(symbol: "checkmark", title: source.isSample ? "Confirm sample" : "Queue others",
+                                 identifier: "best-shot-confirm", style: .keep) { commit(decision) }
             }
-            .buttonStyle(.borderedProminent)
-            .tint(GalleryTheme.ink)
-            .foregroundStyle(GalleryTheme.canvas)
-            .accessibilityIdentifier("best-shot-queue")
-            .padding(16)
-            .background(GalleryTheme.canvas)
         }
     }
 
@@ -270,7 +245,7 @@ struct BestShotView: View {
         guard let applyToLibrary else { return }
         let images = previews.compactMapValues { PhotosMedia.preview($0) }
         error = applyToLibrary(decision, images)
-        if error == nil { dismiss() }
+        if error == nil { onClose() }
     }
 }
 

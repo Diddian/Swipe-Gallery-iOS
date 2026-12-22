@@ -1,6 +1,75 @@
+import Foundation
+
+#if canImport(UIKit)
 import Photos
 import SwiftUI
 import UIKit
+#endif
+
+/// Describes which step failed without copying raw AVFoundation/PhotoKit
+/// messages (which can contain filenames, URLs or document metadata).
+enum ReviewCopyFailure {
+    enum Stage: String {
+        case preparing = "prepare"
+        case exporting = "export"
+        case addingToPhotos = "photos"
+    }
+
+    static func message(stage: Stage, error: NSError, backgroundExpired: Bool,
+                        verifiedLocalDescription: String? = nil) -> String {
+        if stage != .addingToPhotos, backgroundExpired {
+            return "The copy stopped when background time ran out. Your original is unchanged."
+        }
+        if (error.domain == NSCocoaErrorDomain && error.code == CocoaError.Code.fileWriteOutOfSpace.rawValue)
+            || (error.domain == NSPOSIXErrorDomain && error.code == Int(ENOSPC)) {
+            return "Not enough storage to save a copy. Your original is unchanged."
+        }
+        if let verifiedLocalDescription, stage == .exporting { return verifiedLocalDescription }
+        switch stage {
+        case .preparing: return "The copy couldn’t be started. Your original is unchanged."
+        case .exporting: return "The copy couldn’t be prepared. Your original is unchanged."
+        case .addingToPhotos: return "The copy couldn’t be added to Photos. Your original is unchanged."
+        }
+    }
+
+    static func diagnostic(stage: Stage, error: NSError, backgroundExpired: Bool) -> String {
+        let prefix = "copy.failed stage=\(stage.rawValue)"
+        if stage != .addingToPhotos, backgroundExpired { return prefix + " reason=background-expired" }
+        let domain: String
+        switch error.domain {
+        case "AVFoundationErrorDomain": domain = "avfoundation"
+        case "PHPhotosErrorDomain": domain = "photos"
+        case NSCocoaErrorDomain: domain = "cocoa"
+        case NSPOSIXErrorDomain: domain = "posix"
+        case NSURLErrorDomain: domain = "network"
+        default: return prefix + " domain=other"
+        }
+        return prefix + " domain=\(domain) code=\(error.code)"
+    }
+}
+
+enum ReviewCopyScratch {
+    static func ownedRegularFile(_ file: URL, root: URL, video: Bool,
+                                 manager: FileManager = .default) -> URL? {
+        guard file.isFileURL, root.isFileURL, file.lastPathComponent == (video ? "Copy.mov" : "Copy.jpg")
+        else { return nil }
+        let folder = file.deletingLastPathComponent().standardizedFileURL
+        let prefix = "swipe-copy-"
+        guard folder.lastPathComponent.hasPrefix(prefix),
+              UUID(uuidString: String(folder.lastPathComponent.dropFirst(prefix.count))) != nil,
+              folder.deletingLastPathComponent().resolvingSymlinksInPath().path
+                == root.standardizedFileURL.resolvingSymlinksInPath().path,
+              let folderInfo = try? manager.attributesOfItem(atPath: folder.path),
+              folderInfo[.type] as? FileAttributeType == .typeDirectory,
+              let fileInfo = try? manager.attributesOfItem(atPath: file.standardizedFileURL.path),
+              fileInfo[.type] as? FileAttributeType == .typeRegular,
+              (fileInfo[.referenceCount] as? NSNumber)?.intValue == 1,
+              (fileInfo[.size] as? NSNumber)?.int64Value ?? 0 > 0 else { return nil }
+        return file.standardizedFileURL.resolvingSymlinksInPath()
+    }
+}
+
+#if canImport(UIKit)
 
 enum ReviewCopySource {
     case still(CropPreparation)
@@ -36,13 +105,17 @@ final class ReviewMediaCopyJob: ObservableObject {
                 endLease()
                 task = nil
             }
+            var phase = ReviewCopyFailure.Stage.preparing
+            GalleryDiagnostics.record("copy.started")
             do {
                 try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
+                phase = .exporting
                 let url: URL
                 switch source {
                 case .video(let input):
                     url = scratch.appendingPathComponent("Copy.mov")
-                    try await input.exportCopy(selection: selection, to: url)
+                    let route = try await input.exportCopy(selection: selection, to: url)
+                    GalleryDiagnostics.record("copy.export.ok route=" + (route == .passthrough ? "passthrough" : "render"))
                 case .still(let prepared):
                     guard let input = prepared.input.fullSizeImageURL else { throw ReviewMediaRenderError.unavailable }
                     url = scratch.appendingPathComponent("Copy.jpg")
@@ -51,17 +124,25 @@ final class ReviewMediaCopyJob: ObservableObject {
                         try ReviewImageCopy.export(input, selection: selection, to: url)
                     }
                     try await withTaskCancellationHandler { try await render.value } onCancel: { render.cancel() }
+                    GalleryDiagnostics.record("copy.export.ok route=still")
                 }
                 try Task.checkCancellation()
+                phase = .addingToPhotos
                 status = .addingToPhotos
+                GalleryDiagnostics.record("copy.photos.started")
                 try await save(asset, url)
                 status = .saved
+                GalleryDiagnostics.record("copy.photos.saved")
                 UIAccessibility.post(notification: .announcement, argument: String(localized: "Copy saved to Photos"))
             } catch {
-                let detail = Task.isCancelled
-                    ? "The copy stopped when background time ran out. Your original is unchanged."
-                    : (error as? ReviewMediaRenderError)?.errorDescription
-                        ?? "The copy couldn’t be saved. Your original is unchanged."
+                let bridged = error as NSError
+                let backgroundExpired = Task.isCancelled && phase != .addingToPhotos
+                GalleryDiagnostics.record(ReviewCopyFailure.diagnostic(
+                    stage: phase, error: bridged, backgroundExpired: backgroundExpired
+                ))
+                let detail = ReviewCopyFailure.message(stage: phase, error: bridged,
+                    backgroundExpired: backgroundExpired,
+                    verifiedLocalDescription: (error as? ReviewMediaRenderError)?.errorDescription)
                 status = .failed(detail)
                 UIAccessibility.post(notification: .announcement, argument: detail)
             }
@@ -75,7 +156,12 @@ final class ReviewMediaCopyJob: ObservableObject {
     }
 
     private func backgroundTimeExpired() {
-        if status == .rendering { task?.cancel() }
+        if status == .rendering {
+            GalleryDiagnostics.record("copy.background.expired before-import")
+            task?.cancel()
+        } else if status == .addingToPhotos {
+            GalleryDiagnostics.record("copy.background.expired awaiting-photos")
+        }
         endLease()
     }
 
@@ -85,3 +171,4 @@ final class ReviewMediaCopyJob: ObservableObject {
         lease = .invalid
     }
 }
+#endif

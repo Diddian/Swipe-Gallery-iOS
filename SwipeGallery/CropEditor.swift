@@ -1,30 +1,6 @@
 import Photos
 import SwiftUI
 
-struct CropControl: View {
-    let ratio: String?
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: "crop")
-                if let ratio { Text(ratio).monospacedDigit() }
-            }
-            .font(.subheadline.weight(.semibold))
-            .padding(.horizontal, 12)
-            .frame(minWidth: 46, minHeight: 46)
-            .foregroundStyle(GalleryTheme.ink)
-            .galleryPlate(in: Capsule(), fill: GalleryTheme.mediaPlate)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(ratio == nil ? "Crop photo" : "Next crop ratio")
-        .accessibilityValue(ratio ?? "")
-        .accessibilityIdentifier(ratio == nil ? "crop" : "crop-ratio")
-    }
-}
-
 struct CropEditor: View {
     let asset: PHAsset
     @Binding var session: CropSession
@@ -79,13 +55,6 @@ struct CropEditor: View {
                         ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                     }
                 }
-
-                CropControl(ratio: session.ratioLabel) {
-                    session.cycleRatio()
-                    GalleryDiagnostics.record("crop.ratio \(session.ratioLabel)")
-                }
-                    .padding(12)
-                    .zIndex(2)
 
                 if image != nil && preparationFailed {
                     Button("Retry preparing photo") {
