@@ -7,6 +7,22 @@ final class GalleryFlowTests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
 
+        let skipTour = app.buttons["skip-swipe-tour"]
+        if skipTour.waitForExistence(timeout: 3) {
+            let start = app.buttons["finish-swipe-tour"]
+            XCTAssertTrue(start.exists)
+            XCTAssertFalse(start.isEnabled)
+            XCTAssertFalse(app.buttons["Allow Photos access"].exists)
+            app.buttons["practice-queue"].tap()
+            XCTAssertFalse(start.isEnabled)
+            app.buttons["practice-keep"].tap()
+            XCTAssertTrue(start.isEnabled)
+            start.tap()
+            app.terminate()
+            app.launch()
+            XCTAssertFalse(skipTour.exists)
+        }
+
         let access = app.buttons["Allow Photos access"]
         if access.waitForExistence(timeout: 5) {
             access.tap()
@@ -196,10 +212,21 @@ final class GalleryFlowTests: XCTestCase {
         let deleteConfirmation = app.buttons["Move 1 to Recently Deleted"]
         XCTAssertTrue(deleteConfirmation.waitForExistence(timeout: 10))
         app.buttons["Not now"].tap()
+        XCTAssertFalse(app.descendants(matching: .any)["queue-cleared-feedback"].exists)
         XCTAssertTrue(queue.waitForExistence(timeout: 5))
         XCTAssertEqual(queue.value as? String, "1")
         queue.tap()
         XCTAssertTrue(app.buttons["Move 1 to Recently Deleted"].waitForExistence(timeout: 5))
         app.buttons["Done"].tap()
+
+        let reviewKept = app.buttons["review-kept"]
+        XCTAssertTrue(reviewKept.waitForExistence(timeout: 5))
+        reviewKept.tap()
+        XCTAssertTrue(app.staticTexts["kept-review-progress"].waitForExistence(timeout: 5))
+        XCTAssertTrue(media.exists)
+        XCTAssertEqual(app.buttons["queue"].value as? String, "1")
+        app.buttons["end-kept-review"].tap()
+        XCTAssertTrue(reviewKept.waitForExistence(timeout: 5))
+        XCTAssertEqual(queue.value as? String, "1")
     }
 }

@@ -10,6 +10,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     @Published private(set) var ledger = ReviewLedger()
     @Published private(set) var working = false
     @Published private(set) var loaded = false
+    @Published private(set) var deletionReceipt: QueueDeletionReceipt?
     @Published var message: String?
 
     @Published private(set) var library: PHFetchResult<PHAsset>?
@@ -210,6 +211,14 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }
     }
 
+    func keptAssets() -> [PHAsset] {
+        find(ledger.keptIDs).sorted { left, right in
+            let a = left.creationDate ?? .distantPast
+            let b = right.creationDate ?? .distantPast
+            return a == b ? left.localIdentifier < right.localIdentifier : a > b
+        }
+    }
+
     func pendingAssets() -> [PHAsset] {
         find(ledger.pending)
     }
@@ -246,8 +255,14 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             }
             var update = ledger
             for id in requestIDs { update.record(.deleted, for: id) }
-            _ = save(update, to: archive, afterDeletion: true)
+            let journalSaved = save(update, to: archive, afterDeletion: true)
             refresh()
+            // Never signal success on system cancellation/error, a partial queue, or a failed journal.
+            if let receipt = QueueDeletionReceipt.cleared(requested: requestIDs.count, photosConfirmed: true,
+                                                          journalSaved: journalSaved,
+                                                          remaining: ledger.pending.count) {
+                deletionReceipt = receipt
+            }
         } catch {
             if (error as NSError).code != NSUserCancelledError {
                 message = "Photos did not confirm the deletion. The items are still queued."

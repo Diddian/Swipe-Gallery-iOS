@@ -32,6 +32,12 @@ struct ReviewLedger: Codable {
         decisions.compactMap { $0.value == .queued ? $0.key : nil }
     }
 
+    var hasKept: Bool { decisions.values.contains(.kept) }
+
+    var keptIDs: [String] {
+        decisions.compactMap { $0.value == .kept ? $0.key : nil }.sorted()
+    }
+
     var undoTarget: Entry? {
         history.reversed().first { entry in
             entry.action == .deleted
