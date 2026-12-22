@@ -123,7 +123,7 @@ private struct GalleryView: View {
     }
 
     private var galleryLayout: some View {
-        VStack(spacing: fullscreen ? 5 : 12) {
+        VStack(spacing: fullscreen ? 5 : 8) {
             header.disabled(store.working)
 
             if route == .grid {
@@ -222,7 +222,7 @@ private struct GalleryView: View {
                        rate: { store.rate($0, for: [asset.localIdentifier]) })
                 .id(asset.fingerprint)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.horizontal, fullscreen ? 0 : 16)
+                .padding(.horizontal, fullscreen ? 0 : 6)
 
             if route == .review && !comparison.isEmpty && !fullscreen {
                 relatedPhotos.transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 8)))
@@ -274,8 +274,9 @@ private struct GalleryView: View {
                     .disabled(store.working)
                 }
                 Text(selection.map { "\($0.count) selected" } ?? "Gallery")
-                    .font(.title2.weight(.semibold).monospacedDigit())
-                    .tracking(-0.45)
+                    .font(.largeTitle.weight(.heavy).monospacedDigit())
+                    .tracking(-1.6)
+                    .minimumScaleFactor(0.58)
                     .lineLimit(1)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 4)
@@ -296,32 +297,34 @@ private struct GalleryView: View {
                         .disabled(store.working)
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Swipe Gallery")
-                        .font(.title2.weight(.semibold))
-                        .tracking(-0.55)
+                    Text("Review")
+                        .font((route == .card && store.status == .limited ? Font.title2 : .largeTitle).weight(.heavy))
+                        .tracking(-1.6)
                         .lineLimit(1)
-                        .minimumScaleFactor(0.75)
+                        .minimumScaleFactor(0.6)
                         .accessibilityAddTraits(.isHeader)
                     if let asset = displayedAsset {
                         Text(asset.creationLabel)
                             .font(.caption.monospacedDigit())
                             .foregroundStyle(GalleryTheme.secondary)
+                            .lineLimit(1)
                     }
                 }
                 Spacer(minLength: 4)
-                if store.status == .limited {
-                    iconButton("photo.stack", label: "Manage selected photos", action: presentLimitedLibrary)
-                        .galleryGlass(in: Circle(), interactive: true)
-                }
-                HStack(spacing: 0) {
+                HStack(spacing: 2) {
+                    if store.status == .limited {
+                        iconButton("photo.stack", label: "Manage selected photos", action: presentLimitedLibrary)
+                    }
                     queueButton
                     iconButton("clock.arrow.circlepath", label: "Review history") { sheet = .history }
                     iconButton("square.grid.3x3", label: "Open gallery grid", action: openGrid)
                         .accessibilityIdentifier("open-grid")
                         .disabled(!store.canRead || store.working)
                         .opacity(store.canRead ? 1 : 0.4)
+                        .foregroundStyle(GalleryTheme.canvas)
+                        .background(GalleryTheme.keep, in: RoundedRectangle(cornerRadius: 12))
                 }
-                .galleryPlate(in: Capsule(), fill: GalleryTheme.surface)
+                .fixedSize(horizontal: true, vertical: false)
             }
         }
         .padding(.horizontal, 16)
@@ -415,7 +418,11 @@ private struct GalleryView: View {
 
     private var relatedPhotos: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Similar photos").font(.footnote.weight(.semibold)).foregroundStyle(GalleryTheme.secondary)
+            Text("Similar photos")
+                .font(.caption2.weight(.semibold).monospaced())
+                .textCase(.uppercase)
+                .tracking(1.1)
+                .foregroundStyle(GalleryTheme.secondary)
                 .padding(.horizontal, 18)
                 .accessibilityAddTraits(.isHeader)
             ScrollView(.horizontal) {
@@ -428,10 +435,10 @@ private struct GalleryView: View {
                             store.select(asset)
                         } label: {
                             AssetThumbnail(asset: asset)
-                                .frame(width: 56, height: 46)
-                                .clipShape(RoundedRectangle(cornerRadius: 7))
+                                .frame(width: 56, height: 44)
+                                .clipShape(RoundedRectangle(cornerRadius: 4))
                                 .overlay {
-                                    RoundedRectangle(cornerRadius: 7)
+                                    RoundedRectangle(cornerRadius: 4)
                                         .strokeBorder(selected ? GalleryTheme.keep : .clear, lineWidth: 2)
                                 }
                         }
@@ -448,16 +455,24 @@ private struct GalleryView: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 3) {
-            if route == .grid {
-                bulkActions
-            } else if let asset = displayedAsset {
-                if crop != nil { cropActions(for: asset) }
-                else { actions(for: asset) }
+        Group {
+            if route != .grid, crop == nil, let asset = displayedAsset {
+                HStack(spacing: 6) { actions(for: asset) }
+                    .padding(.top, 6)
+                    .overlay(alignment: .top) {
+                        Rectangle().fill(GalleryTheme.hairline).frame(height: 1)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+            } else {
+                HStack(spacing: 3) {
+                    if route == .grid { bulkActions }
+                    else if let asset = displayedAsset { cropActions(for: asset) }
+                }
+                .padding(3)
+                .galleryPlate(in: Capsule(), fill: GalleryTheme.surface)
             }
         }
-        .padding(3)
-        .galleryPlate(in: Capsule(), fill: GalleryTheme.surface)
         .disabled(store.working)
     }
 
@@ -477,23 +492,64 @@ private struct GalleryView: View {
     }
 
     @ViewBuilder private func actions(for asset: PHAsset) -> some View {
-        actionButton("xmark", text: "Delete", tint: GalleryTheme.delete, id: "delete") {
+        decisionPad("arrow.left", text: "Queue", tint: GalleryTheme.delete, id: "delete") {
             submit(.queued, asset: asset)
         }
         .accessibilityLabel("Queue for deletion")
-        actionButton("arrow.uturn.backward", text: "Return", tint: GalleryTheme.ink, id: "undo") {
+        reviewTool("arrow.uturn.backward", text: "Return", tint: GalleryTheme.ink, id: "undo") {
                 if let restored = store.undo(), route == .card { inspectedAsset = restored }
             }
             .disabled(store.ledger.undoTarget == nil)
             .opacity(store.ledger.undoTarget == nil ? 0.4 : 1)
         let rated = store.ledger.ratings[asset.localIdentifier] != nil
-        actionButton(rated || panel == .rating ? "star.fill" : "star", text: "Rate",
+        reviewTool(rated || panel == .rating ? "star.fill" : "star", text: "Rate",
                      tint: GalleryTheme.star, id: "rate") {
             animate { panel = panel == .rating ? .none : .rating }
         }
-        actionButton("checkmark", text: "Keep", tint: GalleryTheme.keep, id: "keep", emphasized: true) {
+        decisionPad("arrow.right", text: "Keep", tint: GalleryTheme.keep, id: "keep") {
             submit(.kept, asset: asset)
         }
+    }
+
+    private func decisionPad(_ symbol: String, text: LocalizedStringKey, tint: Color,
+                             id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 6) {
+                    Image(systemName: symbol).accessibilityHidden(true)
+                    Text(text).fixedSize()
+                }
+                VStack(spacing: 2) {
+                    Image(systemName: symbol).accessibilityHidden(true)
+                    Text(text).lineLimit(1).minimumScaleFactor(0.65)
+                }
+            }
+            .font(.subheadline.weight(.bold))
+            .padding(.horizontal, 4)
+            .padding(.vertical, 7)
+            .frame(minWidth: 44, maxWidth: .infinity, minHeight: 55)
+            .foregroundStyle(GalleryTheme.canvas)
+            .background(tint, in: RoundedRectangle(cornerRadius: 14))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(text))
+        .accessibilityIdentifier(id)
+    }
+
+    private func reviewTool(_ symbol: String, text: LocalizedStringKey, tint: Color,
+                            id: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol)
+                .font(.body.weight(.semibold))
+                .foregroundStyle(tint)
+                .frame(width: 44, height: 55)
+                .galleryPlate(in: RoundedRectangle(cornerRadius: 14), fill: GalleryTheme.surface)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(text))
+        .accessibilityIdentifier(id)
     }
 
     @ViewBuilder private func cropActions(for asset: PHAsset) -> some View {

@@ -20,6 +20,16 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertTrue(media.waitForExistence(timeout: 12))
         let queue = app.buttons["queue"]
         XCTAssertEqual(queue.value as? String, "0")
+        XCTAssertGreaterThan(media.frame.width / app.frame.width, 0.94, "Review stage must be almost edge-to-edge")
+        for identifier in ["delete", "undo", "rate", "keep"] {
+            let control = app.buttons[identifier]
+            XCTAssertGreaterThanOrEqual(control.frame.width, 44, identifier)
+            XCTAssertGreaterThanOrEqual(control.frame.height, 44, identifier)
+        }
+        let reviewConsole = XCTAttachment(screenshot: app.screenshot())
+        reviewConsole.name = "Darkroom review console"
+        reviewConsole.lifetime = .keepAlways
+        add(reviewConsole)
 
         media.tap()
         let rating = app.sliders["rating"]
@@ -140,6 +150,12 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertTrue(grid.waitForExistence(timeout: 5))
         let tiles = grid.descendants(matching: .any).matching(identifier: "grid-item")
         XCTAssertGreaterThanOrEqual(tiles.count, 2)
+        XCTAssertGreaterThan(tiles.firstMatch.frame.width, app.frame.width * 0.27,
+                             "Contact sheet must use the wider three-column mounts")
+        let contactSheet = XCTAttachment(screenshot: app.screenshot())
+        contactSheet.name = "Darkroom contact sheet"
+        contactSheet.lifetime = .keepAlways
+        add(contactSheet)
         XCTAssertFalse(app.buttons["keep"].exists)
         tiles.firstMatch.tap()
         XCTAssertTrue(media.waitForExistence(timeout: 5))
