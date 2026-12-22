@@ -4,8 +4,8 @@ import SwiftUI
 
 enum GalleryTheme {
     // Black gallery stock, warm paper type and high-contrast film-review controls.
-    static let canvas = Color(red: 0.068, green: 0.061, blue: 0.077)
-    static let stage = Color(red: 0.017, green: 0.015, blue: 0.023)
+    static let canvas = Color(red: 0.080, green: 0.080, blue: 0.084)
+    static let stage = canvas
     static let surface = Color(red: 0.142, green: 0.131, blue: 0.160)
     static let mediaPlate = Color(red: 0.080, green: 0.072, blue: 0.098)
     static let ink = Color(red: 0.97, green: 0.95, blue: 0.93)
@@ -15,7 +15,7 @@ enum GalleryTheme {
     static let delete = Color(red: 1, green: 0.75, blue: 0.70)
     static let star = Color(red: 1, green: 0.83, blue: 0.55)
     static let stageRadius: CGFloat = 21
-    static let viewfinderRadius: CGFloat = 12
+    static let viewfinderRadius: CGFloat = 0
 }
 
 enum CardPanel {
@@ -30,6 +30,11 @@ struct ReviewCard: View {
     @Binding var panel: CardPanel
     let expand: () -> Void
     let crop: () -> Void
+    let transformCopy: () -> Void
+    let browse: (ReviewBrowseDirection) -> Bool
+    let showGrid: () -> Void
+    let motion: Namespace.ID?
+    let nudge: CGFloat
     let decide: (ReviewLedger.Action, UIImage?) -> Void
     let rate: (Int) -> Void
 
@@ -51,18 +56,28 @@ struct ReviewCard: View {
         GeometryReader { geometry in
             let threshold = ReviewSwipePolicy.settleDistance(width: geometry.size.width)
             ZStack {
-                Rectangle().fill(fullscreen ? .black : GalleryTheme.stage)
+                Rectangle().fill(GalleryTheme.stage)
 
                 media
                     .frame(width: geometry.size.width, height: geometry.size.height)
+                    .galleryMediaMotion(id: asset.localIdentifier, in: motion)
+                    .offset(x: nudge)
                     .accessibilityHidden(true)
 
-                Button(action: expand) {
-                    Rectangle().fill(.clear).contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel(fullscreen ? "Close full screen" : "Open full screen")
+                Color.clear
+                .contentShape(Rectangle())
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Review media")
                 .accessibilityIdentifier("media")
+                .accessibilityAction(named: Text("Previous item")) { navigate(.previous) }
+                .accessibilityAction(named: Text("Next item")) { navigate(.next) }
+                .accessibilityAction(named: Text("Open gallery grid")) { presentGrid() }
+                .onTapGesture(coordinateSpace: .local) { location in
+                    guard !disabled, let direction = ReviewBrowseDirection.at(x: location.x, width: geometry.size.width) else { return }
+                    navigate(direction)
+                }
+                .simultaneousGesture(LongPressGesture(minimumDuration: 0.42, maximumDistance: 11)
+                    .onEnded { _ in presentGrid() })
                 .accessibilityAction(named: Text("Keep")) { if !disabled { decide(.kept, photo) } }
                 .accessibilityAction(named: Text("Queue for deletion")) { if !disabled { decide(.queued, photo) } }
                 .highPriorityGesture(
@@ -104,15 +119,6 @@ struct ReviewCard: View {
                 }
             }
             .clipShape(RoundedRectangle(cornerRadius: fullscreen ? 0 : GalleryTheme.viewfinderRadius))
-            .overlay {
-                if !fullscreen {
-                    ViewfinderCorners()
-                        .strokeBordered()
-                        .padding(8)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
-                }
-            }
             .rotationEffect(.degrees(reduceMotion || fullscreen ? 0 : Double(offset / 25)))
             .offset(x: reduceMotion ? 0 : offset * (fullscreen ? 0.13 : 0.64))
             .animation(reduceMotion ? nil : .spring(response: 0.27, dampingFraction: 0.79), value: offset == 0)
@@ -126,6 +132,18 @@ struct ReviewCard: View {
             player?.pause()
             looper = nil
         }
+    }
+
+    private func navigate(_ direction: ReviewBrowseDirection) {
+        guard !disabled else { return }
+        player?.pause()
+        if !browse(direction), playing && scenePhase == .active && scrubTime == nil { player?.play() }
+    }
+
+    private func presentGrid() {
+        guard !disabled else { return }
+        player?.pause()
+        showGrid()
     }
 
     @ViewBuilder private var media: some View {
@@ -148,8 +166,11 @@ struct ReviewCard: View {
                     }
                 }
                 Spacer(minLength: 4)
+                videoButton("chevron.left", label: "Previous photo") { navigate(.previous) }
+                    .accessibilityIdentifier("previous-photo")
+                    .disabled(disabled)
                 Button {
-                    changePanel(panel == .details ? (fullscreen ? .rating : .none) : .details)
+                    changePanel(panel == .details ? .none : .details)
                 } label: {
                     Image(systemName: panel == .details ? "exclamationmark.circle.fill" : "exclamationmark.circle")
                         .font(.title3.weight(.semibold))
@@ -159,6 +180,11 @@ struct ReviewCard: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(panel == .details ? "Hide metadata" : "Show metadata")
                 .accessibilityIdentifier("metadata")
+                if !fullscreen {
+                    videoButton("arrow.up.left.and.arrow.down.right", label: "Open full screen", action: expand)
+                        .accessibilityIdentifier("open-full-screen")
+                        .disabled(disabled)
+                }
             }
             .padding(12)
 
@@ -177,7 +203,7 @@ struct ReviewCard: View {
                 Spacer(minLength: 8)
             }
             VStack(alignment: .leading, spacing: 10) {
-                if player != nil || asset.supportsCrop {
+                if player != nil || asset.supportsCrop || asset.supportsTransformCopy {
                     HStack(spacing: 6) {
                         if player != nil {
                             videoButton(playing ? "pause.fill" : "play.fill",
@@ -194,6 +220,13 @@ struct ReviewCard: View {
                         Spacer(minLength: 0)
                         if asset.supportsCrop {
                             CropControl(ratio: nil, action: crop).disabled(disabled)
+                        }
+                        if asset.supportsTransformCopy {
+                            videoButton(asset.mediaType == .video ? "crop.rotate" : "rotate.right",
+                                        label: asset.mediaType == .video ? "Crop or rotate video" : "Rotate photo",
+                                        action: transformCopy)
+                                .accessibilityIdentifier("transform-media-copy")
+                                .disabled(disabled)
                         }
                     }
                 }
@@ -355,29 +388,6 @@ struct ReviewCard: View {
             photo = image
             loadingFailed = image == nil
         }
-    }
-}
-
-private struct ViewfinderCorners: Shape {
-    func path(in rect: CGRect) -> Path {
-        let span = max(0, min(15, min(rect.width, rect.height) / 2))
-        return Path { path in
-            for (x, dx) in [(rect.minX, CGFloat(1)), (rect.maxX, CGFloat(-1))] {
-                for (y, dy) in [(rect.minY, CGFloat(1)), (rect.maxY, CGFloat(-1))] {
-                    path.move(to: CGPoint(x: x, y: y + dy * span))
-                    path.addLine(to: CGPoint(x: x, y: y))
-                    path.addLine(to: CGPoint(x: x + dx * span, y: y))
-                }
-            }
-        }
-    }
-
-    func strokeBordered() -> some View {
-        stroke(.black.opacity(0.85), style: StrokeStyle(lineWidth: 3.5, lineCap: .round, lineJoin: .round))
-            .overlay {
-                stroke(GalleryTheme.ink.opacity(0.80),
-                       style: StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .round))
-            }
     }
 }
 

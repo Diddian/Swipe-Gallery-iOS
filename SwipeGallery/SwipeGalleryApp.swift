@@ -54,7 +54,7 @@ enum GalleryDiagnostics {
 struct SwipeGalleryApp: App {
     var body: some Scene {
         WindowGroup {
-            GalleryLaunchView()
+            GalleryView()
                 .preferredColorScheme(.dark)
         }
     }
@@ -65,6 +65,12 @@ struct GalleryView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
+    @AppStorage(SwipeTourProgress.persistenceKey) private var finishedCoach = false
+    @State private var coachProgress = SwipeTourProgress()
+    @State private var coachNotice: GalleryPracticeNotice?
+    @State private var coachNudge: CGFloat = 0
+    @State private var didNudge = false
+    @State private var practiceRating = 0
 
     private enum Route { case review, grid, card, kept }
 
@@ -83,9 +89,10 @@ struct GalleryView: View {
     @State private var comparisonAnchor: PHAsset?
     @State private var choosingSimilar = false
     @State private var sheet: GallerySheet?
-    @State private var showCompletionPrompt = false
-    @State private var completionPromptShown = false
-    @State private var completionIDs: [String] = []
+    @State private var mediaEditor: ReviewMediaEditRequest?
+    @State private var deletionIntent: QueueDeletionIntent?
+    @State private var matchedAssetID: String?
+    @Namespace private var mediaMotion
 
     private var displayedAsset: PHAsset? {
         switch route {
@@ -100,15 +107,19 @@ struct GalleryView: View {
         route == .grid ? selection != nil : displayedAsset != nil
     }
 
-    private var reviewCompletionReady: Bool {
-        route == .review && store.loaded && store.canRead && store.current == nil &&
-            !store.ledger.pending.isEmpty && !store.working && sheet == nil && store.message == nil
+    private var coachActive: Bool {
+        SwipeTourProgress.shouldPresent(hasFinished: finishedCoach) && route == .review && displayedAsset != nil
     }
 
     var body: some View {
         completionContent
             .sheet(item: $sheet) { route in
                 GallerySheetView(route: route, store: store)
+            }
+            .sheet(item: $mediaEditor) { request in
+                ReviewMediaEditor(asset: request.asset) { asset, file in
+                    try await store.saveTransformCopy(for: asset, file: file)
+                }
             }
             .confirmationDialog("Rate selected items", isPresented: $showBatchRating, titleVisibility: .visible) {
                 ForEach(1...5, id: \.self) { stars in
@@ -123,19 +134,49 @@ struct GalleryView: View {
                 Text(store.message ?? "")
             }
             .queueClearFeedback(store.deletionReceipt, active: sheet == nil)
+            .galleryPracticeFeedback($coachNotice)
+            .task(id: coachActive) {
+                guard coachActive, !didNudge, !reduceMotion else { return }
+                didNudge = true
+                try? await Task.sleep(for: .milliseconds(520))
+                guard !Task.isCancelled, coachActive, !fullscreen, !coachProgress.hasKept,
+                      !coachProgress.hasQueued else { return }
+                withAnimation(.easeInOut(duration: 0.16)) { coachNudge = -6 }
+                try? await Task.sleep(for: .milliseconds(160))
+                guard !Task.isCancelled else { return }
+                withAnimation(.easeInOut(duration: 0.29)) { coachNudge = 0 }
+            }
     }
 
     private var galleryLayout: some View {
         VStack(spacing: fullscreen ? 5 : 8) {
             header.disabled(store.working)
+            if coachActive {
+                HStack(spacing: 8) {
+                    Text("Practice here. Left queues, right keeps.")
+                        .font(.footnote.weight(.medium))
+                        .foregroundStyle(GalleryTheme.secondary)
+                    Spacer(minLength: 4)
+                    Button("Skip") { finishCoach() }
+                        .font(.footnote.weight(.semibold))
+                        .frame(minWidth: 44, minHeight: 44)
+                        .accessibilityIdentifier("skip-swipe-coach")
+                }
+                .padding(.horizontal, 12)
+                .galleryPlate(in: RoundedRectangle(cornerRadius: 12), fill: GalleryTheme.surface)
+                .padding(.horizontal, 16)
+                .accessibilityIdentifier("review-coach")
+            }
 
             if route == .grid {
                 PhotoGrid(library: store.library, decisions: store.ledger.decisions, selection: selection,
-                          activate: activateGridItem, select: selectGridItem, scrollAnchor: $scrollAnchor)
+                          activate: activateGridItem, select: selectGridItem, scrollAnchor: $scrollAnchor,
+                          motion: reduceMotion ? nil : mediaMotion, matchedAssetID: matchedAssetID)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .disabled(store.working)
             } else if let asset = displayedAsset {
-                card(for: asset)
+                if mediaEditor == nil { card(for: asset) }
+                else { Color.clear.frame(maxWidth: .infinity, maxHeight: .infinity) }
             } else {
                 emptyState
             }
@@ -150,7 +191,7 @@ struct GalleryView: View {
         .frame(maxWidth: fullscreen || route == .grid ? .infinity : 650, maxHeight: .infinity)
         .padding(.bottom, route == .grid && selection == nil ? 0 : 5)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background((fullscreen ? Color.black : GalleryTheme.canvas).ignoresSafeArea())
+        .background(GalleryTheme.canvas.ignoresSafeArea())
         .foregroundStyle(GalleryTheme.ink)
     }
 
@@ -176,7 +217,7 @@ struct GalleryView: View {
             if let crop, crop.assetID != displayedAsset?.localIdentifier {
                 endCrop("asset changed")
             }
-            panel = crop == nil && fullscreen ? .rating : .none
+            panel = .none
             if displayedAsset == nil { fullscreen = false }
         }
         .onChange(of: store.deck.map(\.localIdentifier)) { _, visible in
@@ -188,25 +229,7 @@ struct GalleryView: View {
 
     private var completionContent: some View {
         observedGallery
-        .onChange(of: store.current?.localIdentifier) { _, id in
-            if id != nil { completionPromptShown = false }
-        }
-        .onChange(of: store.ledger.pending.isEmpty) { _, empty in
-            if empty { completionPromptShown = false }
-        }
-        .onChange(of: reviewCompletionReady, initial: true) { _, ready in
-            if ready && !completionPromptShown { promptToDeleteReviewedItems() }
-        }
-        .confirmationDialog("Delete reviewed items?", isPresented: $showCompletionPrompt,
-                            titleVisibility: .visible) {
-            Button("Move \(completionIDs.count) to Recently Deleted", role: .destructive) {
-                let ids = Set(completionIDs)
-                Task { await store.emptyQueue(expectedIDs: ids) }
-            }
-            Button("Not now", role: .cancel) {}
-        } message: {
-            Text("Only the \(completionIDs.count) items marked for deletion will be moved to Recently Deleted. Kept items stay in Photos.")
-        }
+            .confirmQueueDeletion($deletionIntent) { ids in await store.emptyQueue(expectedIDs: ids) }
     }
 
     @ViewBuilder private func card(for asset: PHAsset) -> some View {
@@ -218,12 +241,20 @@ struct GalleryView: View {
                 .padding(.horizontal, fullscreen ? 0 : 16)
                 .disabled(store.working)
         } else {
+            let practiceOnly = coachActive
             ReviewCard(asset: asset, fullscreen: fullscreen, disabled: store.working,
-                       stars: store.ledger.ratings[asset.localIdentifier, default: 0],
+                       stars: practiceOnly ? practiceRating : store.ledger.ratings[asset.localIdentifier, default: 0],
                        panel: $panel, expand: toggleFullscreen, crop: { beginCrop(asset) },
-                       decide: { action, image in submit(action, asset: asset, image: image) },
-                       rate: { store.rate($0, for: [asset.localIdentifier]) })
-                .id(asset.fingerprint)
+                       transformCopy: { beginTransformCopy(asset) },
+                       browse: { direction in browse(direction, from: asset) },
+                       showGrid: { openGrid(from: asset) }, motion: reduceMotion ? nil : mediaMotion,
+                       nudge: coachActive && !reduceMotion ? coachNudge : 0,
+                       decide: { action, image in submit(action, asset: asset, image: image, practiceOnly: practiceOnly) },
+                       rate: { stars in
+                           if practiceOnly || coachActive { practiceRating = stars }
+                           else { store.rate(stars, for: [asset.localIdentifier]) }
+                       })
+                .id(asset.fingerprint + (practiceOnly ? ":coach" : ":review"))
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.horizontal, fullscreen ? 0 : 6)
 
@@ -339,8 +370,8 @@ struct GalleryView: View {
                         .accessibilityIdentifier("open-grid")
                         .disabled(!store.canRead || store.working)
                         .opacity(store.canRead ? 1 : 0.4)
-                        .foregroundStyle(GalleryTheme.canvas)
-                        .background(GalleryTheme.keep, in: RoundedRectangle(cornerRadius: 12))
+                        .foregroundStyle(GalleryTheme.ink)
+                        .galleryPlate(in: RoundedRectangle(cornerRadius: 12), fill: GalleryTheme.surface)
                 }
                 .fixedSize(horizontal: true, vertical: false)
             }
@@ -351,6 +382,10 @@ struct GalleryView: View {
 
     private var queueButton: some View {
         Button {
+            if coachActive {
+                showPractice("Practice won’t change your queue", icon: "info")
+                return
+            }
             sheet = .queue
         } label: {
             HStack(spacing: 4) {
@@ -440,9 +475,7 @@ struct GalleryView: View {
 
     private func promptToDeleteReviewedItems() {
         guard !store.ledger.pending.isEmpty, !store.working else { return }
-        completionIDs = store.ledger.pending.sorted()
-        completionPromptShown = true
-        showCompletionPrompt = true
+        deletionIntent = QueueDeletionIntent(ids: store.ledger.pending)
     }
 
     private var relatedPhotos: some View {
@@ -521,16 +554,21 @@ struct GalleryView: View {
     }
 
     @ViewBuilder private func actions(for asset: PHAsset) -> some View {
+        let practiceOnly = coachActive
         decisionPad("arrow.left", text: "Queue", tint: GalleryTheme.delete, id: "delete") {
-            submit(.queued, asset: asset)
+            submit(.queued, asset: asset, practiceOnly: practiceOnly)
         }
         .accessibilityLabel("Queue for deletion")
         if route != .kept {
+            let canUndo = coachActive ? (coachProgress.hasKept || coachProgress.hasQueued) : store.ledger.undoTarget != nil
             reviewTool("arrow.uturn.backward", text: "Return", tint: GalleryTheme.ink, id: "undo") {
-                if let restored = store.undo(), route == .card { inspectedAsset = restored }
+                if coachActive {
+                    coachProgress.undoLast()
+                    showPractice("Returned in practice", icon: "arrow.uturn.backward")
+                } else if let restored = store.undo(), route == .card { inspectedAsset = restored }
             }
-            .disabled(store.ledger.undoTarget == nil)
-            .opacity(store.ledger.undoTarget == nil ? 0.4 : 1)
+            .disabled(!canUndo)
+            .opacity(canUndo ? 1 : 0.4)
         }
         let rated = store.ledger.ratings[asset.localIdentifier] != nil
         reviewTool(rated || panel == .rating ? "star.fill" : "star", text: "Rate",
@@ -538,7 +576,7 @@ struct GalleryView: View {
             animate { panel = panel == .rating ? .none : .rating }
         }
         decisionPad("arrow.right", text: "Keep", tint: GalleryTheme.keep, id: "keep") {
-            submit(.kept, asset: asset)
+            submit(.kept, asset: asset, practiceOnly: practiceOnly)
         }
     }
 
@@ -630,7 +668,21 @@ struct GalleryView: View {
         .opacity(cropInput == nil ? 0.4 : 1)
     }
 
+    private func beginTransformCopy(_ asset: PHAsset) {
+        if coachActive {
+            showPractice("Skip practice to edit", icon: "rotate.right")
+            return
+        }
+        guard !store.working, asset.supportsTransformCopy else { return }
+        // Remove the review card (and its video player) while the editor owns playback.
+        mediaEditor = ReviewMediaEditRequest(asset: asset)
+    }
+
     private func beginCrop(_ asset: PHAsset) {
+        if coachActive {
+            showPractice("Skip practice to edit", icon: "crop")
+            return
+        }
         guard !store.working, asset.supportsCrop, asset.pixelWidth > 0, asset.pixelHeight > 0 else {
             store.message = "This photo is not currently editable."
             return
@@ -647,7 +699,7 @@ struct GalleryView: View {
         GalleryDiagnostics.record("crop.close.begin \(reason) prepared=\(cropInput != nil)")
         crop = nil
         cropInput = nil
-        panel = fullscreen ? .rating : .none
+        panel = .none
         GalleryDiagnostics.record("crop.close.end \(reason)")
     }
 
@@ -681,17 +733,40 @@ struct GalleryView: View {
         .accessibilityLabel(label)
     }
 
-    private func submit(_ action: ReviewLedger.Action, asset: PHAsset, image: UIImage? = nil) {
+    private func finishCoach() {
+        coachNudge = 0
+        practiceRating = 0
+        panel = .none
+        finishedCoach = true
+    }
+
+    private func showPractice(_ title: LocalizedStringKey, icon: String) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+            coachNotice = GalleryPracticeNotice(title: title, icon: icon)
+        }
+    }
+
+    private func submit(_ action: ReviewLedger.Action, asset: PHAsset, image: UIImage? = nil,
+                        practiceOnly: Bool) {
+        if SwipeTourProgress.blocksLiveAction(startedInPractice: practiceOnly, coachActive: coachActive) {
+            guard coachActive, action == .queued || action == .kept else { return }
+            coachProgress.record(action == .kept ? .right : .left)
+            if coachProgress.isComplete {
+                finishCoach()
+                showPractice("Practice complete", icon: "checkmark")
+            } else if action == .kept { showPractice("Kept in practice", icon: "checkmark") }
+            else { showPractice("Queued in practice", icon: "arrow.left") }
+            return
+        }
         if route == .kept {
             guard !store.working, keptPass?.current?.localIdentifier == asset.localIdentifier else { return }
-            if action == .kept {
-                // It was already kept. Moving forward is not a new ledger event.
+            let id = asset.localIdentifier
+            if store.ledger.canAdvanceKeptWithoutWrite(action, for: id) {
                 advanceKeptReview()
-            } else if action == .queued {
-                let id = asset.localIdentifier
+            } else if action == .queued || action == .kept {
                 Task {
                     guard route == .kept, keptPass?.current?.localIdentifier == id else { return }
-                    if await store.decide(.queued, ids: [id], image: image),
+                    if await store.decide(action, ids: [id], image: image),
                        route == .kept, keptPass?.current?.localIdentifier == id { advanceKeptReview() }
                 }
             }
@@ -745,8 +820,14 @@ struct GalleryView: View {
         }
     }
 
-    private func openGrid() {
+    private func openGrid() { openGrid(from: nil) }
+
+    private func openGrid(from asset: PHAsset?) {
+        guard !store.working else { return }
         animate {
+            if coachActive { finishCoach() }
+            matchedAssetID = asset?.localIdentifier
+            if let matchedAssetID { scrollAnchor = matchedAssetID }
             route = .grid
             keptPass = nil
             inspectedAsset = nil
@@ -758,13 +839,32 @@ struct GalleryView: View {
         }
     }
 
+    private func browse(_ direction: ReviewBrowseDirection, from asset: PHAsset) -> Bool {
+        guard !store.working, crop == nil, displayedAsset?.localIdentifier == asset.localIdentifier else { return false }
+        switch route {
+        case .review: return store.browseReview(direction)
+        case .grid: return false
+        case .card:
+            guard let neighbor = store.libraryNeighbor(from: asset, direction: direction) else { return false }
+            inspectedAsset = neighbor
+            return true
+        case .kept:
+            guard keptPass?.browse(direction) == true else { return false }
+            refreshKeptCurrent()
+            return true
+        }
+    }
+
     private func activateGridItem(_ asset: PHAsset) {
         guard !store.working else { return }
         if selection != nil {
             selectGridItem(asset)
         } else {
             inspectedAsset = asset
-            animate { route = .card }
+            animate {
+                matchedAssetID = asset.localIdentifier
+                route = .card
+            }
         }
     }
 
@@ -858,7 +958,7 @@ struct GalleryView: View {
     private func toggleFullscreen() {
         animate {
             fullscreen.toggle()
-            panel = fullscreen ? .rating : .none
+            panel = .none
         }
     }
 
@@ -885,6 +985,7 @@ private struct GallerySheetView: View {
     @ObservedObject var store: GalleryStore
     @Environment(\.dismiss) private var dismiss
     @State private var confirmClear = false
+    @State private var deletionIntent: QueueDeletionIntent?
     @State private var copiedLog = false
 
     var body: some View {
@@ -954,9 +1055,9 @@ private struct GallerySheetView: View {
         .safeAreaInset(edge: .bottom) {
             if !accessible.isEmpty {
                 Button(role: .destructive) {
-                    Task { await store.emptyQueue() }
+                    deletionIntent = QueueDeletionIntent(ids: accessible.map(\.localIdentifier))
                 } label: {
-                    Text("Move \(accessible.count) to Recently Deleted")
+                    Text("Review deletion of \(accessible.count)")
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: .infinity, minHeight: 44)
                 }
@@ -969,6 +1070,7 @@ private struct GallerySheetView: View {
             }
         }
         .disabled(store.working)
+        .confirmQueueDeletion($deletionIntent) { ids in await store.emptyQueue(expectedIDs: ids) }
         .confirmationDialog("Clear unavailable queue entries?", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("Clear entries", role: .destructive, action: store.clearUnavailable)
         }

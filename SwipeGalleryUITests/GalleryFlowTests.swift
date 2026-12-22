@@ -7,22 +7,6 @@ final class GalleryFlowTests: XCTestCase {
         let app = XCUIApplication()
         app.launch()
 
-        let skipTour = app.buttons["skip-swipe-tour"]
-        if skipTour.waitForExistence(timeout: 3) {
-            let start = app.buttons["finish-swipe-tour"]
-            XCTAssertTrue(start.exists)
-            XCTAssertFalse(start.isEnabled)
-            XCTAssertFalse(app.buttons["Allow Photos access"].exists)
-            app.buttons["practice-queue"].tap()
-            XCTAssertFalse(start.isEnabled)
-            app.buttons["practice-keep"].tap()
-            XCTAssertTrue(start.isEnabled)
-            start.tap()
-            app.terminate()
-            app.launch()
-            XCTAssertFalse(skipTour.exists)
-        }
-
         let access = app.buttons["Allow Photos access"]
         if access.waitForExistence(timeout: 5) {
             access.tap()
@@ -32,10 +16,22 @@ final class GalleryFlowTests: XCTestCase {
             fullAccess.tap()
         }
 
-        let media = app.buttons["media"]
+        let media = app.descendants(matching: .any)["media"]
         XCTAssertTrue(media.waitForExistence(timeout: 12))
         let queue = app.buttons["queue"]
         XCTAssertEqual(queue.value as? String, "0")
+        let coach = app.buttons["skip-swipe-coach"]
+        if coach.exists {
+            XCTAssertTrue(media.exists, "The real review layout hosts practice")
+            app.buttons["delete"].tap()
+            XCTAssertEqual(queue.value as? String, "0", "Coaching cannot queue a real photo")
+            XCTAssertTrue(app.descendants(matching: .any)["practice-feedback"].exists)
+            app.buttons["keep"].tap()
+            XCTAssertFalse(coach.exists)
+            XCTAssertTrue(media.exists)
+            XCTAssertEqual(queue.value as? String, "0")
+        }
+        XCTAssertTrue(app.buttons["previous-photo"].exists)
         XCTAssertGreaterThan(media.frame.width / app.frame.width, 0.94, "Review stage must be almost edge-to-edge")
         for identifier in ["delete", "undo", "rate", "keep"] {
             let control = app.buttons[identifier]
@@ -47,8 +43,17 @@ final class GalleryFlowTests: XCTestCase {
         reviewConsole.lifetime = .keepAlways
         add(reviewConsole)
 
+        let fullScreenControl = app.buttons["open-full-screen"]
         media.tap()
+        XCTAssertTrue(fullScreenControl.exists, "The center tap must not navigate")
         let rating = app.sliders["rating"]
+        XCTAssertFalse(rating.exists)
+        media.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        media.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).tap()
+        XCTAssertEqual(queue.value as? String, "0", "Browse taps never queue")
+        fullScreenControl.tap()
+        XCTAssertFalse(rating.exists, "Fullscreen must not open rating")
+        app.buttons["rate"].tap()
         XCTAssertTrue(rating.waitForExistence(timeout: 5))
         rating.adjust(toNormalizedSliderPosition: 0.8)
         XCTAssertEqual(rating.value as? String, "4 out of 5")
@@ -59,6 +64,8 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertTrue(resolution.waitForExistence(timeout: 5))
         XCTAssertFalse(rating.exists)
         info.tap()
+        XCTAssertFalse(rating.exists)
+        app.buttons["rate"].tap()
         XCTAssertTrue(rating.waitForExistence(timeout: 5))
 
         let fullScreen = XCTAttachment(screenshot: app.screenshot())
@@ -72,6 +79,8 @@ final class GalleryFlowTests: XCTestCase {
         expectation(for: enabled, evaluatedWith: undo)
         waitForExpectations(timeout: 5)
         undo.tap()
+        XCTAssertFalse(rating.exists)
+        app.buttons["rate"].tap()
         XCTAssertTrue(rating.waitForExistence(timeout: 5))
         XCTAssertEqual(rating.value as? String, "4 out of 5")
 
@@ -83,7 +92,7 @@ final class GalleryFlowTests: XCTestCase {
         expectation(for: NSPredicate(format: "value == %@", "1"), evaluatedWith: queue)
         waitForExpectations(timeout: 5)
         queue.tap()
-        XCTAssertTrue(app.buttons["Move 1 to Recently Deleted"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["Review deletion of 1"].waitForExistence(timeout: 5))
         let queueReturn = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", "Return", "undo"))
         XCTAssertEqual(queueReturn.count, 1)
         queueReturn.firstMatch.tap()
@@ -98,6 +107,21 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Returned to review"].exists)
 
         app.buttons["Done"].tap()
+        let transform = app.buttons["transform-media-copy"]
+        XCTAssertTrue(transform.waitForExistence(timeout: 5))
+        transform.tap()
+        let rotate = app.buttons["rotate-media-copy"]
+        XCTAssertTrue(rotate.waitForExistence(timeout: 10))
+        let saveCopy = app.buttons["save-media-copy"]
+        XCTAssertFalse(saveCopy.isEnabled, "An unchanged preview cannot create a copy")
+        let enabledRotation = NSPredicate(format: "enabled == true")
+        expectation(for: enabledRotation, evaluatedWith: rotate)
+        waitForExpectations(timeout: 10)
+        rotate.tap()
+        XCTAssertTrue(saveCopy.isEnabled)
+        app.buttons["cancel-media-copy"].tap()
+        XCTAssertTrue(media.waitForExistence(timeout: 5), "Rotation cancel returns without saving")
+
         let crop = app.buttons["crop"]
         XCTAssertTrue(crop.waitForExistence(timeout: 5))
         crop.tap()
@@ -161,7 +185,7 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertEqual(copyLog.label, "Copied")
 
         app.buttons["Done"].tap()
-        app.buttons["open-grid"].tap()
+        media.press(forDuration: 0.58)
         let grid = app.scrollViews["photo-grid"]
         XCTAssertTrue(grid.waitForExistence(timeout: 5))
         let tiles = grid.descendants(matching: .any).matching(identifier: "grid-item")
@@ -175,7 +199,8 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertFalse(app.buttons["keep"].exists)
         tiles.firstMatch.tap()
         XCTAssertTrue(media.waitForExistence(timeout: 5))
-        media.tap()
+        app.buttons["open-full-screen"].tap()
+        app.buttons["rate"].tap()
         XCTAssertTrue(rating.waitForExistence(timeout: 5))
         crop.tap()
         XCTAssertTrue(ratio.waitForExistence(timeout: 5), app.debugDescription)
@@ -210,13 +235,21 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertTrue(media.waitForExistence(timeout: 5))
         media.swipeLeft()
         let deleteConfirmation = app.buttons["Move 1 to Recently Deleted"]
-        XCTAssertTrue(deleteConfirmation.waitForExistence(timeout: 10))
-        app.buttons["Not now"].tap()
+        let reviewDeletion = app.buttons["Delete queued items…"]
+        XCTAssertTrue(reviewDeletion.waitForExistence(timeout: 10))
+        XCTAssertFalse(deleteConfirmation.exists, "Completion does not show confirmation automatically")
+        reviewDeletion.tap()
+        XCTAssertTrue(deleteConfirmation.waitForExistence(timeout: 5))
+        app.buttons["Cancel"].tap()
         XCTAssertFalse(app.descendants(matching: .any)["queue-cleared-feedback"].exists)
         XCTAssertTrue(queue.waitForExistence(timeout: 5))
         XCTAssertEqual(queue.value as? String, "1")
         queue.tap()
-        XCTAssertTrue(app.buttons["Move 1 to Recently Deleted"].waitForExistence(timeout: 5))
+        let reviewFromQueue = app.buttons["Review deletion of 1"]
+        XCTAssertTrue(reviewFromQueue.waitForExistence(timeout: 5))
+        reviewFromQueue.tap()
+        XCTAssertTrue(deleteConfirmation.waitForExistence(timeout: 5))
+        app.buttons["Cancel"].tap()
         app.buttons["Done"].tap()
 
         let reviewKept = app.buttons["review-kept"]
