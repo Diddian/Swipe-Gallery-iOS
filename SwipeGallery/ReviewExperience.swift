@@ -4,15 +4,25 @@ struct SwipeTourProgress {
     static let persistenceKey = "SwipeGallery.didFinishGestureTour.v1"
     private(set) var hasQueued = false
     private(set) var hasKept = false
+    private var choices: [ReviewSwipePolicy.Direction] = []
 
     static func shouldPresent(hasFinished: Bool) -> Bool { !hasFinished }
     var isComplete: Bool { hasQueued && hasKept }
 
     mutating func record(_ direction: ReviewSwipePolicy.Direction) {
-        switch direction {
-        case .left: hasQueued = true
-        case .right: hasKept = true
-        }
+        choices.removeAll { $0 == direction }
+        choices.append(direction)
+        update()
+    }
+
+    mutating func undoLast() {
+        _ = choices.popLast()
+        update()
+    }
+
+    private mutating func update() {
+        hasQueued = choices.contains(.left)
+        hasKept = choices.contains(.right)
     }
 }
 
@@ -44,8 +54,43 @@ struct KeptReviewPass<Item> {
         if current != nil { position += 1 }
     }
 
+    mutating func browse(_ direction: ReviewBrowseDirection) {
+        if let destination = direction.destination(from: position, count: count) { position = destination }
+    }
+
     mutating func replaceCurrent(with item: Item) {
         guard items.indices.contains(position) else { return }
         items[position] = item
+    }
+}
+
+enum ReviewBrowseDirection {
+    case previous, next
+
+    static func at(x: CGFloat, width: CGFloat) -> Self? {
+        guard x.isFinite, width.isFinite, width > 0, (0...width).contains(x) else { return nil }
+        if x < width * 0.25 { return .previous }
+        if x > width * 0.75 { return .next }
+        return nil
+    }
+
+    func destination(from position: Int, count: Int) -> Int? {
+        guard count > 0, (0..<count).contains(position) else { return nil }
+        let index = position + (self == .previous ? -1 : 1)
+        return (0..<count).contains(index) ? index : nil
+    }
+}
+
+struct QueueDeletionIntent: Identifiable {
+    let id = UUID()
+    let ids: Set<String>
+
+    init?(ids: [String]) {
+        guard !ids.isEmpty else { return nil }
+        self.ids = Set(ids)
+    }
+
+    static func matches(_ requested: Set<String>, current: [String]) -> Bool {
+        !requested.isEmpty && requested == Set(current)
     }
 }

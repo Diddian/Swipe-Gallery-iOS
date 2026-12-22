@@ -63,6 +63,21 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         Task { @MainActor [weak self] in self?.refresh() }
     }
 
+    func browseReview(_ direction: ReviewBrowseDirection) {
+        guard !working, let current, let index = deck.firstIndex(where: { $0.localIdentifier == current.localIdentifier }) else { return }
+        if direction == .next && index + 1 == deck.count { refill(minimum: deck.count + 1) }
+        if let destination = direction.destination(from: index, count: deck.count) {
+            self.current = deck[destination]
+        }
+    }
+
+    func libraryNeighbor(from asset: PHAsset, direction: ReviewBrowseDirection) -> PHAsset? {
+        guard !working, canRead, let library else { return nil }
+        let index = library.index(of: asset)
+        guard index != NSNotFound, let destination = direction.destination(from: index, count: library.count) else { return nil }
+        return library.object(at: destination)
+    }
+
     func select(_ asset: PHAsset) {
         guard deck.contains(where: { $0.localIdentifier == asset.localIdentifier }) else { return }
         current = asset
@@ -231,10 +246,10 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         refresh()
     }
 
-    func emptyQueue(expectedIDs: Set<String>? = nil) async {
+    func emptyQueue(expectedIDs: Set<String>) async {
         guard !working, !ledger.pending.isEmpty, let archive else { return }
         let requestIDs = ledger.pending
-        if let expectedIDs, Set(requestIDs) != expectedIDs {
+        if !QueueDeletionIntent.matches(expectedIDs, current: requestIDs) {
             message = "The deletion queue changed. Confirm the current queue before deleting."
             return
         }
@@ -315,10 +330,10 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         current = deck.first
     }
 
-    private func refill() {
+    private func refill(minimum: Int = 24) {
         guard let library else { return }
         var included = Set(deck.map(\.localIdentifier))
-        while deck.count < 24 && cursor < library.count {
+        while deck.count < minimum && cursor < library.count {
             let asset = library.object(at: cursor)
             cursor += 1
             if ledger.decisions[asset.localIdentifier] == nil, included.insert(asset.localIdentifier).inserted {

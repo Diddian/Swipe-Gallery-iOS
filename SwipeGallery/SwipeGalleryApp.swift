@@ -83,9 +83,9 @@ struct GalleryView: View {
     @State private var comparisonAnchor: PHAsset?
     @State private var choosingSimilar = false
     @State private var sheet: GallerySheet?
-    @State private var showCompletionPrompt = false
-    @State private var completionPromptShown = false
-    @State private var completionIDs: [String] = []
+    @State private var deletionIntent: QueueDeletionIntent?
+    @State private var matchedAssetID: String?
+    @Namespace private var mediaMotion
 
     private var displayedAsset: PHAsset? {
         switch route {
@@ -98,11 +98,6 @@ struct GalleryView: View {
 
     private var showsActions: Bool {
         route == .grid ? selection != nil : displayedAsset != nil
-    }
-
-    private var reviewCompletionReady: Bool {
-        route == .review && store.loaded && store.canRead && store.current == nil &&
-            !store.ledger.pending.isEmpty && !store.working && sheet == nil && store.message == nil
     }
 
     var body: some View {
@@ -131,7 +126,8 @@ struct GalleryView: View {
 
             if route == .grid {
                 PhotoGrid(library: store.library, decisions: store.ledger.decisions, selection: selection,
-                          activate: activateGridItem, select: selectGridItem, scrollAnchor: $scrollAnchor)
+                          activate: activateGridItem, select: selectGridItem, scrollAnchor: $scrollAnchor,
+                          motion: reduceMotion ? nil : mediaMotion, matchedAssetID: matchedAssetID)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .disabled(store.working)
             } else if let asset = displayedAsset {
@@ -150,7 +146,7 @@ struct GalleryView: View {
         .frame(maxWidth: fullscreen || route == .grid ? .infinity : 650, maxHeight: .infinity)
         .padding(.bottom, route == .grid && selection == nil ? 0 : 5)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background((fullscreen ? Color.black : GalleryTheme.canvas).ignoresSafeArea())
+        .background(GalleryTheme.canvas.ignoresSafeArea())
         .foregroundStyle(GalleryTheme.ink)
     }
 
@@ -176,7 +172,7 @@ struct GalleryView: View {
             if let crop, crop.assetID != displayedAsset?.localIdentifier {
                 endCrop("asset changed")
             }
-            panel = crop == nil && fullscreen ? .rating : .none
+            panel = .none
             if displayedAsset == nil { fullscreen = false }
         }
         .onChange(of: store.deck.map(\.localIdentifier)) { _, visible in
@@ -188,25 +184,7 @@ struct GalleryView: View {
 
     private var completionContent: some View {
         observedGallery
-        .onChange(of: store.current?.localIdentifier) { _, id in
-            if id != nil { completionPromptShown = false }
-        }
-        .onChange(of: store.ledger.pending.isEmpty) { _, empty in
-            if empty { completionPromptShown = false }
-        }
-        .onChange(of: reviewCompletionReady, initial: true) { _, ready in
-            if ready && !completionPromptShown { promptToDeleteReviewedItems() }
-        }
-        .confirmationDialog("Delete reviewed items?", isPresented: $showCompletionPrompt,
-                            titleVisibility: .visible) {
-            Button("Move \(completionIDs.count) to Recently Deleted", role: .destructive) {
-                let ids = Set(completionIDs)
-                Task { await store.emptyQueue(expectedIDs: ids) }
-            }
-            Button("Not now", role: .cancel) {}
-        } message: {
-            Text("Only the \(completionIDs.count) items marked for deletion will be moved to Recently Deleted. Kept items stay in Photos.")
-        }
+            .confirmQueueDeletion($deletionIntent) { ids in await store.emptyQueue(expectedIDs: ids) }
     }
 
     @ViewBuilder private func card(for asset: PHAsset) -> some View {
@@ -221,6 +199,8 @@ struct GalleryView: View {
             ReviewCard(asset: asset, fullscreen: fullscreen, disabled: store.working,
                        stars: store.ledger.ratings[asset.localIdentifier, default: 0],
                        panel: $panel, expand: toggleFullscreen, crop: { beginCrop(asset) },
+                       browse: { direction in browse(direction, from: asset) },
+                       showGrid: { openGrid(from: asset) }, motion: reduceMotion ? nil : mediaMotion,
                        decide: { action, image in submit(action, asset: asset, image: image) },
                        rate: { store.rate($0, for: [asset.localIdentifier]) })
                 .id(asset.fingerprint)
@@ -339,8 +319,8 @@ struct GalleryView: View {
                         .accessibilityIdentifier("open-grid")
                         .disabled(!store.canRead || store.working)
                         .opacity(store.canRead ? 1 : 0.4)
-                        .foregroundStyle(GalleryTheme.canvas)
-                        .background(GalleryTheme.keep, in: RoundedRectangle(cornerRadius: 12))
+                        .foregroundStyle(GalleryTheme.ink)
+                        .galleryPlate(in: RoundedRectangle(cornerRadius: 12), fill: GalleryTheme.surface)
                 }
                 .fixedSize(horizontal: true, vertical: false)
             }
@@ -440,9 +420,7 @@ struct GalleryView: View {
 
     private func promptToDeleteReviewedItems() {
         guard !store.ledger.pending.isEmpty, !store.working else { return }
-        completionIDs = store.ledger.pending.sorted()
-        completionPromptShown = true
-        showCompletionPrompt = true
+        deletionIntent = QueueDeletionIntent(ids: store.ledger.pending)
     }
 
     private var relatedPhotos: some View {
@@ -647,7 +625,7 @@ struct GalleryView: View {
         GalleryDiagnostics.record("crop.close.begin \(reason) prepared=\(cropInput != nil)")
         crop = nil
         cropInput = nil
-        panel = fullscreen ? .rating : .none
+        panel = .none
         GalleryDiagnostics.record("crop.close.end \(reason)")
     }
 
@@ -745,8 +723,13 @@ struct GalleryView: View {
         }
     }
 
-    private func openGrid() {
+    private func openGrid() { openGrid(from: nil) }
+
+    private func openGrid(from asset: PHAsset?) {
+        guard !store.working else { return }
         animate {
+            matchedAssetID = asset?.localIdentifier
+            if let matchedAssetID { scrollAnchor = matchedAssetID }
             route = .grid
             keptPass = nil
             inspectedAsset = nil
@@ -758,13 +741,29 @@ struct GalleryView: View {
         }
     }
 
+    private func browse(_ direction: ReviewBrowseDirection, from asset: PHAsset) {
+        guard !store.working, crop == nil, displayedAsset?.localIdentifier == asset.localIdentifier else { return }
+        switch route {
+        case .review: store.browseReview(direction)
+        case .grid: break
+        case .card:
+            if let neighbor = store.libraryNeighbor(from: asset, direction: direction) { inspectedAsset = neighbor }
+        case .kept:
+            keptPass?.browse(direction)
+            refreshKeptCurrent()
+        }
+    }
+
     private func activateGridItem(_ asset: PHAsset) {
         guard !store.working else { return }
         if selection != nil {
             selectGridItem(asset)
         } else {
             inspectedAsset = asset
-            animate { route = .card }
+            animate {
+                matchedAssetID = asset.localIdentifier
+                route = .card
+            }
         }
     }
 
@@ -858,7 +857,7 @@ struct GalleryView: View {
     private func toggleFullscreen() {
         animate {
             fullscreen.toggle()
-            panel = fullscreen ? .rating : .none
+            panel = .none
         }
     }
 
@@ -885,6 +884,7 @@ private struct GallerySheetView: View {
     @ObservedObject var store: GalleryStore
     @Environment(\.dismiss) private var dismiss
     @State private var confirmClear = false
+    @State private var deletionIntent: QueueDeletionIntent?
     @State private var copiedLog = false
 
     var body: some View {
@@ -954,9 +954,9 @@ private struct GallerySheetView: View {
         .safeAreaInset(edge: .bottom) {
             if !accessible.isEmpty {
                 Button(role: .destructive) {
-                    Task { await store.emptyQueue() }
+                    deletionIntent = QueueDeletionIntent(ids: accessible.map(\.localIdentifier))
                 } label: {
-                    Text("Move \(accessible.count) to Recently Deleted")
+                    Text("Review deletion of \(accessible.count)")
                         .multilineTextAlignment(.center)
                         .frame(maxWidth: .infinity, minHeight: 44)
                 }
@@ -969,6 +969,7 @@ private struct GallerySheetView: View {
             }
         }
         .disabled(store.working)
+        .confirmQueueDeletion($deletionIntent) { ids in await store.emptyQueue(expectedIDs: ids) }
         .confirmationDialog("Clear unavailable queue entries?", isPresented: $confirmClear, titleVisibility: .visible) {
             Button("Clear entries", role: .destructive, action: store.clearUnavailable)
         }

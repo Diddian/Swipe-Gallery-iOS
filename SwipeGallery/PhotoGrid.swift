@@ -8,6 +8,8 @@ struct PhotoGrid: View {
     let activate: (PHAsset) -> Void
     let select: (PHAsset) -> Void
     @Binding var scrollAnchor: String?
+    let motion: Namespace.ID?
+    let matchedAssetID: String?
 
     private let columns = Array(repeating: GridItem(.flexible(minimum: 1), spacing: 8), count: 3)
 
@@ -37,7 +39,10 @@ struct PhotoGrid: View {
         let selected = selection?.contains(id) == true
         let video = asset.mediaType == .video
 
-        return ZStack { AssetThumbnail(asset: asset, edge: 320, download: true) }
+        return ZStack {
+            AssetThumbnail(asset: asset, edge: 320, download: true)
+                .galleryMediaMotion(id: id, in: matchedAssetID == id ? motion : nil)
+        }
             .aspectRatio(1, contentMode: .fit)
             .overlay(alignment: .topLeading) {
                 if selection != nil, decision == .queued || decision == .kept {
