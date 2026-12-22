@@ -49,7 +49,7 @@ struct PhotoGrid: View {
                         .font(.caption2.weight(.semibold).monospacedDigit())
                         .padding(.horizontal, 4)
                         .padding(.vertical, 3)
-                        .background(.black.opacity(0.72), in: RoundedRectangle(cornerRadius: 4))
+                        .galleryPlate(in: RoundedRectangle(cornerRadius: 4), fill: GalleryTheme.mediaPlate)
                         .padding(4)
                 }
             }
@@ -59,7 +59,7 @@ struct PhotoGrid: View {
                         .font(.title3.weight(.semibold))
                         .foregroundStyle(selected ? GalleryTheme.keep : .white)
                         .padding(3)
-                        .background(.black.opacity(0.65), in: Circle())
+                        .galleryPlate(in: Circle(), fill: GalleryTheme.mediaPlate)
                         .padding(4)
                 }
             }
@@ -86,7 +86,7 @@ struct PhotoGrid: View {
         Image(systemName: symbol)
             .font(.caption2.weight(.semibold))
             .frame(width: 21, height: 21)
-            .background(.black.opacity(0.72), in: Circle())
+            .galleryPlate(in: Circle(), fill: GalleryTheme.mediaPlate)
     }
 }
 

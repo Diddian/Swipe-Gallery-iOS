@@ -256,13 +256,14 @@ private struct GalleryView: View {
         HStack(spacing: 5) {
             if let batch {
                 Text("Crop \(batch.position) of \(batch.count)")
-                    .font(.title2.weight(.semibold))
+                    .font(.title2.weight(.semibold).monospacedDigit())
+                    .tracking(-0.45)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("batch-crop-progress")
                 Spacer(minLength: 4)
                 headerTextButton("Done", action: openGrid)
             } else if crop != nil {
-                Text("Crop").font(.title2.weight(.semibold)).accessibilityAddTraits(.isHeader)
+                Text("Crop").font(.title2.weight(.semibold)).tracking(-0.45).accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 4)
             } else if route == .grid {
                 if selection == nil {
@@ -273,7 +274,8 @@ private struct GalleryView: View {
                     .disabled(store.working)
                 }
                 Text(selection.map { "\($0.count) selected" } ?? "Gallery")
-                    .font(.title2.weight(.semibold))
+                    .font(.title2.weight(.semibold).monospacedDigit())
+                    .tracking(-0.45)
                     .lineLimit(1)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 4)
@@ -296,11 +298,14 @@ private struct GalleryView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Swipe Gallery")
                         .font(.title2.weight(.semibold))
+                        .tracking(-0.55)
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
                         .accessibilityAddTraits(.isHeader)
                     if let asset = displayedAsset {
-                        Text(asset.creationLabel).font(.footnote).foregroundStyle(GalleryTheme.secondary)
+                        Text(asset.creationLabel)
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(GalleryTheme.secondary)
                     }
                 }
                 Spacer(minLength: 4)
@@ -316,7 +321,7 @@ private struct GalleryView: View {
                         .disabled(!store.canRead || store.working)
                         .opacity(store.canRead ? 1 : 0.4)
                 }
-                .galleryGlass(in: Capsule())
+                .galleryPlate(in: Capsule(), fill: GalleryTheme.surface)
             }
         }
         .padding(.horizontal, 16)
@@ -329,8 +334,11 @@ private struct GalleryView: View {
         } label: {
             HStack(spacing: 4) {
                 Image(systemName: "trash")
+                    .foregroundStyle(store.ledger.pending.isEmpty ? GalleryTheme.ink : GalleryTheme.delete)
                 if !store.ledger.pending.isEmpty {
-                    Text(store.ledger.pending.count, format: .number).font(.footnote.monospacedDigit())
+                    Text(store.ledger.pending.count, format: .number)
+                        .font(.caption.weight(.semibold).monospacedDigit())
+                        .foregroundStyle(GalleryTheme.delete)
                 }
             }
             .frame(minWidth: 44, minHeight: 44)
@@ -449,7 +457,7 @@ private struct GalleryView: View {
             }
         }
         .padding(3)
-        .galleryGlass(in: Capsule())
+        .galleryPlate(in: Capsule(), fill: GalleryTheme.surface)
         .disabled(store.working)
     }
 
@@ -460,7 +468,7 @@ private struct GalleryView: View {
             }
             actionButton("crop", text: "Crop", tint: GalleryTheme.ink, id: "bulk-crop", action: startBatch)
             actionButton("star", text: "Rate", tint: GalleryTheme.star, id: "bulk-rate") { showBatchRating = true }
-            actionButton("checkmark", text: "Keep", tint: GalleryTheme.keep, id: "bulk-keep") {
+            actionButton("checkmark", text: "Keep", tint: GalleryTheme.keep, id: "bulk-keep", emphasized: true) {
                 submitSelection(.kept)
             }
         }
@@ -483,7 +491,7 @@ private struct GalleryView: View {
                      tint: GalleryTheme.star, id: "rate") {
             animate { panel = panel == .rating ? .none : .rating }
         }
-        actionButton("checkmark", text: "Keep", tint: GalleryTheme.keep, id: "keep") {
+        actionButton("checkmark", text: "Keep", tint: GalleryTheme.keep, id: "keep", emphasized: true) {
             submit(.kept, asset: asset)
         }
     }
@@ -515,7 +523,7 @@ private struct GalleryView: View {
         .accessibilityHint("Switch between landscape and portrait")
         .disabled(crop?.canFlipOrientation != true)
         .opacity(crop?.canFlipOrientation == true ? 1 : 0.4)
-        actionButton("checkmark", text: store.working ? "Saving" : "Save", tint: GalleryTheme.keep, id: "save-crop") {
+        actionButton("checkmark", text: store.working ? "Saving" : "Save", tint: GalleryTheme.keep, id: "save-crop", emphasized: true) {
             guard let crop, let cropInput, !store.working else { return }
             GalleryDiagnostics.record("crop.save.request ratio=\(crop.ratioLabel)")
             Task {
@@ -557,14 +565,20 @@ private struct GalleryView: View {
     }
 
     private func actionButton(_ symbol: String, text: String, tint: Color, id: String,
-                              action: @escaping () -> Void) -> some View {
+                              emphasized: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 4) {
-                Image(systemName: symbol).font(.title3.weight(.semibold)).frame(height: 27)
-                Text(text).font(.caption.weight(.medium)).lineLimit(1).minimumScaleFactor(0.72)
+                Image(systemName: symbol)
+                    .font(.body.weight(.semibold))
+                    .frame(width: 40, height: 27)
+                    .foregroundStyle(emphasized ? GalleryTheme.canvas : tint)
+                    .background(emphasized ? tint : Color.clear, in: Capsule())
+                Text(text)
+                    .font(.caption.weight(emphasized ? .semibold : .medium))
+                    .foregroundStyle(emphasized ? tint : GalleryTheme.ink)
+                    .lineLimit(1).minimumScaleFactor(0.72)
             }
             .frame(maxWidth: .infinity, minHeight: 57)
-            .foregroundStyle(tint)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -767,9 +781,9 @@ private struct GallerySheetView: View {
                             AssetThumbnail(asset: asset).frame(width: 48, height: 48)
                                 .clipShape(RoundedRectangle(cornerRadius: 6))
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(asset.creationLabel)
+                                Text(asset.creationLabel).font(.subheadline.monospacedDigit())
                                 Text(asset.mediaType == .video ? "Video" : "Photo")
-                                    .font(.caption).foregroundStyle(.secondary)
+                                    .font(.caption).foregroundStyle(GalleryTheme.secondary)
                             }
                             Spacer()
                             Button("Return") { store.returnPending(asset) }
@@ -840,9 +854,9 @@ private struct GallerySheetView: View {
                         .accessibilityHidden(true)
 
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(entry.action.label)
+                            Text(entry.action.label).font(.subheadline.weight(.semibold))
                             Text(entry.date, format: .dateTime.day().month().hour().minute())
-                                .font(.footnote).foregroundStyle(.secondary)
+                                .font(.caption.monospacedDigit()).foregroundStyle(GalleryTheme.secondary)
                         }
                     }
                 }
