@@ -2,6 +2,52 @@ import XCTest
 
 final class GalleryFlowTests: XCTestCase {
     @MainActor
+    func testSampleBurstWorksWithoutGrantingPhotosAndLeavesQueueUnchanged() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        let queue = app.buttons["queue"]
+        XCTAssertTrue(queue.waitForExistence(timeout: 5))
+        let count = queue.value as? String
+        let sample = app.buttons["try-best-shot-sample"]
+        if !sample.exists {
+            app.buttons["Review history"].tap()
+        }
+        XCTAssertTrue(sample.waitForExistence(timeout: 5))
+        sample.tap()
+        XCTAssertTrue(app.navigationBars["Sample burst"].waitForExistence(timeout: 5))
+        let review = app.buttons["best-shot-review"]
+        XCTAssertFalse(review.isEnabled)
+        app.buttons["best-shot-frame-2"].tap()
+        let keep = app.buttons["best-shot-keeper"]
+        XCTAssertTrue(keep.isEnabled)
+        keep.tap()
+        XCTAssertFalse(keep.isEnabled)
+        app.buttons["best-shot-frame-3"].tap()
+        XCTAssertTrue(keep.isEnabled, "Browsing does not replace the keeper")
+        review.tap()
+        XCTAssertTrue(app.staticTexts["Keep 1"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["Queue 2"].exists)
+        let stageQueue = app.buttons["best-shot-queue"]
+        stageQueue.tap()
+        let confirm = app.buttons["Confirm sample"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(stageQueue.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Sample complete"].exists)
+        stageQueue.tap()
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        confirm.tap()
+        XCTAssertTrue(app.staticTexts["Sample complete"].waitForExistence(timeout: 5))
+        app.buttons["best-shot-close"].tap()
+        if app.navigationBars["Review history"].exists { app.buttons["Done"].tap() }
+        XCTAssertTrue(queue.waitForExistence(timeout: 5))
+        XCTAssertEqual(queue.value as? String, count)
+        XCTAssertFalse(XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow Full Access"].exists)
+    }
+
+
+    @MainActor
     func testReviewAndReturn() {
         continueAfterFailure = false
         let app = XCUIApplication()

@@ -100,3 +100,37 @@ struct QueueDeletionIntent: Identifiable {
         !requested.isEmpty && requested == Set(current)
     }
 }
+
+/// Only the inspected suggestion group can be compared or entered into a decision.
+struct BestShotSelection {
+    let ids: [String]
+    private(set) var currentID: String
+    private(set) var keeperID: String?
+
+    init?(ids: [String]) {
+        guard (2...13).contains(ids.count), Set(ids).count == ids.count, let first = ids.first else { return nil }
+        self.ids = ids
+        currentID = first
+    }
+
+    mutating func browse(to id: String) {
+        if ids.contains(id) { currentID = id }
+    }
+
+    mutating func chooseCurrent() { keeperID = currentID }
+
+    var decision: BestShotDecision? {
+        keeperID.map { BestShotDecision(keeperID: $0, queueIDs: ids.filter { $0 != keeperID }) }
+    }
+}
+
+struct BestShotDecision: Equatable {
+    let keeperID: String
+    let queueIDs: [String]
+    var ids: [String] { [keeperID] + queueIDs }
+
+    func matches(_ resolved: [String]) -> Bool {
+        (2...13).contains(ids.count) && Set(ids).count == ids.count
+            && resolved.count == ids.count && Set(resolved) == Set(ids)
+    }
+}

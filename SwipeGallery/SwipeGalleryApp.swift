@@ -87,7 +87,7 @@ struct GalleryView: View {
     @State private var panel: CardPanel = .none
     @State private var comparison: [PHAsset] = []
     @State private var comparisonAnchor: PHAsset?
-    @State private var choosingSimilar = false
+    @State private var bestShot: BestShotSource?
     @State private var sheet: GallerySheet?
     @State private var mediaEditor: ReviewMediaEditRequest?
     @State private var deletionIntent: QueueDeletionIntent?
@@ -115,6 +115,16 @@ struct GalleryView: View {
         completionContent
             .sheet(item: $sheet) { route in
                 GallerySheetView(route: route, store: store)
+            }
+            .sheet(item: $bestShot) { source in
+                switch source {
+                case .sample:
+                    BestShotView(source: source)
+                case .library(let snapshots):
+                    BestShotView(source: source) { decision, thumbnails in
+                        store.saveBestShot(decision, snapshots: snapshots, thumbnails: thumbnails)
+                    }
+                }
             }
             .sheet(item: $mediaEditor) { request in
                 ReviewMediaEditor(asset: request.asset) { asset, file in
@@ -208,12 +218,8 @@ struct GalleryView: View {
             if phase == .active && store.loaded { store.open() }
         }
         .onChange(of: displayedAsset?.fingerprint, initial: true) { _, _ in
-            if choosingSimilar {
-                choosingSimilar = false
-            } else {
-                comparison = []
-                comparisonAnchor = route == .review ? displayedAsset : nil
-            }
+            comparison = []
+            comparisonAnchor = route == .review ? displayedAsset : nil
             if let crop, crop.assetID != displayedAsset?.localIdentifier {
                 endCrop("asset changed")
             }
@@ -258,8 +264,8 @@ struct GalleryView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .padding(.horizontal, fullscreen ? 0 : 6)
 
-            if route == .review && !comparison.isEmpty && !fullscreen {
-                relatedPhotos.transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 8)))
+            if route == .review && comparison.count >= 2 && !fullscreen && !coachActive {
+                bestShotButton.transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 8)))
             }
         }
     }
@@ -460,8 +466,13 @@ struct GalleryView: View {
                         .accessibilityIdentifier("review-kept")
                     }
                     if store.ledger.undoTarget != nil {
-                        Button("Return last item") { store.undo() }.buttonStyle(.bordered)
+                        Button(store.canUndoBestShotGroup ? "Return Best Shot group" : "Return last item") { store.undo() }.buttonStyle(.bordered)
                     }
+                }
+                if store.loaded {
+                    Button("Try sample burst") { bestShot = .sample }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("try-best-shot-sample")
                 }
             }
             .multilineTextAlignment(.center)
@@ -478,42 +489,31 @@ struct GalleryView: View {
         deletionIntent = QueueDeletionIntent(ids: store.ledger.pending)
     }
 
-    private var relatedPhotos: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("Similar photos")
-                .font(.caption2.weight(.semibold).monospaced())
-                .textCase(.uppercase)
-                .tracking(1.1)
-                .foregroundStyle(GalleryTheme.secondary)
-                .padding(.horizontal, 18)
-                .accessibilityAddTraits(.isHeader)
-            ScrollView(.horizontal) {
-                HStack(spacing: 8) {
-                    ForEach(Array(comparison.enumerated()), id: \.element.localIdentifier) { index, asset in
-                        let selected = store.current?.localIdentifier == asset.localIdentifier
-                        Button {
-                            guard !selected else { return }
-                            choosingSimilar = true
-                            store.select(asset)
-                        } label: {
-                            AssetThumbnail(asset: asset)
-                                .frame(width: 56, height: 44)
-                                .clipShape(RoundedRectangle(cornerRadius: 4))
-                                .overlay {
-                                    RoundedRectangle(cornerRadius: 4)
-                                        .strokeBorder(selected ? GalleryTheme.keep : .clear, lineWidth: 2)
-                                }
-                        }
-                        .buttonStyle(.plain)
-                        .accessibilityLabel("Similar photo \(index + 1)")
-                        .accessibilityAddTraits(selected ? .isSelected : [])
-                    }
-                }
-                .padding(.horizontal, 18)
+    private var bestShotButton: some View {
+        Button {
+            guard route == .review, !coachActive, !store.working, comparison.count >= 2,
+                  let anchor = displayedAsset,
+                  comparison.contains(where: { $0.fingerprint == anchor.fingerprint }) else { return }
+            bestShot = .library([anchor] + comparison.filter { $0.localIdentifier != anchor.localIdentifier })
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: "square.on.square")
+                Text("Best Shot").font(.subheadline.weight(.semibold))
+                Spacer()
+                Text("\(comparison.count) similar").font(.caption.monospacedDigit())
+                    .foregroundStyle(GalleryTheme.secondary)
+                Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                    .accessibilityHidden(true)
             }
-            .scrollIndicators(.hidden)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 44)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
+        .galleryPlate(in: RoundedRectangle(cornerRadius: 8), fill: GalleryTheme.surface)
+        .padding(.horizontal, 16)
         .disabled(store.working)
+        .accessibilityIdentifier("open-best-shot")
     }
 
     private var footer: some View {
@@ -567,6 +567,7 @@ struct GalleryView: View {
                     showPractice("Returned in practice", icon: "arrow.uturn.backward")
                 } else if let restored = store.undo(), route == .card { inspectedAsset = restored }
             }
+            .accessibilityLabel(!coachActive && store.canUndoBestShotGroup ? "Return Best Shot group" : "Return")
             .disabled(!canUndo)
             .opacity(canUndo ? 1 : 0.4)
         }
@@ -987,6 +988,7 @@ private struct GallerySheetView: View {
     @State private var confirmClear = false
     @State private var deletionIntent: QueueDeletionIntent?
     @State private var copiedLog = false
+    @State private var showSampleBurst = false
 
     var body: some View {
         NavigationStack {
@@ -1014,6 +1016,7 @@ private struct GallerySheetView: View {
             }
         }
         .queueClearFeedback(store.deletionReceipt, active: route == .queue)
+        .sheet(isPresented: $showSampleBurst) { BestShotView(source: .sample) }
     }
 
     private var queue: some View {
@@ -1084,6 +1087,14 @@ private struct GallerySheetView: View {
 
     private var history: some View {
         List {
+            Button {
+                showSampleBurst = true
+            } label: {
+                Label("Try sample burst", systemImage: "square.on.square")
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("try-best-shot-sample")
             if store.ledger.history.isEmpty {
                 ContentUnavailableView("No reviews yet", systemImage: "clock",
                                        description: Text("Your recent decisions will appear here."))

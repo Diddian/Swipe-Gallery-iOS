@@ -18,3 +18,8 @@ Swipe Gallery is a native iOS 17+ app for reviewing the photos and videos in App
 Open `SwipeGallery.xcodeproj` in Xcode. For an unsigned arm64 device IPA, run `scripts/build-ipa.sh` with Xcode 26 or newer selected. GitHub Actions also packages the IPA on the build branch.
 
 Import `Swipe-Gallery-iOS.ipa` with the **+** button in [LiveContainer](https://livecontainer.github.io/docs/installation/standalone). LiveContainer handles guest signing. Grant Photos access when prompted.
+
+### Best Shot
+A **Best Shot** button appears when the current photo has visual matches among nearby unreviewed photos. Swipe the comparison or tap a thumbnail. Pick a keeper, review the rest together, then explicitly confirm the queue change. This keeps one and queues the others; it never deletes them. The usual deletion queue and Photos confirmation are separate. **Return** reopens the whole group if it is still the latest intact review decision; individual queue returns remain available.
+
+No similar photos? Open **Review history → Try sample burst**. The same flow uses three drawn sample frames without Photos access or real decisions. If Photos access is unavailable or review is complete, the sample is also available on the empty screen.

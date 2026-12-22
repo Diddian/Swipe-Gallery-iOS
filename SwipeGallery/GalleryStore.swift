@@ -113,13 +113,44 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }
         guard !Task.isCancelled, save(update, to: archive) else { return false }
 
-        let decidedIDs = Set(targets.map(\.localIdentifier))
+        removeFromReview(Set(targets.map(\.localIdentifier)))
+        return true
+    }
+
+    /// The comparison only stages journal changes; actual deletion remains a separate Photos action.
+    func saveBestShot(_ decision: BestShotDecision, snapshots: [PHAsset], thumbnails: [String: Data]) -> String? {
+        guard !working, !Task.isCancelled, let archive else {
+            return "Your review history isn’t available. Nothing changed."
+        }
+        let targets = assets(for: decision.ids)
+        let original = snapshots.map(\.fingerprint)
+        guard decision.matches(snapshots.map(\.localIdentifier)),
+              targets.allSatisfy({ $0.mediaType == .image }),
+              Set(targets.map(\.fingerprint)) == Set(original) else {
+            return "These photos changed or are no longer available. Close and reopen Best Shot."
+        }
+        var update = ledger
+        guard update.recordBestShot(decision, resolvedIDs: targets.map(\.localIdentifier), thumbnails: thumbnails) else {
+            return "An item was already reviewed. Close and reopen Best Shot."
+        }
+        guard save(update, to: archive, reportError: false) else {
+            return "Couldn’t save your choices. Nothing changed; you can try again."
+        }
+        removeFromReview(Set(decision.ids))
+        return nil
+    }
+
+    private func removeFromReview(_ decidedIDs: Set<String>) {
         deck.removeAll { decidedIDs.contains($0.localIdentifier) }
         refill()
         if current == nil || current.map({ decidedIDs.contains($0.localIdentifier) }) == true {
             current = deck.first
         }
-        return true
+    }
+
+    var canUndoBestShotGroup: Bool {
+        guard let target = ledger.undoTarget else { return false }
+        return ledger.intactBestShotUndoIDs(for: target) != nil
     }
 
     @discardableResult
@@ -129,17 +160,22 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             message = "Recover this item in Photos under Recently Deleted, then return to Swipe Gallery."
             return nil
         }
-        guard let asset = find([target.assetID]).first else {
-            message = "This item is no longer available in the accessible Photos library."
+        let groupIDs = ledger.intactBestShotUndoIDs(for: target)
+        let ids = groupIDs ?? [target.assetID]
+        let restored = assets(for: ids)
+        guard restored.count == ids.count, let first = restored.first else {
+            message = groupIDs == nil ? "This item is no longer available in the accessible Photos library."
+                : "Part of this Best Shot group is unavailable. Nothing was returned; available queue items can still be returned individually."
             return nil
         }
         var update = ledger
-        update.record(.returned, for: target.assetID)
+        for id in ids { update.record(.returned, for: id) }
         guard save(update, to: archive) else { return nil }
-        deck.removeAll { $0.localIdentifier == target.assetID }
-        deck.insert(asset, at: 0)
-        current = asset
-        return asset
+        let restoredIDs = Set(ids)
+        deck.removeAll { restoredIDs.contains($0.localIdentifier) }
+        deck.insert(contentsOf: restored, at: 0)
+        current = first
+        return first
     }
 
     @discardableResult
@@ -365,7 +401,8 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         return (0..<result.count).map { result.object(at: $0) }
     }
 
-    private func save(_ update: ReviewLedger, to file: URL, afterDeletion: Bool = false) -> Bool {
+    private func save(_ update: ReviewLedger, to file: URL, afterDeletion: Bool = false,
+                      reportError: Bool = true) -> Bool {
         do {
             try JSONEncoder().encode(update).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
             ledger = update
@@ -374,7 +411,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             if afterDeletion {
                 ledger = update
                 message = "Photos moved the items to Recently Deleted, but review history could not be saved."
-            } else {
+            } else if reportError {
                 message = "The change could not be saved. Check your available storage and try again."
             }
             return false
