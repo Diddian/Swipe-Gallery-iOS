@@ -131,9 +131,11 @@ extension View {
 /// Shared full-width dock; mode changes never move the four thumb positions.
 struct ReviewDock<Content: View>: View {
     @ViewBuilder let content: () -> Content
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        HStack(spacing: 6, content: content)
+        groupedControls
             .padding(.top, 6)
             .overlay(alignment: .top) {
                 Rectangle().fill(GalleryTheme.hairline).frame(height: 1)
@@ -142,6 +144,14 @@ struct ReviewDock<Content: View>: View {
             }
             .padding(.horizontal, 16)
             .accessibilityIdentifier("review-dock")
+    }
+
+    @ViewBuilder private var groupedControls: some View {
+        if #available(iOS 26, *), !reduceTransparency, contrast != .increased {
+            GlassEffectContainer(spacing: 4) { HStack(spacing: 6, content: content) }
+        } else {
+            HStack(spacing: 6, content: content)
+        }
     }
 }
 
@@ -172,25 +182,35 @@ struct ReviewDockButton: View {
 
     var body: some View {
         Button(action: action) {
-            VStack(spacing: 3) {
-                Image(systemName: symbol)
-                    .font(.subheadline.weight(.bold))
-                    .accessibilityHidden(true)
-                if !iconOnly {
-                    Text(title).font(.caption.weight(.semibold))
-                        .lineLimit(1).minimumScaleFactor(0.65)
-                }
-            }
-            .padding(.horizontal, 3)
-            .frame(minWidth: 44, maxWidth: .infinity, minHeight: 55)
-            .foregroundStyle(style.filled ? GalleryTheme.canvas : style.tint)
-            .galleryPlate(in: RoundedRectangle(cornerRadius: 12),
-                          fill: style.filled ? style.tint : GalleryTheme.surface)
-            .opacity(enabled ? 1 : 0.42)
-            .contentShape(Rectangle())
+            materialLabel
+                .opacity(enabled ? 1 : 0.42)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(accessibilityTitle ?? title))
         .accessibilityIdentifier(identifier)
+    }
+
+    @ViewBuilder private var materialLabel: some View {
+        if style.filled {
+            label.galleryPlate(in: RoundedRectangle(cornerRadius: 12), fill: style.tint)
+        } else {
+            label.galleryGlass(in: RoundedRectangle(cornerRadius: 12), interactive: enabled)
+        }
+    }
+
+    private var label: some View {
+        VStack(spacing: 3) {
+            Image(systemName: symbol)
+                .font(.subheadline.weight(.bold))
+                .accessibilityHidden(true)
+            if !iconOnly {
+                Text(title).font(.caption.weight(.semibold))
+                    .lineLimit(1).minimumScaleFactor(0.65)
+            }
+        }
+        .padding(.horizontal, 3)
+        .frame(minWidth: 44, maxWidth: .infinity, minHeight: 55)
+        .foregroundStyle(style.filled ? GalleryTheme.canvas : style.tint)
     }
 }

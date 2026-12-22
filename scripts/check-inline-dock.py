@@ -7,7 +7,7 @@ read = lambda file: (root / "SwipeGallery" / (file + ".swift")).read_text()
 app, card, best, rotate, crop, dock = map(read, ["SwipeGalleryApp", "ReviewCard", "BestShotView", "ReviewMediaEditor", "CropEditor", "GalleryExperienceViews"])
 kept_cta = app.partition("Button(action: openKeptReview)")[2].partition('accessibilityIdentifier("review-kept")')[0]
 checks = {
-    "single inline mode owner": "enum InlineMode" in app and "inlineContent(inlineMode)" in app and "inlineMode == nil" in app,
+    "single inline mode owner": "enum InlineMode" in app and "@State private var inlineMode: InlineMode?" in app and "private var transformRequest" in app and "inlineMode == nil" in app,
     "only history/queue remain on sheet": app.count(".sheet(") == 1 and ".sheet(item: $sheet)" in app,
     "no user-facing fullscreen entry": "open-full-screen" not in app + card and "toggleFullscreen" not in app,
     "no photo or video badge lookup in review": "asset.badges" not in card and "func badge(" not in card,

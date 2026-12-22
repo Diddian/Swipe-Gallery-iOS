@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 enum CropRatio: String, CaseIterable {
     case original, twoThree, fourFive, threeFour, twoOne, sixteenNine, square, fiveSeven, threeFive
@@ -134,5 +135,27 @@ struct CropSession {
         let visible = visibleSize(zoom: placement.zoom)
         placement.center.x = min(1 - visible.width / 2, max(visible.width / 2, placement.center.x))
         placement.center.y = min(1 - visible.height / 2, max(visible.height / 2, placement.center.y))
+    }
+}
+
+/// Crop geometry lives in the same canvas as the review image. At 1× it uses
+/// the already-fitted image as its frame of reference, so entering never refits it.
+struct CropGuideGeometry {
+    let guide: CGRect
+    let imageSize: CGSize
+    let imageCenter: CGPoint
+
+    init(session: CropSession, media: CGSize, in viewport: CGSize) {
+        let fit = ReviewZoomViewport.fittedContent(media: media, in: viewport)
+        let selection = session.selection
+        let factor = session.placement.zoom
+        let size = CGSize(width: fit.width * selection.width * factor,
+                          height: fit.height * selection.height * factor)
+        let center = CGPoint(x: viewport.width / 2, y: viewport.height / 2)
+        guide = CGRect(x: center.x - size.width / 2, y: center.y - size.height / 2,
+                       width: size.width, height: size.height)
+        imageSize = CGSize(width: fit.width * factor, height: fit.height * factor)
+        imageCenter = CGPoint(x: center.x + (0.5 - selection.midX) * imageSize.width,
+                              y: center.y + (0.5 - selection.midY) * imageSize.height)
     }
 }

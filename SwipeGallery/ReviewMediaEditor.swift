@@ -7,71 +7,22 @@ struct ReviewMediaEditRequest {
     var enteringCrop = false
 }
 
+/// The transform controls prepare the high-quality export source but do not mount a player or preview.
 struct ReviewMediaEditor: View {
     let request: ReviewMediaEditRequest
     let close: () -> Void
-    private var asset: PHAsset { request.asset }
+    let previewReady: Bool
+    @Binding var selection: ReviewMediaTransform
     let startCopy: (PHAsset, ReviewCopySource, ReviewMediaTransform) -> Bool
+    private var asset: PHAsset { request.asset }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
 
-    private enum Prepared {
-        case still(CropPreparation, UIImage)
-        case video(ReviewVideoPreview)
-    }
-
-    @State private var preparation: Prepared?
-    @State private var player: AVPlayer?
-    @State private var selection = ReviewMediaTransform()
+    @State private var preparation: ReviewCopySource?
     @State private var error: String?
     @State private var generation = 0
 
     var body: some View {
-        VStack(spacing: 8) {
-            preview.frame(maxHeight: .infinity).padding(.horizontal, 6)
-            if let error {
-                Text(error).font(.footnote.weight(.medium)).foregroundStyle(GalleryTheme.delete)
-                    .padding(.horizontal, 16).accessibilityIdentifier("media-copy-error")
-            }
-            controls
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .accessibilityIdentifier("inline-media-editor")
-        .task(id: generation) { await prepare() }
-        .onChange(of: selection) { _, _ in
-            error = nil; updatePlayerComposition()
-        }
-        .onChange(of: scenePhase) { _, phase in if phase != .active { player?.pause() } }
-        .onDisappear { player?.pause() }
-    }
-
-    @ViewBuilder private var preview: some View {
-        if let player {
-            VideoPlayer(player: player)
-                .accessibilityIdentifier("transformed-video-preview")
-        } else if let preparation, case .still(_, let image) = preparation {
-            GeometryReader { area in
-                let swapped = selection.quarterTurns % 2 == 1
-                let direction = swapped ? CGSize(width: image.size.height, height: image.size.width) : image.size
-                if let crop = selection.cropRect(in: direction) {
-                    let scale = min(area.size.width / crop.width, area.size.height / crop.height)
-                    Image(uiImage: image)
-                        .resizable()
-                        .frame(width: image.size.width * scale, height: image.size.height * scale)
-                        .rotationEffect(.degrees(Double(selection.quarterTurns) * 90))
-                        .frame(width: crop.width * scale, height: crop.height * scale)
-                        .clipped()
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .accessibilityLabel("Rotated photo preview")
-                }
-            }
-        } else if error == nil {
-            ProgressView("Loading preview").frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else {
-            Button("Retry") { generation += 1 }
-                .buttonStyle(.bordered)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-        }
+        controls.task(id: generation) { await prepare() }
     }
 
     private var controls: some View {
@@ -83,7 +34,7 @@ struct ReviewMediaEditor: View {
                     selection.rotateClockwise()
                 }
             }
-            .disabled(preparation == nil)
+            .disabled(!previewReady)
             if asset.mediaType == .video {
                 ReviewDockButton(symbol: "crop", title: LocalizedStringKey(selection.framing.label),
                                  identifier: "video-copy-ratio", accessibilityTitle: "Next video crop ratio") {
@@ -92,16 +43,21 @@ struct ReviewMediaEditor: View {
                     selection.framing = choices[(current + 1) % choices.count]
                 }
                 .accessibilityValue(selection.framing.label)
-                .disabled(preparation == nil)
+                .disabled(!previewReady)
             } else {
                 ReviewDockButton(symbol: "arrow.counterclockwise", title: "Reset", identifier: "reset-media-copy") {
                     selection = ReviewMediaTransform()
                 }
                 .disabled(!selection.hasChanges)
             }
-            ReviewDockButton(symbol: "checkmark", title: "Save copy", identifier: "save-media-copy",
-                             style: .keep, action: apply)
-                .disabled(preparation == nil || !selection.hasChanges || error != nil)
+            ReviewDockButton(symbol: error != nil ? "arrow.clockwise" : "checkmark",
+                             title: error != nil ? "Retry" : preparation == nil ? "Preparing" : "Save copy",
+                             identifier: "save-media-copy", style: .keep) {
+                if error != nil { generation += 1 }
+                else { apply() }
+            }
+            .accessibilityHint(error ?? "")
+            .disabled(error == nil && (preparation == nil || !previewReady || !selection.hasChanges))
         }
     }
 
@@ -111,38 +67,22 @@ struct ReviewMediaEditor: View {
             if asset.mediaType == .video {
                 guard let source = await PhotosMedia.videoSource(asset) else { throw ReviewMediaRenderError.unavailable }
                 let video = try await ReviewVideoPreview.prepare(source.asset, audioMix: source.audioMix)
-                let item = AVPlayerItem(asset: video.source)
-                item.audioMix = video.audioMix
-                preparation = .video(video)
-                player = AVPlayer(playerItem: item)
-                updatePlayerComposition()
-            } else {
-                guard let source = await PhotosMedia.prepareCrop(asset),
-                      let image = await PhotosMedia.image(asset, edge: 1600, download: true)
-                else { throw ReviewMediaRenderError.unavailable }
                 try Task.checkCancellation()
-                preparation = .still(source, image)
+                preparation = .video(video)
+            } else {
+                guard let source = await PhotosMedia.prepareCrop(asset) else { throw ReviewMediaRenderError.unavailable }
+                try Task.checkCancellation()
+                preparation = .still(source)
             }
         } catch {
-            if !Task.isCancelled { self.error = (error as? LocalizedError)?.errorDescription ?? "The original couldn’t be loaded." }
+            if !Task.isCancelled {
+                self.error = (error as? LocalizedError)?.errorDescription ?? "The original couldn’t be loaded."
+            }
         }
-    }
-
-    private func updatePlayerComposition() {
-        guard let preparation, case .video(let source) = preparation else { return }
-        do { player?.currentItem?.videoComposition = try source.composition(for: selection) }
-        catch { self.error = "The video preview isn’t available." }
     }
 
     private func apply() {
-        guard let preparation, selection.hasChanges, error == nil else { return }
-        let source: ReviewCopySource = switch preparation {
-        case .video(let source): .video(source)
-        case .still(let prepared, _): .still(prepared)
-        }
-        if startCopy(asset, source, selection) {
-            player?.pause()
-            close()
-        }
+        guard let preparation, previewReady, selection.hasChanges, error == nil else { return }
+        if startCopy(asset, preparation, selection) { close() }
     }
 }

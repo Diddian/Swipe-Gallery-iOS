@@ -77,7 +77,7 @@ final class GalleryFlowTests: XCTestCase {
             XCTAssertTrue(media.exists)
             XCTAssertEqual(queue.value as? String, "0")
         }
-        XCTAssertTrue(app.buttons["previous-photo"].exists)
+        XCTAssertFalse(app.buttons["previous-photo"].exists, "Previous uses the left screen edge")
         media.pinch(withScale: 2, velocity: 1)
         let resetZoom = app.buttons["reset-review-zoom"]
         XCTAssertTrue(resetZoom.waitForExistence(timeout: 5))
@@ -162,10 +162,24 @@ final class GalleryFlowTests: XCTestCase {
         app.buttons["Done"].tap()
         let transform = app.buttons["transform-media-copy"]
         XCTAssertTrue(transform.waitForExistence(timeout: 5))
+        let canvas = app.descendants(matching: .any)["review-canvas"]
+        XCTAssertTrue(canvas.exists)
+        let normalCanvas = canvas.frame
+        let headerNormal = app.buttons["queue"].frame
+        let baseline = XCTAttachment(screenshot: app.screenshot())
+        baseline.name = "Review shell before edit"
+        baseline.lifetime = .keepAlways
+        add(baseline)
         let reviewSlots = ["delete", "undo", "rate", "keep"].map { app.buttons[$0].frame.midX }
         transform.tap()
-        XCTAssertTrue(app.staticTexts["inline-review-title"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.navigationBars["Rotate photo"].exists)
+        XCTAssertTrue(app.buttons["rotate-media-copy"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["inline-review-title"].exists)
+        XCTAssertEqual(app.buttons["queue"].frame, headerNormal)
+        XCTAssertEqual(canvas.frame, normalCanvas)
+        let edited = XCTAttachment(screenshot: app.screenshot())
+        edited.name = "Same review shell in Rotate"
+        edited.lifetime = .keepAlways
+        add(edited)
         let rotate = app.buttons["rotate-media-copy"]
         XCTAssertTrue(rotate.waitForExistence(timeout: 10))
         let saveCopy = app.buttons["save-media-copy"]
@@ -190,11 +204,15 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertFalse(media.exists)
         XCTAssertEqual(ratio.value as? String, "3:2")
         XCTAssertFalse(app.buttons["rate-crop"].exists)
-        let orientation = app.buttons["crop-orientation"]
-        XCTAssertEqual(orientation.value as? String, "Landscape")
-        orientation.tap()
+        XCTAssertEqual(canvas.frame, normalCanvas, "Crop guide must not move the canvas")
+        XCTAssertEqual(app.buttons["queue"].frame, headerNormal, "Crop must not replace the header")
+        let cropped = XCTAttachment(screenshot: app.screenshot())
+        cropped.name = "Same review shell in Crop"
+        cropped.lifetime = .keepAlways
+        add(cropped)
+        ratio.tap()
+        app.buttons["Switch to portrait"].tap()
         XCTAssertEqual(ratio.value as? String, "2:3")
-        XCTAssertEqual(orientation.value as? String, "Portrait")
         app.buttons["undo-crop"].tap()
         XCTAssertEqual(ratio.value as? String, "3:2")
         app.buttons["cancel-crop"].tap()
@@ -204,11 +222,13 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertTrue(ratio.waitForExistence(timeout: 5))
         XCTAssertEqual(ratio.value as? String, "3:2")
         ratio.tap()
+        app.buttons["Next ratio"].tap()
         XCTAssertEqual(ratio.value as? String, "5:4")
         let undoCrop = app.buttons["undo-crop"]
         undoCrop.tap()
         XCTAssertEqual(ratio.value as? String, "3:2")
         ratio.tap()
+        app.buttons["Next ratio"].tap()
 
         let frame = app.descendants(matching: .any)["crop-frame"]
         XCTAssertTrue(frame.waitForExistence(timeout: 5))

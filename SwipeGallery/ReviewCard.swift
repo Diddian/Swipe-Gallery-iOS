@@ -1,4 +1,5 @@
 import AVKit
+import Combine
 import Photos
 import SwiftUI
 
@@ -24,6 +25,9 @@ enum CardPanel {
 
 struct ReviewCard: View {
     let asset: PHAsset
+    let cropEdit: ReviewCropBinding?
+    let transformEdit: ReviewMediaTransform?
+    let onPreviewReady: (Bool) -> Void
     let disabled: Bool
     let stars: Int
     @Binding var panel: CardPanel
@@ -43,13 +47,16 @@ struct ReviewCard: View {
     @State private var zoom = ReviewZoomViewport()
     @State private var photo: UIImage?
     @State private var player: AVPlayer?
-    @State private var looper: AVPlayerLooper?
+    @State private var videoPreview: ReviewVideoPreview?
+    @State private var latestTransform: ReviewMediaTransform?
     @State private var muted = true
     @State private var playing = true
     @State private var scrubTime: Double?
     @State private var loadingFailed = false
     @State private var details: [String] = []
     @State private var reload = 0
+
+    private var editing: Bool { cropEdit != nil || transformEdit != nil }
 
     var body: some View {
         VStack(spacing: 4) {
@@ -62,14 +69,27 @@ struct ReviewCard: View {
         }
         .task(id: reload) { await load() }
         .onChange(of: asset.fingerprint) { _, _ in resetZoom() }
+        .task(id: transformEdit != nil) { await synchronizeTransformPreparation() }
+        .onChange(of: transformEdit, initial: true) { _, edit in
+            latestTransform = edit
+            updateLiveVideo(edit)
+        }
+        .onChange(of: player) { _, _ in
+            if transformEdit != nil { Task { await synchronizeTransformPreparation() } }
+        }
+        .onChange(of: photo) { _, photo in
+            if transformEdit != nil, asset.mediaType != .video { onPreviewReady(photo != nil) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { notice in
+            guard let player, let ended = notice.object as? AVPlayerItem, ended === player.currentItem else { return }
+            player.seek(to: .zero)
+            if playing && scenePhase == .active && scrubTime == nil { player.play() }
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active && playing && scrubTime == nil { player?.play() }
             else { player?.pause() }
         }
-        .onDisappear {
-            player?.pause()
-            looper = nil
-        }
+        .onDisappear { player?.pause() }
     }
 
     private var stage: some View {
@@ -77,19 +97,26 @@ struct ReviewCard: View {
             let threshold = ReviewSwipePolicy.settleDistance(width: geometry.size.width)
             ZStack {
                 Rectangle().fill(GalleryTheme.stage)
-                media
-                    .frame(width: geometry.size.width, height: geometry.size.height)
-                    .scaleEffect(zoom.scale)
-                    .offset(zoom.offset)
+                let cropGeometry = cropEdit.map {
+                    CropGuideGeometry(session: $0.session.wrappedValue, media: zoomMediaSize, in: geometry.size)
+                }
+                mountedMedia(in: geometry.size, crop: cropGeometry)
                     .galleryMediaMotion(id: asset.localIdentifier, in: motion)
-                    .offset(x: nudge)
+                    .offset(x: editing ? 0 : nudge)
                     .accessibilityHidden(true)
                 gestureSurface(geometry.size)
+                    .allowsHitTesting(!editing)
+                    .accessibilityHidden(editing)
+                if let cropEdit, let cropGeometry, photo != nil {
+                    CropEditor(asset: asset, session: cropEdit.session, prepared: cropEdit.prepared,
+                               photoSize: photo?.size, geometry: cropGeometry)
+                        .id(cropEdit.session.wrappedValue.sessionID)
+                }
                 if loadingFailed {
                     Button("Media unavailable · Retry") { loadingFailed = false; reload += 1 }
                         .buttonStyle(.bordered)
                 }
-                if offset.magnitude > ReviewSwipePolicy.startDistance {
+                if !editing && offset.magnitude > ReviewSwipePolicy.startDistance {
                     let isKeep = offset > 0
                     Label(isKeep ? "Keep" : "Queue deletion", systemImage: isKeep ? "checkmark" : "xmark")
                         .font(.headline)
@@ -106,10 +133,12 @@ struct ReviewCard: View {
             .offset(x: reduceMotion ? 0 : offset * 0.64)
             .animation(reduceMotion ? nil : .spring(response: 0.27, dampingFraction: 0.79), value: offset == 0)
         }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("review-canvas")
     }
 
     private func gestureSurface(_ viewport: CGSize) -> some View {
-        let surface = ReviewStageGesture(disabled: disabled, zoomed: zoom.isZoomed, tap: { location in
+        let surface = ReviewStageGesture(disabled: disabled || editing, zoomed: zoom.isZoomed, tap: { location in
             if let direction = ReviewBrowseDirection.at(x: location.x, width: viewport.width) { navigate(direction) }
         }, hold: presentGrid, pinch: { factor, location in
             guard photo != nil || player != nil else { return }
@@ -156,30 +185,82 @@ struct ReviewCard: View {
     private func resetZoom() { zoom = ReviewZoomViewport() }
 
     private func navigate(_ direction: ReviewBrowseDirection) {
-        guard !disabled else { return }
+        guard !disabled, !editing else { return }
         player?.pause()
         if !browse(direction), playing && scenePhase == .active && scrubTime == nil { player?.play() }
     }
 
     private func presentGrid() {
-        guard !disabled else { return }
+        guard !disabled, !editing else { return }
         player?.pause()
         showGrid()
     }
 
-    @ViewBuilder private var media: some View {
+    @ViewBuilder private func mountedMedia(in viewport: CGSize, crop: CropGuideGeometry?) -> some View {
+        let middle = CGPoint(x: viewport.width / 2, y: viewport.height / 2)
         if let player {
             NativeVideo(player: player).allowsHitTesting(false)
+                .frame(width: viewport.width, height: viewport.height)
+                .scaleEffect(zoom.scale)
+                .offset(zoom.offset)
         } else if let photo {
-            Image(uiImage: photo).resizable().scaledToFit()
+            let fit = ReviewZoomViewport.fittedContent(media: photo.size, in: viewport)
+            let turns = transformEdit?.quarterTurns ?? 0
+            let swapped = turns % 2 == 1
+            let turned = swapped ? CGSize(width: photo.size.height, height: photo.size.width) : photo.size
+            let orientedFit = ReviewZoomViewport.fittedContent(media: turned, in: viewport)
+            let display = turns == 0 ? fit : swapped
+                ? CGSize(width: orientedFit.height, height: orientedFit.width) : orientedFit
+            Image(uiImage: photo)
+                .resizable()
+                .frame(width: crop?.imageSize.width ?? display.width * zoom.scale,
+                       height: crop?.imageSize.height ?? display.height * zoom.scale)
+                .rotationEffect(.degrees(Double(turns) * 90))
+                .position(x: crop?.imageCenter.x ?? middle.x + zoom.offset.width,
+                          y: crop?.imageCenter.y ?? middle.y + zoom.offset.height)
         } else if !loadingFailed {
             ProgressView().tint(GalleryTheme.ink)
         }
     }
 
+    private func synchronizeTransformPreparation() async {
+        guard transformEdit != nil else {
+            videoPreview = nil
+            player?.currentItem?.videoComposition = nil
+            return
+        }
+        if asset.mediaType != .video {
+            onPreviewReady(photo != nil)
+            return
+        }
+        guard let item = player?.currentItem else { return }
+        do {
+            let preview = try await ReviewVideoPreview.prepare(item.asset, audioMix: item.audioMix)
+            guard !Task.isCancelled, transformEdit != nil, player?.currentItem === item else { return }
+            videoPreview = preview
+            updateLiveVideo(latestTransform)
+        } catch {
+            if !Task.isCancelled { onPreviewReady(false) }
+        }
+    }
+
+    private func updateLiveVideo(_ edit: ReviewMediaTransform?) {
+        guard let player, let item = player.currentItem else { return }
+        guard let edit else {
+            item.videoComposition = nil
+            return
+        }
+        guard let videoPreview else { return }
+        do {
+            item.videoComposition = edit.hasChanges ? try videoPreview.composition(for: edit) : nil
+            onPreviewReady(true)
+        } catch {
+            onPreviewReady(false)
+        }
+    }
+
     private var toolRail: some View {
         HStack(spacing: 3) {
-            tool("chevron.left", title: "Previous photo", id: "previous-photo", iconOnly: true) { navigate(.previous) }
             Spacer(minLength: 0)
             if zoom.isZoomed {
                 tool("arrow.down.right.and.arrow.up.left", title: "Reset zoom",
@@ -190,7 +271,7 @@ struct ReviewCard: View {
             if let bestShot { tool("square.on.square", title: "Best Shot", id: "open-best-shot", action: bestShot) }
         }
         .padding(.horizontal, 10)
-        .disabled(disabled)
+        .disabled(disabled || editing)
         .accessibilityIdentifier("review-tool-rail")
     }
 
@@ -213,21 +294,33 @@ struct ReviewCard: View {
     }
 
     private func playbackBar(_ player: AVPlayer) -> some View {
-        HStack(spacing: 3) {
-            tool(playing ? "pause.fill" : "play.fill", title: playing ? "Pause video" : "Play video",
-                 id: "video-playback", iconOnly: true) {
+        HStack(spacing: 0) {
+            transportButton(playing ? "pause.fill" : "play.fill", title: playing ? "Pause video" : "Play video",
+                            id: "video-playback") {
                 playing.toggle()
                 if playing && scenePhase == .active && scrubTime == nil { player.play() } else { player.pause() }
             }
-            tool(muted ? "speaker.slash.fill" : "speaker.wave.2.fill", title: muted ? "Unmute video" : "Mute video",
-                 id: "video-mute", iconOnly: true) {
+            videoTimeline(player).frame(maxWidth: .infinity)
+            transportButton(muted ? "speaker.slash.fill" : "speaker.wave.2.fill",
+                            title: muted ? "Unmute video" : "Mute video", id: "video-mute") {
                 muted.toggle()
                 player.isMuted = muted
             }
-            videoTimeline(player)
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 4)
         .disabled(disabled)
+        .accessibilityIdentifier("video-transport")
+    }
+
+    private func transportButton(_ symbol: String, title: LocalizedStringKey, id: String,
+                                 action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: symbol).font(.system(size: 17, weight: .semibold))
+                .frame(width: 44, height: 44).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(Text(title))
+        .accessibilityIdentifier(id)
     }
 
     private func videoTimeline(_ player: AVPlayer) -> some View {
@@ -235,9 +328,8 @@ struct ReviewCard: View {
             let itemDuration = player.currentItem?.duration.seconds ?? 0
             let duration = itemDuration.isFinite && itemDuration > 0 ? itemDuration : asset.duration
             if duration.isFinite && duration > 0 {
-                let time = clampedVideoTime(player.currentTime().seconds, duration: duration)
-                let value = clampedVideoTime(scrubTime ?? time, duration: duration)
-                VStack(spacing: 0) {
+                let value = clampedVideoTime(scrubTime ?? player.currentTime().seconds, duration: duration)
+                VStack(spacing: -7) {
                     Slider(value: Binding(get: {
                         clampedVideoTime(scrubTime ?? player.currentTime().seconds, duration: duration)
                     }, set: { seconds in
@@ -266,13 +358,12 @@ struct ReviewCard: View {
                         Spacer()
                         Text(videoTimeLabel(duration))
                     }
-                    .font(.caption2.monospacedDigit())
+                    .font(.system(size: 9, design: .monospaced))
+                    .foregroundStyle(GalleryTheme.secondary)
                     .accessibilityHidden(true)
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 6)
-                .galleryPlate(in: RoundedRectangle(cornerRadius: 12), fill: GalleryTheme.mediaPlate)
-                .disabled(disabled)
+            } else {
+                Color.clear.frame(height: 44)
             }
         }
     }
@@ -331,8 +422,7 @@ struct ReviewCard: View {
                 if !Task.isCancelled { loadingFailed = true }
                 return
             }
-            let video = AVQueuePlayer()
-            looper = AVPlayerLooper(player: video, templateItem: item)
+            let video = AVPlayer(playerItem: item)
             video.isMuted = muted
             player = video
             if scenePhase == .active && playing { video.play() }
