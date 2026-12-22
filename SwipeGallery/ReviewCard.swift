@@ -49,7 +49,7 @@ struct ReviewCard: View {
 
     var body: some View {
         GeometryReader { geometry in
-            let threshold = min(110, geometry.size.width * 0.24)
+            let threshold = ReviewSwipePolicy.settleDistance(width: geometry.size.width)
             ZStack {
                 Rectangle().fill(fullscreen ? .black : GalleryTheme.stage)
 
@@ -66,16 +66,21 @@ struct ReviewCard: View {
                 .accessibilityAction(named: Text("Keep")) { if !disabled { decide(.kept, photo) } }
                 .accessibilityAction(named: Text("Queue for deletion")) { if !disabled { decide(.queued, photo) } }
                 .highPriorityGesture(
-                    DragGesture(minimumDistance: 16)
+                    DragGesture(minimumDistance: ReviewSwipePolicy.startDistance)
                         .updating($offset) { value, state, _ in
-                            if !disabled && abs(value.translation.width) > abs(value.translation.height) {
-                                state = value.translation.width
-                            }
+                            state = disabled ? 0 : ReviewSwipePolicy.displayOffset(
+                                x: value.translation.width, y: value.translation.height
+                            )
                         }
                         .onEnded { value in
-                            guard !disabled, abs(value.translation.width) > abs(value.translation.height) * 1.2,
-                                  abs(value.translation.width) >= threshold else { return }
-                            decide(value.translation.width > 0 ? .kept : .queued, photo)
+                            guard !disabled,
+                                  let direction = ReviewSwipePolicy.direction(
+                                    width: geometry.size.width,
+                                    x: value.translation.width, y: value.translation.height,
+                                    predictedX: value.predictedEndTranslation.width,
+                                    predictedY: value.predictedEndTranslation.height
+                                  ) else { return }
+                            decide(direction == .right ? .kept : .queued, photo)
                         }
                 )
                 .disabled(disabled)
@@ -84,7 +89,7 @@ struct ReviewCard: View {
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                     .zIndex(1)
 
-                if offset.magnitude > 16 {
+                if offset.magnitude > ReviewSwipePolicy.startDistance {
                     let isKeep = offset > 0
                     Label(isKeep ? "Keep" : "Queue deletion",
                           systemImage: isKeep ? "checkmark" : "xmark")
