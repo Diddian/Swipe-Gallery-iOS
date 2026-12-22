@@ -1,0 +1,45 @@
+import Foundation
+import CoreGraphics
+
+@main
+struct ReviewZoomRegression {
+    static func main() {
+        var count = 0
+        func check(_ actual: @autoclosure () -> Bool, _ subject: String) {
+            guard actual() else { fatalError("FAIL: \(subject)") }
+            count += 1
+        }
+        let area = CGSize(width: 400, height: 600)
+        let landscapeVideo = CGSize(width: 1600, height: 900)
+        let c = CGPoint(x: 200, y: 300)
+        let base = ReviewZoomViewport()
+        check(base.panned(by: CGSize(width: 120, height: 200), in: area, media: landscapeVideo) == base, "never pan at 1×")
+        let zoom = base.magnified(by: 2, around: CGPoint(x: 160, y: 300), in: area, media: landscapeVideo)
+        check(zoom.isZoomed && zoom.scale == 2 && zoom.offset.width == 40, "pinch stays anchored under fingers")
+        let pan = zoom.panned(by: CGSize(width: 1000, height: 900), in: area, media: landscapeVideo)
+        check(pan.offset == CGSize(width: 200, height: 0), "pans only along media overflow")
+        let capped = zoom.magnified(by: 10, around: c, in: area, media: landscapeVideo)
+        check(capped.scale == 4, "zoom cap avoids extreme scale")
+        check(zoom.magnified(by: 0.1, around: c, in: area, media: landscapeVideo) == base, "pinch-out resets pan at 1×")
+        check(zoom.magnified(by: .infinity, around: c, in: area, media: landscapeVideo) == zoom, "nonfinite gesture ignored")
+        let portrait = CGSize(width: 1600, height: 2400)
+        let zoomedPhoto = base.magnified(by: 2, around: c, in: area, media: portrait)
+        check(zoomedPhoto.panned(by: CGSize(width: -900, height: -1600), in: area, media: portrait).offset
+                == CGSize(width: -200, height: -300), "portrait photo pans on both overfilled axes")
+        check(ReviewZoomViewport.fittedContent(media: landscapeVideo, in: area) == CGSize(width: 400, height: 225),
+              "video geometry respects aspect fit, not the entire stage")
+        var touches = ReviewTouchRun()
+        touches.begin(activeContacts: 0, newContacts: 1)
+        check(touches.acceptsSingleFingerAction(zoomed: false), "real one finger can browse, hold, or review")
+        touches.begin(activeContacts: 1, newContacts: 1)
+        check(!touches.acceptsSingleFingerAction(zoomed: false), "second contact cancels even with no pinch scaling")
+        touches.cancelReviewActions()
+        check(!touches.acceptsSingleFingerAction(zoomed: false), "pinching back to 1× does not resurrect decision")
+        touches.begin(activeContacts: 0, newContacts: 2)
+        check(!touches.acceptsSingleFingerAction(zoomed: false), "simultaneous touches are blocked")
+        touches.begin(activeContacts: 0, newContacts: 1)
+        check(touches.acceptsSingleFingerAction(zoomed: false), "subsequent deliberate taps still work")
+        check(!touches.acceptsSingleFingerAction(zoomed: true), "zoomed single-finger drag pans without review")
+        print("PASS \(count) viewport and touch-arbitration checks")
+    }
+}

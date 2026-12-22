@@ -62,6 +62,7 @@ struct SwipeGalleryApp: App {
 
 struct GalleryView: View {
     @StateObject private var store = GalleryStore()
+    @StateObject private var mediaCopyJob = ReviewMediaCopyJob()
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
@@ -127,8 +128,10 @@ struct GalleryView: View {
                 }
             }
             .sheet(item: $mediaEditor) { request in
-                ReviewMediaEditor(asset: request.asset) { asset, file in
-                    try await store.saveTransformCopy(for: asset, file: file)
+                ReviewMediaEditor(asset: request.asset) { asset, source, edit in
+                    mediaCopyJob.start(asset: asset, source: source, selection: edit) { asset, file in
+                        try await store.saveTransformCopy(for: asset, file: file)
+                    }
                 }
             }
             .confirmationDialog("Rate selected items", isPresented: $showBatchRating, titleVisibility: .visible) {
@@ -161,6 +164,7 @@ struct GalleryView: View {
     private var galleryLayout: some View {
         VStack(spacing: fullscreen ? 5 : 8) {
             header.disabled(store.working)
+            copyStatus
             if coachActive {
                 HStack(spacing: 8) {
                     Text("Practice here. Left queues, right keeps.")
@@ -203,6 +207,41 @@ struct GalleryView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(GalleryTheme.canvas.ignoresSafeArea())
         .foregroundStyle(GalleryTheme.ink)
+    }
+
+    @ViewBuilder private var copyStatus: some View {
+        switch mediaCopyJob.status {
+        case .idle: EmptyView()
+        case .rendering, .addingToPhotos:
+            HStack(spacing: 8) {
+                ProgressView().tint(GalleryTheme.ink)
+                Text(mediaCopyJob.status == .rendering ? "Making a copy…" : "Adding copy to Photos…")
+                    .font(.footnote.weight(.medium))
+                Spacer()
+            }
+            .padding(.horizontal, 12).padding(.vertical, 7)
+            .galleryPlate(in: RoundedRectangle(cornerRadius: 8), fill: GalleryTheme.surface)
+            .padding(.horizontal, 16)
+            .accessibilityIdentifier("media-copy-in-progress")
+        case .saved:
+            Label("Copy saved to Photos", systemImage: "checkmark.circle.fill")
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(GalleryTheme.keep)
+                .accessibilityIdentifier("media-copy-saved")
+                .task {
+                    try? await Task.sleep(for: .seconds(4))
+                    if !Task.isCancelled && mediaCopyJob.status == .saved { mediaCopyJob.dismissStatus() }
+                }
+        case .failed(let error):
+            HStack(spacing: 8) {
+                Text(error).font(.footnote).foregroundStyle(GalleryTheme.delete)
+                Spacer(minLength: 4)
+                Button("Dismiss", action: mediaCopyJob.dismissStatus)
+                    .frame(minHeight: 44)
+            }
+            .padding(.horizontal, 16)
+            .accessibilityIdentifier("media-copy-error")
+        }
     }
 
     private var observedGallery: some View {
@@ -675,6 +714,10 @@ struct GalleryView: View {
             return
         }
         guard !store.working, asset.supportsTransformCopy else { return }
+        if mediaCopyJob.isActive {
+            showPractice("One copy at a time", icon: "clock")
+            return
+        }
         // Remove the review card (and its video player) while the editor owns playback.
         mediaEditor = ReviewMediaEditRequest(asset: asset)
     }

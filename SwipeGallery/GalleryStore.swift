@@ -263,20 +263,17 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     func saveTransformCopy(for asset: PHAsset, file: URL) async throws {
-        guard !working, canRead, asset.supportsTransformCopy, file.isFileURL,
+        guard canRead, asset.supportsTransformCopy, file.isFileURL,
               let latest = find([asset.localIdentifier]).first, latest.fingerprint == asset.fingerprint else {
             throw ReviewMediaRenderError.unavailable
         }
         try Task.checkCancellation()
-        working = true
-        defer { working = false }
         let kind: PHAssetResourceType = asset.mediaType == .video ? .video : .photo
         // Creating a new asset is deliberate. No change request targets the original.
         try await PHPhotoLibrary.shared().performChanges {
             let request = PHAssetCreationRequest.forAsset()
             request.addResource(with: kind, fileURL: file, options: nil)
         }
-        refresh()
     }
 
     func keptAssets() -> [PHAsset] {

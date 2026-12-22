@@ -40,7 +40,8 @@ struct ReviewCard: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
-    @GestureState private var offset: CGFloat = 0
+    @State private var offset: CGFloat = 0
+    @State private var zoom = ReviewZoomViewport()
     @State private var photo: UIImage?
     @State private var player: AVPlayer?
     @State private var looper: AVPlayerLooper?
@@ -60,45 +61,13 @@ struct ReviewCard: View {
 
                 media
                     .frame(width: geometry.size.width, height: geometry.size.height)
+                    .scaleEffect(zoom.scale)
+                    .offset(zoom.offset)
                     .galleryMediaMotion(id: asset.localIdentifier, in: motion)
                     .offset(x: nudge)
                     .accessibilityHidden(true)
 
-                Color.clear
-                .contentShape(Rectangle())
-                .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Review media")
-                .accessibilityIdentifier("media")
-                .accessibilityAction(named: Text("Previous item")) { navigate(.previous) }
-                .accessibilityAction(named: Text("Next item")) { navigate(.next) }
-                .accessibilityAction(named: Text("Open gallery grid")) { presentGrid() }
-                .onTapGesture(coordinateSpace: .local) { location in
-                    guard !disabled, let direction = ReviewBrowseDirection.at(x: location.x, width: geometry.size.width) else { return }
-                    navigate(direction)
-                }
-                .simultaneousGesture(LongPressGesture(minimumDuration: 0.42, maximumDistance: 11)
-                    .onEnded { _ in presentGrid() })
-                .accessibilityAction(named: Text("Keep")) { if !disabled { decide(.kept, photo) } }
-                .accessibilityAction(named: Text("Queue for deletion")) { if !disabled { decide(.queued, photo) } }
-                .highPriorityGesture(
-                    DragGesture(minimumDistance: ReviewSwipePolicy.startDistance)
-                        .updating($offset) { value, state, _ in
-                            state = disabled ? 0 : ReviewSwipePolicy.displayOffset(
-                                x: value.translation.width, y: value.translation.height
-                            )
-                        }
-                        .onEnded { value in
-                            guard !disabled,
-                                  let direction = ReviewSwipePolicy.direction(
-                                    width: geometry.size.width,
-                                    x: value.translation.width, y: value.translation.height,
-                                    predictedX: value.predictedEndTranslation.width,
-                                    predictedY: value.predictedEndTranslation.height
-                                  ) else { return }
-                            decide(direction == .right ? .kept : .queued, photo)
-                        }
-                )
-                .disabled(disabled)
+                gestureSurface(geometry.size)
 
                 chrome
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -123,6 +92,8 @@ struct ReviewCard: View {
             .offset(x: reduceMotion ? 0 : offset * (fullscreen ? 0.13 : 0.64))
             .animation(reduceMotion ? nil : .spring(response: 0.27, dampingFraction: 0.79), value: offset == 0)
         }
+        .onChange(of: asset.fingerprint) { _, _ in resetZoom() }
+        .onChange(of: fullscreen) { _, _ in resetZoom() }
         .task(id: reload) { await load() }
         .onChange(of: scenePhase) { _, phase in
             if phase == .active && playing && scrubTime == nil { player?.play() }
@@ -133,6 +104,53 @@ struct ReviewCard: View {
             looper = nil
         }
     }
+
+    private func gestureSurface(_ viewport: CGSize) -> some View {
+        let surface = ReviewStageGesture(disabled: disabled, zoomed: zoom.isZoomed, tap: { location in
+            if let direction = ReviewBrowseDirection.at(x: location.x, width: viewport.width) { navigate(direction) }
+        }, hold: presentGrid, pinch: { factor, location in
+            guard photo != nil || player != nil else { return }
+            zoom = zoom.magnified(by: factor, around: location, in: viewport, media: zoomMediaSize)
+        }, pan: { delta in
+            zoom = zoom.panned(by: delta, in: viewport, media: zoomMediaSize)
+        }, reviewDrag: { change in
+            offset = ReviewSwipePolicy.displayOffset(x: change.width, y: change.height)
+        }, reviewEnd: { change, prediction in
+            guard let direction = ReviewSwipePolicy.direction(width: viewport.width,
+                x: change.width, y: change.height, predictedX: prediction.width, predictedY: prediction.height) else { return }
+            decide(direction == .right ? .kept : .queued, photo)
+        })
+        let level = Double(zoom.scale).formatted(.percent.precision(.fractionLength(0)))
+        let described = surface
+            .onChange(of: viewport) { _, size in zoom = zoom.clamped(in: size, media: zoomMediaSize) }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Review media")
+            .accessibilityValue(level)
+            .accessibilityIdentifier("media")
+        let navigation = described
+            .accessibilityAction(named: Text("Previous item")) { navigate(.previous) }
+            .accessibilityAction(named: Text("Next item")) { navigate(.next) }
+            .accessibilityAction(named: Text("Open gallery grid")) { presentGrid() }
+        return navigation
+            .accessibilityAction(named: Text("Zoom in")) { changeZoom(by: 1.5, viewport: viewport) }
+            .accessibilityAction(named: Text("Zoom out")) { changeZoom(by: 1 / 1.5, viewport: viewport) }
+            .accessibilityAction(named: Text("Reset zoom")) { resetZoom() }
+            .accessibilityAction(named: Text("Keep")) { if !disabled { decide(.kept, photo) } }
+            .accessibilityAction(named: Text("Queue for deletion")) { if !disabled { decide(.queued, photo) } }
+    }
+
+    private var zoomMediaSize: CGSize {
+        if let size = player?.currentItem?.presentationSize, size.width > 0 && size.height > 0 { return size }
+        return photo?.size ?? CGSize(width: asset.pixelWidth, height: asset.pixelHeight)
+    }
+
+    private func changeZoom(by factor: CGFloat, viewport: CGSize) {
+        guard !disabled, photo != nil || player != nil else { return }
+        zoom = zoom.magnified(by: factor, around: CGPoint(x: viewport.width / 2, y: viewport.height / 2),
+                              in: viewport, media: zoomMediaSize)
+    }
+
+    private func resetZoom() { zoom = ReviewZoomViewport() }
 
     private func navigate(_ direction: ReviewBrowseDirection) {
         guard !disabled else { return }
@@ -166,6 +184,11 @@ struct ReviewCard: View {
                     }
                 }
                 Spacer(minLength: 4)
+                if zoom.isZoomed {
+                    videoButton("arrow.down.right.and.arrow.up.left", label: "Reset zoom", action: resetZoom)
+                        .accessibilityIdentifier("reset-review-zoom")
+                        .disabled(disabled)
+                }
                 videoButton("chevron.left", label: "Previous photo") { navigate(.previous) }
                     .accessibilityIdentifier("previous-photo")
                     .disabled(disabled)
