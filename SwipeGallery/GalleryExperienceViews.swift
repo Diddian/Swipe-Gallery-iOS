@@ -128,30 +128,99 @@ extension View {
     }
 }
 
-/// Shared full-width dock; mode changes never move the four thumb positions.
-struct ReviewDock<Content: View>: View {
+/// The chrome is one material. Buttons are content, never separate glass tiles.
+struct GalleryControlGroup<Content: View>: View {
     @ViewBuilder let content: () -> Content
-    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        groupedControls
-            .padding(.top, 6)
-            .overlay(alignment: .top) {
-                Rectangle().fill(GalleryTheme.hairline).frame(height: 1)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
+        HStack(spacing: 0, content: content)
+            .padding(3)
+            .galleryGlass(in: Capsule())
+    }
+}
+
+struct GalleryPressStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.62 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: configuration.isPressed)
+    }
+}
+
+struct ReviewDock<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        content()
+            .padding(.horizontal, 4)
+            .padding(.vertical, 4)
+            .galleryGlass(in: Capsule())
+            .frame(maxWidth: 420)
             .padding(.horizontal, 16)
             .accessibilityIdentifier("review-dock")
     }
+}
 
-    @ViewBuilder private var groupedControls: some View {
-        if #available(iOS 26, *), !reduceTransparency, contrast != .increased {
-            GlassEffectContainer(spacing: 4) { HStack(spacing: 6, content: content) }
-        } else {
-            HStack(spacing: 6, content: content)
+struct ReviewDockRow<Content: View>: View {
+    @ViewBuilder let content: () -> Content
+
+    var body: some View {
+        HStack(spacing: 0, content: content)
+    }
+}
+
+struct GalleryNavigationItem: View {
+    let title: LocalizedStringKey
+    let symbol: String
+    let identifier: String
+    let selected: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Image(systemName: symbol).font(.body.weight(.semibold))
+                    .accessibilityHidden(true)
+                Text(title).font(.caption.weight(selected ? .semibold : .medium))
+                    .lineLimit(1).minimumScaleFactor(0.75)
+            }
+            .foregroundStyle(selected ? GalleryTheme.ink : GalleryTheme.secondary)
+            .frame(minWidth: 56, idealWidth: 72, maxWidth: .infinity, minHeight: 50)
+            .background(selected ? GalleryTheme.ink.opacity(0.14) : Color.clear, in: Capsule())
+            .contentShape(Capsule())
         }
+        .buttonStyle(GalleryPressStyle())
+        .accessibilityIdentifier(identifier)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+struct GalleryCompletionAction: View {
+    let title: LocalizedStringKey
+    let symbol: String
+    var tint = GalleryTheme.ink
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: symbol)
+                    .font(.subheadline.weight(.semibold))
+                    .frame(width: 20)
+                    .accessibilityHidden(true)
+                Text(title).font(.subheadline.weight(.medium))
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16)
+            .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+            .contentShape(Capsule())
+            .foregroundStyle(tint)
+        }
+        .buttonStyle(GalleryPressStyle())
+        .galleryGlass(in: Capsule())
     }
 }
 
@@ -177,26 +246,17 @@ struct ReviewDockButton: View {
             }
         }
 
-        var filled: Bool { self == .delete || self == .keep }
     }
 
     var body: some View {
         Button(action: action) {
-            materialLabel
-                .opacity(enabled ? 1 : 0.42)
+            label
+                .opacity(enabled ? 1 : 0.38)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(GalleryPressStyle())
         .accessibilityLabel(Text(accessibilityTitle ?? title))
         .accessibilityIdentifier(identifier)
-    }
-
-    @ViewBuilder private var materialLabel: some View {
-        if style.filled {
-            label.galleryPlate(in: RoundedRectangle(cornerRadius: 12), fill: style.tint)
-        } else {
-            label.galleryGlass(in: RoundedRectangle(cornerRadius: 12), interactive: enabled)
-        }
     }
 
     private var label: some View {
@@ -210,7 +270,7 @@ struct ReviewDockButton: View {
             }
         }
         .padding(.horizontal, 3)
-        .frame(minWidth: 44, maxWidth: .infinity, minHeight: 55)
-        .foregroundStyle(style.filled ? GalleryTheme.canvas : style.tint)
+        .frame(minWidth: 44, maxWidth: .infinity, minHeight: 50)
+        .foregroundStyle(style.tint)
     }
 }

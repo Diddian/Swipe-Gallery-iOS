@@ -55,13 +55,13 @@ struct BestShotView: View {
                     ContentUnavailableView("Sample complete", systemImage: "checkmark.circle",
                                            description: Text("No photos or review history changed."))
                         .frame(maxHeight: .infinity)
-                    ReviewDock {
+                    ReviewDock { ReviewDockRow {
                         ReviewDockButton(symbol: "xmark", title: "Close", identifier: "best-shot-close", action: onClose)
                         dockPlaceholder
                         dockPlaceholder
                         ReviewDockButton(symbol: "checkmark", title: "Done", identifier: "best-shot-done",
                                          style: .keep, action: onClose)
-                    }
+                    } }
                 }
             } else if let review { reviewGroup(review) }
             else { comparison }
@@ -120,7 +120,7 @@ struct BestShotView: View {
 
     private var comparisonActions: some View {
         let isKeeper = selection.currentID == selection.keeperID
-        return ReviewDock {
+        return ReviewDock { ReviewDockRow {
             ReviewDockButton(symbol: "xmark", title: "Cancel", identifier: "best-shot-close", action: onClose)
             ReviewDockButton(symbol: "chevron.left", title: "Previous", identifier: "best-shot-previous", iconOnly: true) {
                 guard let current = selection.ids.firstIndex(of: selection.currentID), current > 0 else { return }
@@ -137,7 +137,7 @@ struct BestShotView: View {
                 review = selection.decision
             }
             .disabled(selection.decision == nil || !ready)
-        }
+        } }
     }
 
     private var filmstrip: some View {
@@ -202,13 +202,13 @@ struct BestShotView: View {
             }
             .padding(16)
         }
-            ReviewDock {
+            ReviewDock { ReviewDockRow {
                 ReviewDockButton(symbol: "xmark", title: "Cancel", identifier: "best-shot-close", action: onClose)
                 ReviewDockButton(symbol: "chevron.left", title: "Back", identifier: "best-shot-back", action: back)
                 dockPlaceholder
                 ReviewDockButton(symbol: "checkmark", title: source.isSample ? "Confirm sample" : "Queue others",
                                  identifier: "best-shot-confirm", style: .keep) { commit(decision) }
-            }
+            } }
         }
     }
 

@@ -26,7 +26,7 @@ struct ReviewMediaEditor: View {
     }
 
     private var controls: some View {
-        ReviewDock {
+        ReviewDockRow {
             ReviewDockButton(symbol: "xmark", title: "Cancel", identifier: "cancel-media-copy", action: close)
             ReviewDockButton(symbol: "rotate.right", title: "Rotate", identifier: "rotate-media-copy",
                              accessibilityTitle: "Rotate clockwise") {

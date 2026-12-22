@@ -331,6 +331,19 @@ final class GalleryFlowTests: XCTestCase {
 
         let reviewKept = app.buttons["review-kept"]
         XCTAssertTrue(reviewKept.waitForExistence(timeout: 5))
+        let completionFrame = reviewKept.frame
+        for button in [reviewDeletion, app.buttons["Return last item"], app.buttons["try-best-shot-sample"]] where button.exists {
+            XCTAssertEqual(button.frame.height, completionFrame.height, accuracy: 1)
+            XCTAssertEqual(button.frame.width, completionFrame.width, accuracy: 1)
+        }
+        XCTAssertGreaterThanOrEqual(completionFrame.height, 44)
+        let nav = app.descendants(matching: .any)["gallery-navigation-dock"].firstMatch
+        XCTAssertTrue(nav.exists)
+        XCTAssertTrue(app.buttons["Back to review"].isSelected)
+        let completionCapture = XCTAttachment(screenshot: app.screenshot())
+        completionCapture.name = "Caught up — shared completion buttons and floating capsule"
+        completionCapture.lifetime = .keepAlways
+        add(completionCapture)
         reviewKept.tap()
         XCTAssertTrue(app.staticTexts["kept-review-progress"].waitForExistence(timeout: 5))
         for id in ["delete", "undo", "rate", "keep"] { XCTAssertTrue(app.buttons[id].exists) }

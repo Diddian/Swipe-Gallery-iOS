@@ -14,7 +14,7 @@ checks = {
     "crop canvas is guides only": "CropEditor(asset: asset" in card and "Image(uiImage:" not in crop and "eoFill: true" in crop,
     "rotate uses same player and item": card.count("AVPlayer(playerItem: item)") == 1 and "item.videoComposition = edit.hasChanges" in card and "replaceCurrentItem" not in card,
     "rotate dock has no preview or presentation": "controls.task" in transform and "VideoPlayer(" not in transform and "GeometryReader" not in transform,
-    "crop and rotate reuse exactly the four-button dock": "ReviewDock {" in transform and "ReviewDock {" in app and "transition(dockTransition)" in app,
+    "crop and rotate reuse exactly the four-button dock": "ReviewDockRow {" in transform and "ReviewDock {" in app and "transition(dockTransition)" in app,
     "photo crop doesn't add an outside dock rail": "Crop frame options" in app and 'id(crop?.sessionID)' in app and "photoCrop: ReviewCropBinding?" in app,
     "play/slider/mute in continuous native rail": "videoTimeline(player).frame(maxWidth: .infinity)" in card
         and card.index('id: "video-playback"') < card.index("videoTimeline(player).frame") < card.index('id: "video-mute"'),

@@ -112,6 +112,28 @@ struct GalleryView: View {
         !showingBestShot && (route == .grid ? selection != nil : displayedAsset != nil)
     }
 
+    private var showsNavigation: Bool {
+        !showingBestShot && store.canRead && (route == .grid || route == .review)
+    }
+
+    private var navigationDock: some View {
+        GalleryControlGroup {
+            GalleryNavigationItem(title: "Review", symbol: "rectangle.stack.fill",
+                                  identifier: "Back to review", selected: route == .review) {
+                guard route != .review else { return }
+                animate { route = .review }
+            }
+            GalleryNavigationItem(title: "Gallery", symbol: "square.grid.2x2.fill",
+                                  identifier: "open-grid", selected: route == .grid) {
+                if route != .grid { openGrid() }
+            }
+        }
+        .frame(maxWidth: 240)
+        .padding(.horizontal, 16)
+        .disabled(store.working)
+        .accessibilityIdentifier("gallery-navigation-dock")
+    }
+
     private var showingBestShot: Bool {
         if case .bestShot = inlineMode { return true }
         return false
@@ -198,7 +220,10 @@ struct GalleryView: View {
 
             if showsActions {
                 footer
-                    .transition(reduceMotion ? .identity : .move(edge: .bottom).combined(with: .opacity))
+                    .transition(dockTransition)
+            } else if showsNavigation {
+                navigationDock
+                    .transition(dockTransition)
             }
         }
         .frame(maxWidth: route == .grid ? .infinity : 650, maxHeight: .infinity)
@@ -362,16 +387,9 @@ struct GalleryView: View {
                 Spacer(minLength: 4)
                 headerTextButton("Done", action: openGrid)
             } else if route == .grid {
-                if selection == nil {
-                    iconButton("chevron.left", label: "Back to review") {
-                        animate { route = .review }
-                    }
-                    .galleryGlass(in: Circle(), interactive: true)
-                    .disabled(store.working)
-                }
                 Text(selection.map { "\($0.count) selected" } ?? "Gallery")
-                    .font(.largeTitle.weight(.heavy).monospacedDigit())
-                    .tracking(-1.6)
+                    .font(.title2.weight(.bold).monospacedDigit())
+                    .tracking(-0.45)
                     .minimumScaleFactor(0.58)
                     .lineLimit(1)
                     .accessibilityAddTraits(.isHeader)
@@ -388,7 +406,8 @@ struct GalleryView: View {
                     .accessibilityIdentifier("end-kept-review")
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Review kept")
-                        .font(.title2.weight(.heavy))
+                        .font(.title2.weight(.bold))
+                        .tracking(-0.45)
                         .accessibilityAddTraits(.isHeader)
                     Text("\(keptPass.position + 1) of \(keptPass.count)")
                         .font(.caption.monospacedDigit())
@@ -396,8 +415,10 @@ struct GalleryView: View {
                         .accessibilityIdentifier("kept-review-progress")
                 }
                 Spacer(minLength: 4)
-                infoButton
-                queueButton
+                GalleryControlGroup {
+                    infoButton
+                    queueButton
+                }
             } else {
                 if route == .card {
                     iconButton("chevron.left", label: "Back to gallery", action: openGrid)
@@ -406,8 +427,8 @@ struct GalleryView: View {
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Review")
-                        .font((route == .card && store.status == .limited ? Font.title2 : .largeTitle).weight(.heavy))
-                        .tracking(-1.6)
+                        .font(.title2.weight(.bold))
+                        .tracking(-0.45)
                         .lineLimit(1)
                         .minimumScaleFactor(0.6)
                         .accessibilityAddTraits(.isHeader)
@@ -419,19 +440,18 @@ struct GalleryView: View {
                     }
                 }
                 Spacer(minLength: 4)
-                HStack(spacing: 2) {
+                GalleryControlGroup {
                     if store.status == .limited {
                         iconButton("photo.stack", label: "Manage selected photos", action: presentLimitedLibrary)
                     }
                     if displayedAsset != nil { infoButton }
                     queueButton
                     iconButton("clock.arrow.circlepath", label: "Review history") { sheet = .history }
-                    iconButton("square.grid.3x3", label: "Open gallery grid", action: openGrid)
-                        .accessibilityIdentifier("open-grid")
-                        .disabled(!store.canRead || store.working)
-                        .opacity(store.canRead ? 1 : 0.4)
-                        .foregroundStyle(GalleryTheme.ink)
-                        .galleryPlate(in: RoundedRectangle(cornerRadius: 12), fill: GalleryTheme.surface)
+                    if displayedAsset != nil {
+                        iconButton("square.grid.2x2", label: "Open gallery grid", action: openGrid)
+                            .accessibilityIdentifier("open-grid")
+                            .disabled(!store.canRead || store.working)
+                    }
                 }
                 .fixedSize(horizontal: true, vertical: false)
             }
@@ -467,7 +487,7 @@ struct GalleryView: View {
             .frame(minWidth: 44, minHeight: 44)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(GalleryPressStyle())
         .accessibilityLabel("Deletion queue")
         .accessibilityValue(store.ledger.pending.count.formatted())
         .accessibilityIdentifier("queue")
@@ -481,7 +501,7 @@ struct GalleryView: View {
                 .frame(minHeight: 44)
                 .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(GalleryPressStyle())
         .galleryGlass(in: Capsule(), interactive: true)
         .disabled(store.working)
     }
@@ -499,38 +519,42 @@ struct GalleryView: View {
                     if store.status == .restricted {
                         Text("Photos access is restricted on this device.").foregroundStyle(GalleryTheme.secondary)
                     } else {
-                        Button(store.status == .notDetermined ? "Allow Photos access" : "Open Settings") {
+                        GalleryCompletionAction(title: store.status == .notDetermined ? "Allow Photos access" : "Open Settings",
+                                                symbol: "photo.on.rectangle", tint: GalleryTheme.keep) {
                             if store.status == .notDetermined { Task { await store.authorize() } }
                             else if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
                         }
-                        .buttonStyle(.borderedProminent)
-                        .tint(GalleryTheme.keep)
-                        .foregroundStyle(GalleryTheme.canvas)
+                        .frame(maxWidth: 246)
                     }
                 } else {
                     Image(systemName: "checkmark.circle").font(.largeTitle).accessibilityHidden(true)
                     Text("You’re caught up").font(.title2.weight(.semibold))
-                    if !store.ledger.pending.isEmpty {
-                        Button("Delete queued items…", action: promptToDeleteReviewedItems).buttonStyle(.bordered)
-                    } else {
+                    if store.ledger.pending.isEmpty {
                         Text("New photos and videos will appear here.").foregroundStyle(GalleryTheme.secondary)
                     }
-                    if store.ledger.hasKept {
-                        Button(action: openKeptReview) {
-                            Label("Review kept", systemImage: "photo.on.rectangle.angled")
-                                .font(.subheadline.weight(.semibold))
-                                .frame(minHeight: 44)
+                    VStack(spacing: 8) {
+                        if !store.ledger.pending.isEmpty {
+                            GalleryCompletionAction(title: "Delete queued items…", symbol: "trash", tint: GalleryTheme.delete,
+                                                    action: promptToDeleteReviewedItems)
                         }
-                        .buttonStyle(.bordered)
-                        .accessibilityIdentifier("review-kept")
+                        if store.ledger.hasKept {
+                            GalleryCompletionAction(title: "Review kept", symbol: "photo.on.rectangle.angled",
+                                                    action: openKeptReview)
+                                .accessibilityIdentifier("review-kept")
+                        }
+                        if store.ledger.undoTarget != nil {
+                            GalleryCompletionAction(title: store.canUndoBestShotGroup ? "Return Best Shot group" : "Return last item",
+                                                    symbol: "arrow.uturn.backward") { store.undo() }
+                        }
+                        GalleryCompletionAction(title: "Try sample burst", symbol: "square.stack.3d.up", action: openSample)
+                            .accessibilityIdentifier("try-best-shot-sample")
                     }
-                    if store.ledger.undoTarget != nil {
-                        Button(store.canUndoBestShotGroup ? "Return Best Shot group" : "Return last item") { store.undo() }.buttonStyle(.bordered)
-                    }
+                    .frame(maxWidth: 246)
+                    .accessibilityIdentifier("completion-actions")
                 }
-                if store.loaded {
-                    Button("Try sample burst", action: openSample)
-                        .buttonStyle(.bordered)
+                if store.loaded && !store.canRead {
+                    GalleryCompletionAction(title: "Try sample burst", symbol: "square.stack.3d.up", action: openSample)
+                        .frame(maxWidth: 246)
                         .accessibilityIdentifier("try-best-shot-sample")
                 }
             }
@@ -557,25 +581,27 @@ struct GalleryView: View {
     }
 
     private var footer: some View {
-        ZStack {
-            if let request = transformRequest {
-                ReviewMediaEditor(request: request, close: closeInlineMode, previewReady: transformPreviewReady,
-                                  selection: $transformSelection) { asset, source, edit in
-                    mediaCopyJob.start(asset: asset, source: source, selection: edit) { asset, file in
-                        try await store.saveTransformCopy(for: asset, file: file)
+        ReviewDock {
+            ZStack {
+                if let request = transformRequest {
+                    ReviewMediaEditor(request: request, close: closeInlineMode, previewReady: transformPreviewReady,
+                                      selection: $transformSelection) { asset, source, edit in
+                        mediaCopyJob.start(asset: asset, source: source, selection: edit) { asset, file in
+                            try await store.saveTransformCopy(for: asset, file: file)
+                        }
                     }
-                }
-                .transition(dockTransition)
-            } else {
-                ReviewDock {
-                    if route == .grid { bulkActions }
-                    else if let asset = displayedAsset {
-                        if crop == nil { actions(for: asset) }
-                        else { cropActions(for: asset) }
+                    .transition(dockTransition)
+                } else {
+                    ReviewDockRow {
+                        if route == .grid { bulkActions }
+                        else if let asset = displayedAsset {
+                            if crop == nil { actions(for: asset) }
+                            else { cropActions(for: asset) }
+                        }
                     }
+                    .id(crop?.sessionID)
+                    .transition(dockTransition)
                 }
-                .id(crop?.sessionID)
-                .transition(dockTransition)
             }
         }
         .disabled(store.working)
@@ -585,12 +611,12 @@ struct GalleryView: View {
 
     private var bulkActions: some View {
         Group {
-            actionButton("xmark", text: "Remove", tint: GalleryTheme.delete, id: "bulk-delete") {
+            actionButton("xmark", text: "Remove", id: "bulk-delete") {
                 submitSelection(.queued)
             }
-            actionButton("crop", text: "Crop", tint: GalleryTheme.ink, id: "bulk-crop", action: startBatch)
-            actionButton("star", text: "Rate", tint: GalleryTheme.star, id: "bulk-rate") { showBatchRating = true }
-            actionButton("checkmark", text: "Keep", tint: GalleryTheme.keep, id: "bulk-keep", emphasized: true) {
+            actionButton("crop", text: "Crop", id: "bulk-crop", action: startBatch)
+            actionButton("star", text: "Rate", id: "bulk-rate") { showBatchRating = true }
+            actionButton("checkmark", text: "Keep", id: "bulk-keep", emphasized: true) {
                 submitSelection(.kept)
             }
         }
@@ -656,11 +682,11 @@ struct GalleryView: View {
                 Image(systemName: "crop").font(.subheadline.weight(.bold)).accessibilityHidden(true)
                 Text(crop?.ratioLabel ?? "Frame").font(.caption.weight(.semibold)).monospacedDigit()
             }
-            .frame(minWidth: 44, maxWidth: .infinity, minHeight: 55)
-            .galleryGlass(in: RoundedRectangle(cornerRadius: 12), interactive: true)
+            .frame(minWidth: 44, maxWidth: .infinity, minHeight: 50)
+            .contentShape(Rectangle())
             .foregroundStyle(GalleryTheme.ink)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(GalleryPressStyle())
         .accessibilityLabel("Crop frame options")
         .accessibilityValue(crop?.ratioLabel ?? "")
         .accessibilityIdentifier("crop-ratio")
@@ -727,25 +753,11 @@ struct GalleryView: View {
         GalleryDiagnostics.record("crop.close.end \(reason)")
     }
 
-    private func actionButton(_ symbol: String, text: String, tint: Color, id: String,
+    private func actionButton(_ symbol: String, text: String, id: String,
                               emphasized: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 4) {
-                Image(systemName: symbol)
-                    .font(.body.weight(.semibold))
-                    .frame(width: 40, height: 27)
-                    .foregroundStyle(emphasized ? GalleryTheme.canvas : tint)
-                    .background(emphasized ? tint : Color.clear, in: Capsule())
-                Text(text)
-                    .font(.caption.weight(emphasized ? .semibold : .medium))
-                    .foregroundStyle(emphasized ? tint : GalleryTheme.ink)
-                    .lineLimit(1).minimumScaleFactor(0.72)
-            }
-            .frame(maxWidth: .infinity, minHeight: 57)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier(id)
+        ReviewDockButton(symbol: symbol, title: LocalizedStringKey(text), identifier: id,
+                         style: emphasized ? .keep : (id == "bulk-delete" ? .delete : (id == "bulk-rate" ? .favourite : .standard)),
+                         action: action)
     }
 
     private func iconButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
@@ -753,7 +765,7 @@ struct GalleryView: View {
             Image(systemName: symbol).font(.body.weight(.medium)).frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(GalleryPressStyle())
         .accessibilityLabel(label)
     }
 
@@ -1070,19 +1082,13 @@ private struct GallerySheetView: View {
         }
         .safeAreaInset(edge: .bottom) {
             if !accessible.isEmpty {
-                Button(role: .destructive) {
+                GalleryCompletionAction(title: "Review deletion of \(accessible.count)",
+                                        symbol: "trash", tint: GalleryTheme.delete) {
                     deletionIntent = QueueDeletionIntent(ids: accessible.map(\.localIdentifier))
-                } label: {
-                    Text("Review deletion of \(accessible.count)")
-                        .multilineTextAlignment(.center)
-                        .frame(maxWidth: .infinity, minHeight: 44)
                 }
-                .buttonStyle(.borderedProminent)
-                .tint(GalleryTheme.delete)
-                .foregroundStyle(GalleryTheme.canvas)
                 .disabled(store.working || unavailable > 0)
+                .frame(maxWidth: 280)
                 .padding()
-                .background(.regularMaterial)
             }
         }
         .disabled(store.working)
