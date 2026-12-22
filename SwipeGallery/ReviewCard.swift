@@ -3,13 +3,18 @@ import Photos
 import SwiftUI
 
 enum GalleryTheme {
-    static let canvas = Color(red: 0.075, green: 0.073, blue: 0.065)
-    static let surface = Color(red: 0.15, green: 0.145, blue: 0.13)
-    static let ink = Color(red: 0.97, green: 0.95, blue: 0.90)
-    static let secondary = Color(red: 0.79, green: 0.76, blue: 0.70)
-    static let keep = Color(red: 0.71, green: 0.87, blue: 0.66)
-    static let delete = Color(red: 1, green: 0.62, blue: 0.53)
-    static let star = Color(red: 0.99, green: 0.79, blue: 0.45)
+    // A charcoal light table keeps the image, rather than the controls, in focus.
+    static let canvas = Color(red: 0.075, green: 0.082, blue: 0.075)
+    static let stage = Color(red: 0.045, green: 0.050, blue: 0.046)
+    static let surface = Color(red: 0.117, green: 0.131, blue: 0.116)
+    static let mediaPlate = Color(red: 0.082, green: 0.089, blue: 0.081)
+    static let ink = Color(red: 0.96, green: 0.96, blue: 0.93)
+    static let secondary = Color(red: 0.75, green: 0.78, blue: 0.73)
+    static let hairline = Color.white.opacity(0.14)
+    static let keep = Color(red: 0.86, green: 0.92, blue: 0.76)
+    static let delete = Color(red: 1, green: 0.68, blue: 0.62)
+    static let star = Color(red: 0.96, green: 0.80, blue: 0.55)
+    static let stageRadius: CGFloat = 21
 }
 
 enum CardPanel {
@@ -45,7 +50,7 @@ struct ReviewCard: View {
         GeometryReader { geometry in
             let threshold = min(110, geometry.size.width * 0.24)
             ZStack {
-                Rectangle().fill(fullscreen ? .black : GalleryTheme.surface)
+                Rectangle().fill(fullscreen ? .black : GalleryTheme.stage)
 
                 media
                     .frame(width: geometry.size.width, height: geometry.size.height)
@@ -92,11 +97,11 @@ struct ReviewCard: View {
                         .accessibilityHidden(true)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: fullscreen ? 0 : 25))
+            .clipShape(RoundedRectangle(cornerRadius: fullscreen ? 0 : GalleryTheme.stageRadius))
             .overlay {
                 if !fullscreen {
-                    RoundedRectangle(cornerRadius: 25)
-                        .strokeBorder(.white.opacity(0.13))
+                    RoundedRectangle(cornerRadius: GalleryTheme.stageRadius)
+                        .strokeBorder(GalleryTheme.hairline)
                         .allowsHitTesting(false)
                 }
             }
@@ -139,9 +144,9 @@ struct ReviewCard: View {
                     changePanel(panel == .details ? (fullscreen ? .rating : .none) : .details)
                 } label: {
                     Image(systemName: panel == .details ? "exclamationmark.circle.fill" : "exclamationmark.circle")
-                        .font(.title2)
+                        .font(.title3.weight(.semibold))
                         .frame(width: 46, height: 46)
-                        .galleryGlass(in: Circle(), interactive: true)
+                        .galleryPlate(in: Circle(), fill: GalleryTheme.mediaPlate)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(panel == .details ? "Hide metadata" : "Show metadata")
@@ -158,7 +163,7 @@ struct ReviewCard: View {
                     Label("Media unavailable · Retry", systemImage: "arrow.clockwise")
                         .font(.subheadline)
                         .padding(12)
-                        .background(.black.opacity(0.86), in: Capsule())
+                        .galleryPlate(in: Capsule(), fill: GalleryTheme.mediaPlate)
                 }
                 .buttonStyle(.plain)
                 Spacer(minLength: 8)
@@ -250,7 +255,7 @@ struct ReviewCard: View {
                 }
                 .padding(.horizontal, 12)
                 .padding(.vertical, 6)
-                .background(.black.opacity(0.76), in: RoundedRectangle(cornerRadius: 12))
+                .galleryPlate(in: RoundedRectangle(cornerRadius: 12), fill: GalleryTheme.mediaPlate)
                 .disabled(disabled)
             }
         }
@@ -301,7 +306,7 @@ struct ReviewCard: View {
             .font(.caption.weight(.semibold))
             .padding(.horizontal, 9)
             .padding(.vertical, 5)
-            .background(.black.opacity(0.78), in: Capsule())
+            .galleryPlate(in: Capsule(), fill: GalleryTheme.mediaPlate)
     }
 
     private func videoButton(_ icon: String, label: String, action: @escaping () -> Void) -> some View {
@@ -309,7 +314,7 @@ struct ReviewCard: View {
             Image(systemName: icon)
                 .font(.footnote.weight(.semibold))
                 .frame(width: 44, height: 44)
-                .background(.black.opacity(0.76), in: Circle())
+                .galleryPlate(in: Circle(), fill: GalleryTheme.mediaPlate)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)

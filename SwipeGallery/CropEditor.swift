@@ -15,7 +15,7 @@ struct CropControl: View {
             .padding(.horizontal, 12)
             .frame(minWidth: 46, minHeight: 46)
             .foregroundStyle(GalleryTheme.ink)
-            .galleryGlass(in: Capsule())
+            .galleryPlate(in: Capsule(), fill: GalleryTheme.mediaPlate)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -43,7 +43,7 @@ struct CropEditor: View {
             let center = CGPoint(x: geometry.size.width / 2, y: geometry.size.height / 2 - 9)
 
             ZStack(alignment: .bottomTrailing) {
-                GalleryTheme.surface
+                GalleryTheme.stage
 
                 if let image {
                     ZStack {
@@ -98,7 +98,7 @@ struct CropEditor: View {
                 }
             }
         }
-        .clipShape(RoundedRectangle(cornerRadius: 25))
+        .clipShape(RoundedRectangle(cornerRadius: GalleryTheme.stageRadius))
         .task(id: reload) {
             // Restore the original preview path. Editing input can take much longer
             // (for example with iCloud photos), and must not gate entry into Crop.
