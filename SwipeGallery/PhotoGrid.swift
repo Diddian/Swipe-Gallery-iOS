@@ -11,19 +11,17 @@ struct PhotoGrid: View {
     let motion: Namespace.ID?
     let matchedAssetID: String?
 
-    private let columns = Array(repeating: GridItem(.flexible(minimum: 1), spacing: 8), count: 3)
+    private let columns = Array(repeating: GridItem(.flexible(minimum: 1), spacing: 0), count: 3)
 
     var body: some View {
         if let library, library.count > 0 {
             ScrollView {
-                LazyVGrid(columns: columns, spacing: 8) {
+                LazyVGrid(columns: columns, spacing: 0) {
                     ForEach(LibraryAssets(items: library), id: \.localIdentifier) { asset in
                         cell(asset)
                     }
                 }
                 .scrollTargetLayout()
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
             }
             .scrollPosition(id: $scrollAnchor)
             .accessibilityIdentifier("photo-grid")
@@ -54,10 +52,15 @@ struct PhotoGrid: View {
                 if video {
                     Text(Duration.seconds(asset.duration).formatted(.time(pattern: .minuteSecond)))
                         .font(.caption2.weight(.semibold).monospacedDigit())
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 3)
-                        .galleryPlate(in: RoundedRectangle(cornerRadius: 4), fill: GalleryTheme.mediaPlate)
-                        .padding(4)
+                        .foregroundStyle(.white)
+                        .padding(.trailing, 6)
+                        .padding(.bottom, 5)
+                        .background(alignment: .bottomTrailing) {
+                            LinearGradient(colors: [.clear, .black.opacity(0.72)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                                .frame(width: 61, height: 28)
+                                .accessibilityHidden(true)
+                        }
+                        .allowsHitTesting(false)
                 }
             }
             .overlay(alignment: .topTrailing) {
@@ -66,20 +69,11 @@ struct PhotoGrid: View {
                         .font(.title3.weight(.semibold))
                         .foregroundStyle(selected ? GalleryTheme.keep : .white)
                         .padding(3)
-                        .galleryPlate(in: Circle(), fill: GalleryTheme.mediaPlate)
+                        .background(GalleryTheme.mediaPlate.opacity(0.8), in: Circle())
                         .padding(4)
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 5))
-            .padding(5)
-            .background(GalleryTheme.surface, in: RoundedRectangle(cornerRadius: 9))
-            .overlay {
-                RoundedRectangle(cornerRadius: 9)
-                    .strokeBorder(selected ? GalleryTheme.keep : GalleryTheme.hairline,
-                                  lineWidth: selected ? 2 : 1)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
+            .clipped()
             .contentShape(Rectangle())
             .gesture(LongPressGesture(minimumDuration: 0.4).exclusively(before: TapGesture()).onEnded { result in
                 switch result {
@@ -100,7 +94,7 @@ struct PhotoGrid: View {
         Image(systemName: symbol)
             .font(.caption2.weight(.semibold))
             .frame(width: 21, height: 21)
-            .galleryPlate(in: Circle(), fill: GalleryTheme.mediaPlate)
+            .background(GalleryTheme.mediaPlate.opacity(0.8), in: Circle())
     }
 }
 

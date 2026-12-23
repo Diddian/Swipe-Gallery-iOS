@@ -260,35 +260,38 @@ struct ReviewCard: View {
     }
 
     private var toolRail: some View {
-        HStack(spacing: 3) {
+        HStack(spacing: 8) {
             Spacer(minLength: 0)
+            if let bestShot {
+                tool("square.on.square", title: "Best Shot", id: "open-best-shot", action: bestShot)
+            }
             if zoom.isZoomed {
                 tool("arrow.down.right.and.arrow.up.left", title: "Reset zoom",
-                     id: "reset-review-zoom", iconOnly: true, action: resetZoom)
+                     id: "reset-review-zoom", action: resetZoom)
             }
             if let crop { tool("crop", title: "Crop", id: "crop", action: crop) }
-            if let transformCopy { tool("rotate.right", title: "Rotate", id: "transform-media-copy", action: transformCopy) }
-            if let bestShot { tool("square.on.square", title: "Best Shot", id: "open-best-shot", action: bestShot) }
+            if let transformCopy {
+                tool("rotate.right", title: "Rotate", id: "transform-media-copy", action: transformCopy)
+            }
         }
-        .padding(.horizontal, 10)
+        .padding(.horizontal, 16)
+        .opacity(editing ? 0 : 1)
+        .accessibilityHidden(editing)
         .disabled(disabled || editing)
         .accessibilityIdentifier("review-tool-rail")
     }
 
     private func tool(_ symbol: String, title: LocalizedStringKey, id: String,
-                      iconOnly: Bool = false, action: @escaping () -> Void) -> some View {
+                      action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 4) {
-                Image(systemName: symbol).accessibilityHidden(true)
-                if !iconOnly { Text(title).lineLimit(1).minimumScaleFactor(0.7) }
-            }
-            .font(.footnote.weight(.semibold))
-            .padding(.horizontal, 5)
-            .frame(minWidth: 44, minHeight: 44)
-            .foregroundStyle(GalleryTheme.ink)
-            .contentShape(Rectangle())
+            Image(systemName: symbol)
+                .font(.body.weight(.medium))
+                .frame(width: 44, height: 44)
+                .foregroundStyle(GalleryTheme.ink)
+                .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(GalleryPressStyle())
+        .galleryGlass(in: Circle(), interactive: true)
         .accessibilityLabel(Text(title))
         .accessibilityIdentifier(id)
     }

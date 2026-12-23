@@ -1,0 +1,22 @@
+"""Contract checks for the exact review controls and contact-sheet overhaul."""
+import sys
+from pathlib import Path
+src=Path(sys.argv[1]) if len(sys.argv)>1 else Path(__file__).resolve().parents[1]
+read=lambda name: (src / "SwipeGallery" / (name+".swift")).read_text()
+grid, card, app = map(read, ("PhotoGrid","ReviewCard","SwipeGalleryApp"))
+rail=card.partition("private var toolRail")[2].partition("private func playbackBar")[0]
+duration=grid.partition("Text(Duration.seconds")[2].partition(".overlay(alignment: .topTrailing)")[0]
+checks={
+    "review undo has a Return label": 'title: "Return", identifier: "undo",\n' in app,
+    "Back still occupies a circular header control": 'label: "Back to gallery", action: openGrid)\n                        .galleryGlass(in: Circle()' in app,
+    "Crop and Rotate are icon-only accessible circles": 'tool("crop", title: "Crop", id: "crop"' in rail and 'title: "Rotate", id: "transform-media-copy"' in rail and 'Text(title).lineLimit' not in rail and ".galleryGlass(in: Circle(), interactive: true)" in rail and ".accessibilityLabel(Text(title))" in rail,
+    "crop and rotate are right-aligned in the rail above the unchanged dock": "Spacer(minLength: 0)" in rail and ".padding(.horizontal, 16)" in rail and "            toolRail" in card and "                card(for: asset)" in app and "                footer" in app,
+    "the tool slot keeps its height during edit": ".opacity(editing ? 0 : 1)" in rail and ".accessibilityHidden(editing)" in rail,
+    "flat, zero-gutter photo tiles": "GridItem(.flexible(minimum: 1), spacing: 0)" in grid and "LazyVGrid(columns: columns, spacing: 0)" in grid and ".strokeBorder(" not in grid and ".clipShape(RoundedRectangle" not in grid and "            .padding(5)" not in grid,
+    "video duration is readable without a badge outline": bool(duration) and ".galleryPlate(" not in duration and "LinearGradient(" in duration,
+    "photo selection remains visible and accessible": 'selected ? "checkmark.circle.fill" : "circle"' in grid and ".isSelected" in grid and 'Text("Toggle selection")' in grid,
+}
+for name, passes in checks.items():
+    if not passes: print("FAIL:",name)
+print(f"{sum(checks.values())}/{len(checks)} flat photo and edit-control contracts")
+sys.exit(not all(checks.values()))

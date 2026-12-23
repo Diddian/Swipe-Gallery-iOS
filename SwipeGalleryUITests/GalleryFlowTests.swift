@@ -196,6 +196,14 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertTrue(media.waitForExistence(timeout: 5), "Rotation cancel returns without saving")
 
         let crop = app.buttons["crop"]
+        let editCircle = app.buttons["transform-media-copy"]
+        XCTAssertTrue(crop.exists)
+        XCTAssertTrue(editCircle.exists)
+        XCTAssertEqual(crop.frame.width, crop.frame.height, accuracy: 1)
+        XCTAssertEqual(editCircle.frame.width, editCircle.frame.height, accuracy: 1)
+        XCTAssertEqual(crop.frame.height, editCircle.frame.height, accuracy: 1)
+        XCTAssertGreaterThanOrEqual(crop.frame.height, 44)
+        XCTAssertLessThan(crop.frame.midY, app.buttons["undo"].frame.midY)
         XCTAssertTrue(crop.waitForExistence(timeout: 5))
         crop.tap()
         let ratio = app.buttons["crop-ratio"]

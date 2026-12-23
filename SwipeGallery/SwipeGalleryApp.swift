@@ -631,7 +631,7 @@ struct GalleryView: View {
                          accessibilityTitle: "Queue for deletion") {
             submit(.queued, asset: asset, practiceOnly: practiceOnly)
         }
-        ReviewDockButton(symbol: "arrow.uturn.backward", title: "Return", identifier: "undo", iconOnly: true,
+        ReviewDockButton(symbol: "arrow.uturn.backward", title: "Return", identifier: "undo",
                          accessibilityTitle: !practiceOnly && store.canUndoBestShotGroup ? "Return Best Shot group" : "Return") {
             if practiceOnly {
                 coachProgress.undoLast()
@@ -662,7 +662,7 @@ struct GalleryView: View {
                 endCrop("cancel")
             }
         }
-        ReviewDockButton(symbol: "arrow.uturn.backward", title: "Return", identifier: "undo-crop", iconOnly: true) {
+        ReviewDockButton(symbol: "arrow.uturn.backward", title: "Return", identifier: "undo-crop") {
             crop?.undo()
             GalleryDiagnostics.record("crop.undo")
         }

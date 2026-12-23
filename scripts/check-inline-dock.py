@@ -15,12 +15,12 @@ checks = {
     "review & kept share the four dock buttons": 'if route != .kept' not in app[app.find("private func actions(for"):app.find("private func cropActions")] and all(f'identifier: "{x}"' in app for x in ["delete", "undo", "rate", "keep"]),
     "review kept CTA uses shared completion style": "action: openKeptReview" in kept_cta
         and ".borderedProminent" not in kept_cta and ".tint(" not in kept_cta,
-    "return stays icon-only in dock": 'title: "Return", identifier: "undo", iconOnly: true' in app,
+    "return label is visible in the dock": 'title: "Return", identifier: "undo",\n' in app,
     "inline rotation does not own job or navigation": "NavigationStack" not in rotate and "ReviewDockRow {" in rotate and "if startCopy" in rotate and "close()" in rotate,
     "photo crop framing control no longer overlays photo": "CropControl" not in crop and 'accessibilityIdentifier("crop-ratio")' in app and "cropActions(for: asset)" in app,
     "inline compare and explicit queue review": "ReviewDock {" in best and "NavigationStack" not in best and ".confirmationDialog" not in best and "review = selection.decision" in best and "commit(decision)" in best,
     "sample does not read or commit real assets": "guard case .library(let assets) = source" in best and "sampleFinished = true\n            return" in best,
-    "44+ point dock and quiet rail": "minWidth: 44, maxWidth: .infinity, minHeight: 50" in dock and "ReviewDock {" in app and "minWidth: 44, minHeight: 44" in card,
+    "44+ point dock and quiet rail": "minWidth: 44, maxWidth: .infinity, minHeight: 50" in dock and "ReviewDock {" in app and "width: 44, height: 44" in card,
     "store queue confirmation and prior gesture route preserved": ".confirmQueueDeletion($deletionIntent)" in app and "ReviewStageGesture(" in card and "reviewEnd:" in card,
 }
 for name, passed in checks.items():
