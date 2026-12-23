@@ -24,13 +24,18 @@ jobs:
       - run: xcodebuild -version
       - name: Crop geometry regression
         run: |
-          xcrun swiftc SwipeGallery/CropSession.swift scripts/check-crop-session.swift -o "$RUNNER_TEMP/crop-check"
+          xcrun swiftc SwipeGallery/CropSession.swift SwipeGallery/ReviewStageGesture.swift scripts/check-crop-session.swift -o "$RUNNER_TEMP/crop-check"
           "$RUNNER_TEMP/crop-check"
       - name: Inline controls and copy safety regressions
         run: |
           python3 scripts/check-inline-dock.py
           xcrun swiftc SwipeGallery/ReviewMediaCopyJob.swift scripts/check-review-copy-failure.swift -o "$RUNNER_TEMP/copy-check"
           "$RUNNER_TEMP/copy-check"
+      - name: Gallery drag-selection regressions
+        run: |
+          python3 scripts/check-gallery-drag-contract.py
+          xcrun swiftc SwipeGallery/GalleryDragSelection.swift scripts/check-gallery-drag-selection.swift -o "$RUNNER_TEMP/drag-check"
+          "$RUNNER_TEMP/drag-check"
       - run: scripts/build-ipa.sh "${{ runner.temp }}/swipe-gallery"
       - uses: actions/upload-artifact@v4
         with:

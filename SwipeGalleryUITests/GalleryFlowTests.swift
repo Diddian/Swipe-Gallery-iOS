@@ -81,6 +81,33 @@ final class GalleryFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testGalleryDragSelectsAcrossRowAndKeepsExistingSelection() throws {
+        let app = XCUIApplication()
+        app.launch()
+        let open = app.buttons["open-grid"]
+        guard open.waitForExistence(timeout: 5), open.isEnabled else { throw XCTSkip("No seeded media") }
+        open.tap()
+        let tiles = app.descendants(matching: .any).matching(identifier: "grid-item")
+        let first = tiles.element(boundBy: 0)
+        let second = tiles.element(boundBy: 1)
+        guard second.waitForExistence(timeout: 5) else { throw XCTSkip("Seed at least two photos") }
+        let third = tiles.element(boundBy: 2)
+        let hasThird = third.exists
+        let last = hasThird ? third : second
+        app.buttons["Select"].tap()
+        first.tap()
+        let start = first.coordinate(withNormalizedOffset: CGVector(dx: 0.45, dy: 0.5))
+        let end = last.coordinate(withNormalizedOffset: CGVector(dx: 0.55, dy: 0.5))
+        start.press(forDuration: 0.05, thenDragTo: end)
+        XCTAssertTrue(first.isSelected)
+        XCTAssertTrue(second.isSelected, "A crossed photo must be selected even on a fast drag")
+        if hasThird { XCTAssertTrue(third.isSelected) }
+        XCTAssertTrue(app.staticTexts[hasThird ? "3 selected" : "2 selected"].exists)
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(app.buttons["Select"].exists)
+    }
+
+    @MainActor
     func testReviewAndReturn() {
         continueAfterFailure = false
         let app = XCUIApplication()

@@ -210,7 +210,7 @@ struct GalleryView: View {
                 inlineBestShot(source)
             } else if route == .grid {
                 PhotoGrid(library: store.library, decisions: store.ledger.decisions, selection: selection,
-                          activate: activateGridItem, select: selectGridItem, scrollAnchor: $scrollAnchor,
+                          activate: activateGridItem, select: selectGridItem, dragSelection: addDraggedGridItems, scrollAnchor: $scrollAnchor,
                           motion: reduceMotion ? nil : mediaMotion, matchedAssetID: matchedAssetID)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .disabled(store.working)
@@ -967,6 +967,12 @@ struct GalleryView: View {
             if selected.remove(id) == nil { selected.insert(id) }
             selection = selected
         }
+    }
+
+    private func addDraggedGridItems(_ ids: Set<String>) {
+        guard route == .grid, !store.working, let current = selection, !ids.isSubset(of: current) else { return }
+        // Selection is transient. Do not animate or write the ledger on each sampled touch.
+        selection = current.union(ids)
     }
 
     private func submitSelection(_ action: ReviewLedger.Action) {
