@@ -15,10 +15,15 @@ enum ReviewCopyFailure {
     enum Stage: String {
         case preparing = "prepare"
         case exporting = "export"
+        case checkingBeforePhotos = "preflight"
         case addingToPhotos = "photos"
 
         // After submitting to PhotoKit, a second copy is never offered as a retry.
         var allowsExplicitRetry: Bool { self != .addingToPhotos }
+    }
+
+    static func canRetry(stage: Stage, sourceChanged: Bool) -> Bool {
+        stage.allowsExplicitRetry && !sourceChanged
     }
 
     /// Exporters can wrap a normal file-system failure in one or more errors.
@@ -49,10 +54,14 @@ enum ReviewCopyFailure {
         if isOutOfSpace(error) {
             return "Not enough storage to save a copy. Your original is unchanged."
         }
-        if let verifiedLocalDescription, stage == .exporting { return verifiedLocalDescription }
+        if let verifiedLocalDescription,
+           stage == .preparing || stage == .exporting || stage == .checkingBeforePhotos {
+            return verifiedLocalDescription
+        }
         switch stage {
         case .preparing: return "The copy couldn’t be started. Your original is unchanged."
         case .exporting: return "The copy couldn’t be prepared. Your original is unchanged."
+        case .checkingBeforePhotos: return "The copy did not pass its final check and was not sent to Photos."
         case .addingToPhotos: return "The copy couldn’t be added to Photos. Your original is unchanged."
         }
     }
@@ -235,19 +244,25 @@ final class ReviewMediaCopyJob: ObservableObject {
     var isActive: Bool { task != nil }
     private(set) var preImportRetryAllowed = false
     private(set) var didSubmitToPhotos = false
+    private(set) var sourceUnavailable = false
+
+    typealias Save = @MainActor (PHAsset, URL, @MainActor () -> Void) async throws -> Void
 
     func start(asset: PHAsset, source: ReviewCopySource, selection: ReviewMediaTransform,
-               save: @escaping (PHAsset, URL) async throws -> Void, finished: @escaping (_ saved: Bool) -> Void = { _ in }) -> Bool {
-        start(asset: asset, selection: selection, prepare: { source }, save: save, finished: finished)
+               verifySource: @escaping @MainActor (PHAsset) throws -> Void, save: @escaping Save,
+               finished: @escaping (_ saved: Bool) -> Void = { _ in }) -> Bool {
+        start(asset: asset, selection: selection, prepare: { source },
+              verifySource: verifySource, save: save, finished: finished)
     }
 
     func start(asset: PHAsset, selection: ReviewMediaTransform,
                prepare: @escaping () async throws -> ReviewCopySource,
-               save: @escaping (PHAsset, URL) async throws -> Void,
+               verifySource: @escaping @MainActor (PHAsset) throws -> Void, save: @escaping Save,
                finished: @escaping (_ saved: Bool) -> Void) -> Bool {
         guard task == nil, selection.hasChanges else { return false }
         preImportRetryAllowed = false
         didSubmitToPhotos = false
+        sourceUnavailable = false
         status = .rendering
         lease = UIApplication.shared.beginBackgroundTask(withName: "Save Gallery copy") { [weak self] in
             // UIKit runs expiry on the main thread. If PhotoKit already accepted a request,
@@ -282,8 +297,10 @@ final class ReviewMediaCopyJob: ObservableObject {
                     throw ReviewMediaRenderError.unavailable
                 }
                 #endif
+                try verifySource(asset)
                 let source = try await prepare()
                 try Task.checkCancellation()
+                try verifySource(asset)
                 phase = .exporting
                 let url: URL
                 switch source {
@@ -302,11 +319,16 @@ final class ReviewMediaCopyJob: ObservableObject {
                     GalleryDiagnostics.record("copy.export.ok route=still")
                 }
                 try Task.checkCancellation()
-                phase = .addingToPhotos
-                didSubmitToPhotos = true
-                status = .addingToPhotos
-                GalleryDiagnostics.record("copy.photos.started")
-                try await save(asset, url)
+                phase = .checkingBeforePhotos
+                // The store invokes this synchronously after source/file/cancel
+                // preflight, immediately before submitting its Photos transaction.
+                try await save(asset, url) {
+                    phase = .addingToPhotos
+                    didSubmitToPhotos = true
+                    status = .addingToPhotos
+                    GalleryDiagnostics.record("copy.photos.started")
+                }
+                guard didSubmitToPhotos else { throw ReviewMediaRenderError.invalidExport }
                 saved = true
                 status = .saved
                 GalleryDiagnostics.record("copy.photos.saved")
@@ -324,7 +346,8 @@ final class ReviewMediaCopyJob: ObservableObject {
                 let detail = ReviewCopyFailure.message(stage: phase, error: bridged,
                     backgroundExpired: backgroundExpired,
                     verifiedLocalDescription: (error as? ReviewMediaRenderError)?.errorDescription)
-                preImportRetryAllowed = phase.allowsExplicitRetry
+                sourceUnavailable = (error as? ReviewMediaRenderError) == .sourceChanged
+                preImportRetryAllowed = ReviewCopyFailure.canRetry(stage: phase, sourceChanged: sourceUnavailable)
                 status = .failed(detail)
                 UIAccessibility.post(notification: .announcement, argument: detail)
             }

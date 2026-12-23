@@ -2,12 +2,13 @@ import AVFoundation
 import CoreImage
 import ImageIO
 
-enum ReviewMediaRenderError: LocalizedError {
-    case unavailable, unsupported, invalidExport
+enum ReviewMediaRenderError: LocalizedError, Equatable {
+    case unavailable, unsupported, invalidExport, sourceChanged
 
     var errorDescription: String? {
         switch self {
         case .unavailable: "The original couldn’t be loaded."
+        case .sourceChanged: "The original changed or is no longer available. Open it again to edit."
         case .unsupported: "This format can’t be safely copied with these edits."
         case .invalidExport: "The copy could not be verified. Your original is unchanged."
         }

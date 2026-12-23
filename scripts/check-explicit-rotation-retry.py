@@ -9,7 +9,7 @@ APP = (ROOT / "SwipeGallery/SwipeGalleryApp.swift").read_text()
 class RetryGate(unittest.TestCase):
     def test_photokit_import_has_no_retry(self):
         self.assertIn("allowsExplicitRetry: Bool { self != .addingToPhotos }", JOB)
-        self.assertIn("preImportRetryAllowed = phase.allowsExplicitRetry", JOB)
+        self.assertIn("preImportRetryAllowed = ReviewCopyFailure.canRetry(stage: phase, sourceChanged: sourceUnavailable)", JOB)
         self.assertIn("mediaCopyJob.preImportRetryAllowed", APP)
 
     def test_only_exact_live_preview_can_offer_retry(self):

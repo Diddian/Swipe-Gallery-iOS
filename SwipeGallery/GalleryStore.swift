@@ -298,19 +298,27 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }
     }
 
-    func saveTransformCopy(for asset: PHAsset, file: URL) async throws {
-        guard canRead, asset.supportsTransformCopy, file.isFileURL,
-              let latest = find([asset.localIdentifier]).first, latest.fingerprint == asset.fingerprint else {
-            throw ReviewMediaRenderError.unavailable
+    func verifyTransformSource(_ asset: PHAsset) throws {
+        guard canRead, let latest = find([asset.localIdentifier]).first,
+              latest.fingerprint == asset.fingerprint else {
+            refresh()
+            throw ReviewMediaRenderError.sourceChanged
         }
-        try Task.checkCancellation()
+        guard latest.supportsTransformCopy else { throw ReviewMediaRenderError.unsupported }
+    }
+
+    func saveTransformCopy(for asset: PHAsset, file: URL, willSubmit: @MainActor () -> Void) async throws {
         let video = asset.mediaType == .video
         let kind: PHAssetResourceType = video ? .video : .photo
         guard let ownedCopy = ReviewCopyScratch.ownedRegularFile(
             file, root: FileManager.default.temporaryDirectory, video: video
         ) else { throw ReviewMediaRenderError.invalidExport }
+        try verifyTransformSource(asset)
+        try Task.checkCancellation()
         // Only the app-created scratch file can move. Photos avoids a second
         // intermediate copy, and no change request ever targets the original.
+        // Do not advance the receipt state for a rejected preflight.
+        willSubmit()
         try await PHPhotoLibrary.shared().performChanges {
             let options = PHAssetResourceCreationOptions()
             options.shouldMoveFile = true

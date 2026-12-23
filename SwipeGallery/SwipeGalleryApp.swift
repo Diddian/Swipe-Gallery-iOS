@@ -855,13 +855,10 @@ struct GalleryView: View {
             var edit = ReviewMediaTransform()
             for _ in 0..<intent.turns { edit.rotateClockwise() }
             let started = mediaCopyJob.start(asset: original, selection: edit, prepare: {
-                // Capture and recheck the tapped source, never the currently displayed card.
-                guard store.assets(for: [original.localIdentifier]).first?.fingerprint == original.fingerprint else {
-                    throw ReviewMediaRenderError.unavailable
-                }
-                return try await ReviewCopySource.prepare(original)
-            }, save: saveAssetCopy, finished: { saved in
-                if mediaCopyJob.status == .stopped {
+                // Capture the tapped source, never the currently displayed card.
+                try await ReviewCopySource.prepare(original)
+            }, verifySource: store.verifyTransformSource, save: saveAssetCopy, finished: { saved in
+                if mediaCopyJob.status == .stopped || mediaCopyJob.sourceUnavailable {
                     quickRotation.cancel(intent)
                     failedQuickRotation = nil
                 } else {
@@ -882,11 +879,15 @@ struct GalleryView: View {
         let attempt = ReviewTransformDraftLifecycle.Attempt(session: request.sessionID, edit: edit)
         guard !mediaCopyJob.isActive, transformRequest?.sessionID == attempt.session,
               displayedAsset?.fingerprint == asset.fingerprint, draftLifecycle.begin(attempt) else { return }
-        let started = mediaCopyJob.start(asset: asset, source: source, selection: edit, save: saveAssetCopy) { saved in
+        let started = mediaCopyJob.start(asset: asset, source: source, selection: edit,
+                                         verifySource: store.verifyTransformSource, save: saveAssetCopy) { saved in
             let outcome = draftLifecycle.complete(attempt, currentSession: transformRequest?.sessionID,
                                                   saved: saved, submitted: mediaCopyJob.didSubmitToPhotos)
             if outcome == .close { closeInlineMode() }
-            else { scheduleQuickRotation() }
+            else if mediaCopyJob.sourceUnavailable, transformRequest?.sessionID == attempt.session {
+                reconcileLibrary()
+                closeInlineMode()
+            } else { scheduleQuickRotation() }
         }
         if !started {
             _ = draftLifecycle.complete(attempt, currentSession: transformRequest?.sessionID,
@@ -894,8 +895,8 @@ struct GalleryView: View {
         }
     }
 
-    private func saveAssetCopy(_ asset: PHAsset, _ file: URL) async throws {
-        try await store.saveTransformCopy(for: asset, file: file)
+    private func saveAssetCopy(_ asset: PHAsset, _ file: URL, _ willSubmit: @MainActor () -> Void) async throws {
+        try await store.saveTransformCopy(for: asset, file: file, willSubmit: willSubmit)
     }
 
     private func beginTransformCopy(_ asset: PHAsset, enteringCrop: Bool = false) {

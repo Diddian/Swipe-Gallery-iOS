@@ -1,0 +1,11 @@
+# Swipe Gallery 35: Real Photos dispatch, not preflight
+
+Quick still/video Rotate and explicit video Crop share one copy coordinator. Previously the coordinator switched to “Adding copy to Photos” and marked a dispatch **before** the store checked whether the source was changed or the validated generated file still existed. A rejected file could look like an uncertain Photos operation and make the editor demand “Check Photos” even when Photos was never called.
+
+The store now repeats the exact source check before preparation, before render, and in the final save preflight, alongside the owned nonempty scratch file and cancellation checks. Only the synchronous callback immediately before the existing Photos transaction changes the job to “Adding copy to Photos”. The original is never a modification target. A changed or unavailable original retires only that old rotation/draft and says to open the current media again. Recoverable preflight errors can be retried explicitly; a stopped job does not retry and a true uncertain dispatch cannot be retried. The same inline editor/overlay, Photos approval and successful receipt remain in place. There is no atomic PhotoKit CAS guarantee after the last source fetch.
+
+## Acceptance
+
+- Compare exact #34 by running `python3 scripts/check-copy-photo-handoff.py <checkout>` on new script, then the same checks against this candidate. Follow both Rotate and Crop through the common source checks and Photos callback.
+- Native host policy fixture adds nine preflight, stale-source, background, privacy and ambiguous-dispatch assertions to `scripts/check-review-copy-failure.swift`; disposable simulator QA includes the existing held copy stop route and video editor.
+- Before a device release, inject known failure cases using disposable simulator Photos only: revise the exact same synthetic item before render and again before dispatch; reject or remove its app-owned test scratch file; explicitly stop the staged copy; then let a test adapter issue a simulated ambiguous error after dispatch. Confirm only a real dispatch shows the Photos receipt state, stale work retires, and there is no duplicate copy or change to the original. Normal successful rotation, video crop and later next-item rotation should still produce one copy each. Not run as a native/PhotoKit test in the cloud source-only gate.

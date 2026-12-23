@@ -19,7 +19,7 @@ checks = [
     ("normal cancellation still precedes fallback", fast.count("try Task.checkCancellation()") >= 2),
     ("safe copy failure message remains or is classified", "Not enough storage" in message and "Your original is unchanged." in message),
     ("diagnostic records only an allow-listed storage reason", "reason=storage-exhausted" in diagnostic and "isOutOfSpace(error)" in diagnostic and "userInfo" not in diagnostic),
-    ("no retry after submission to Photos", "var allowsExplicitRetry: Bool { self != .addingToPhotos }" in copy and "preImportRetryAllowed = phase.allowsExplicitRetry" in copy),
+    ("no retry after submission to Photos", "var allowsExplicitRetry: Bool { self != .addingToPhotos }" in copy and "preImportRetryAllowed = ReviewCopyFailure.canRetry(stage: phase, sourceChanged: sourceUnavailable)" in copy),
 ]
 for name, passed in checks:
     if not passed: print("FAIL:", name)

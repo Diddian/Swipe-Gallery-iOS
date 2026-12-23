@@ -14,7 +14,7 @@ checks = [
     ("stop synchronously takes control before canceling", "status = .stopping" in stop and "task.cancel()" in stop and stop.index("status = .stopping") < stop.index("task.cancel()")),
     ("stop remains separately classified from expiry", "if status == .stopping && phase.allowsExplicitRetry" in copy and "copy.user.stopped" in copy and "copy.background.expired before-import" in copy),
     ("stop confirmation awaits cleanup and precedes callback", "if status == .stopping {\n                    status = .stopped" in copy and "endLease()\n                task = nil\n                if status == .stopping" in copy and copy.index("status = .stopped") < copy.index("finished(saved)")),
-    ("final cancellation gate before PhotoKit handoff", "try Task.checkCancellation()\n                phase = .addingToPhotos" in copy and "try await save(asset, url)" in copy),
+    ("final cancellation gate before the Photos store preflight", "try Task.checkCancellation()\n                phase = .checkingBeforePhotos" in copy and "try await save(asset, url) {" in copy),
     ("suppresses retry for explicitly stopped work", "preImportRetryAllowed = false" in stop and "entry.order = order" in ledger),
     ("scope is one exact active fingerprint and claim", "entries[intent.fingerprint]" in ledger and "entry.inFlight?.id == intent.claim" in ledger),
     ("stop resets unsaved angles to confirmed state", "entry.turns = entry.lastSavedTurns" in ledger and "entry.deadline = nil" in ledger and "entry.inFlight = nil" in ledger),
