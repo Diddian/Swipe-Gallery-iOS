@@ -67,10 +67,19 @@ struct ReviewVideoPreview {
             do {
                 try await exportRotationMetadata(selection: selection, to: url)
                 return .passthrough
-            } catch {
-                // A failed fast-path must not leave a partial output for the old renderer.
-                if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+            } catch let exportError {
+                let storageExhausted = ReviewCopyFailure.isOutOfSpace(exportError as NSError)
+                // Never let a partial passthrough output reach the renderer.
+                do {
+                    if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+                } catch {
+                    // Preserve the known cause if even scratch cleanup fails.
+                    if storageExhausted { throw exportError }
+                    throw error
+                }
                 try Task.checkCancellation()
+                // Re-encoding a 4K clip is not a recovery path for known storage failure.
+                if storageExhausted { throw exportError }
             }
         }
         try await exportRenderedCopy(selection: selection, to: url)

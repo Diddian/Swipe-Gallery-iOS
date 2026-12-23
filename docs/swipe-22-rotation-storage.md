@@ -1,0 +1,8 @@
+# Build 22 source checkpoint — rotation out-of-space recovery
+Base: build 21 / 87cfb776b0fdc63be08ee817147dd7138ba76a6a.
+
+The rotation-only fast path formerly handed every failure to the full 4K renderer after scratch cleanup. The same failure owner now recognizes explicit Cocoa, POSIX/quota and AVFoundation out-of-space codes, including up to seven nested causes. A known storage failure is not sent to full re-encode. Scratch cleanup is still attempted, cancellation still wins, and the original known error survives cleanup failure. Different errors may still fall back after cleanup; partially written output is never reused. Save messages and logs classify the reason without showing media paths or raw nested error text. Retry remains an explicit pre-Photos action after storage is freed; Photos submission never retries automatically. Crop and photo rendering/import behavior and originals are unchanged.
+
+Portable exact baseline: 4/10 storage fallback contracts; candidate: 10/10 plus all 118 previous checks. Existing executable Swift copy fixture adds nested, quota, wrong-domain, depth, redaction and AVFoundation cases. No Mac/native compilation or real-device PhotoKit test was performed; storage exhaustion is a verified defect path, not a diagnosis of the reported clip.
+
+On-device acceptance: use a disposable, backed-up 4K HEVC or H.264 recording and trace a normal rotation; expect one copy with correct geometry and audio, original intact. Simulate a storage-write failure with a test fixture (do not fill a user's phone); expect the actionable message and one export attempt before Photos. Clear the condition and press Retry rotation once. Verify crop, background expiration, preserved decision dock and no repeat after uncertain Photos failure.

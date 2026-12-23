@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(AVFoundation)
+import AVFoundation
+#endif
 
 @main
 struct CheckReviewCopyFailure {
@@ -28,6 +31,33 @@ struct CheckReviewCopyFailure {
             .contains("PRIVATE"))
         precondition(ReviewCopyFailure.diagnostic(stage: .exporting, error: av, backgroundExpired: true)
             == "copy.failed stage=export reason=background-expired")
+        let enospc = NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC))
+        let quota = NSError(domain: NSPOSIXErrorDomain, code: Int(EDQUOT))
+        let wrapped = NSError(domain: "AVFoundationErrorDomain", code: -11800, userInfo: [
+            NSUnderlyingErrorKey: NSError(domain: NSCocoaErrorDomain, code: 512, userInfo: [
+                NSUnderlyingErrorKey: enospc, NSLocalizedDescriptionKey: "PRIVATE_PATH/4K.mov"
+            ])
+        ])
+        precondition(ReviewCopyFailure.isOutOfSpace(enospc))
+        precondition(ReviewCopyFailure.isOutOfSpace(quota))
+        precondition(ReviewCopyFailure.isOutOfSpace(wrapped))
+        precondition(!ReviewCopyFailure.isOutOfSpace(av))
+        precondition(!ReviewCopyFailure.isOutOfSpace(NSError(domain: "unrelated.domain", code: Int(ENOSPC))))
+        precondition(ReviewCopyFailure.message(stage: .exporting, error: wrapped, backgroundExpired: false)
+            == "Not enough storage to save a copy. Your original is unchanged.")
+        precondition(ReviewCopyFailure.diagnostic(stage: .exporting, error: wrapped, backgroundExpired: false)
+            == "copy.failed stage=export reason=storage-exhausted")
+        precondition(ReviewCopyFailure.diagnostic(stage: .exporting, error: wrapped, backgroundExpired: true)
+            == "copy.failed stage=export reason=background-expired")
+        let nestedTooFar = (0..<8).reduce(enospc) { cause, _ in
+            NSError(domain: "AVFoundationErrorDomain", code: -11800, userInfo: [NSUnderlyingErrorKey: cause])
+        }
+        precondition(!ReviewCopyFailure.isOutOfSpace(nestedTooFar), "Classify at a fixed depth")
+        #if canImport(AVFoundation)
+        let avStorage = NSError(domain: "AVFoundationErrorDomain", code: AVError.Code.diskFull.rawValue)
+        precondition(ReviewCopyFailure.isOutOfSpace(avStorage))
+        precondition(!ReviewCopyFailure.isOutOfSpace(NSError(domain: "unrelated.domain", code: avStorage.code)))
+        #endif
         let manager = FileManager.default
         let temp = manager.temporaryDirectory.appendingPathComponent("copy-policy-" + UUID().uuidString)
         let scratch = temp.appendingPathComponent("swipe-copy-" + UUID().uuidString)
@@ -54,6 +84,6 @@ struct CheckReviewCopyFailure {
         precondition(ReviewCopyScratch.ownedRegularFile(generated, root: temp, video: true) == nil)
         let originalBytes = try Data(contentsOf: original)
         precondition(originalBytes == content)
-        print("Copy failure stages, diagnostic redaction and move-only scratch ownership passed (17 assertions)")
+        print("Copy failure stages, nested storage errors, diagnostic redaction and move-only scratch ownership passed")
     }
 }

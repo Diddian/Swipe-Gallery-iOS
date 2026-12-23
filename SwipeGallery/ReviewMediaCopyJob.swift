@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(AVFoundation)
+import AVFoundation
+#endif
 
 #if canImport(UIKit)
 import Photos
@@ -18,13 +21,32 @@ enum ReviewCopyFailure {
         var allowsExplicitRetry: Bool { self != .addingToPhotos }
     }
 
+    /// Exporters can wrap a normal file-system failure in one or more errors.
+    /// Walk a small fixed number of causes without exposing private error text.
+    static func isOutOfSpace(_ original: NSError) -> Bool {
+        var current: NSError? = original
+        for _ in 0..<8 {
+            guard let error = current else { return false }
+            if (error.domain == NSCocoaErrorDomain && error.code == CocoaError.Code.fileWriteOutOfSpace.rawValue)
+                || (error.domain == NSPOSIXErrorDomain && [Int(ENOSPC), Int(EDQUOT)].contains(error.code)) {
+                return true
+            }
+            #if canImport(AVFoundation)
+            if error.domain == "AVFoundationErrorDomain" && error.code == AVError.Code.diskFull.rawValue {
+                return true
+            }
+            #endif
+            current = error.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return false
+    }
+
     static func message(stage: Stage, error: NSError, backgroundExpired: Bool,
                         verifiedLocalDescription: String? = nil) -> String {
         if stage != .addingToPhotos, backgroundExpired {
             return "The copy stopped when background time ran out. Your original is unchanged."
         }
-        if (error.domain == NSCocoaErrorDomain && error.code == CocoaError.Code.fileWriteOutOfSpace.rawValue)
-            || (error.domain == NSPOSIXErrorDomain && error.code == Int(ENOSPC)) {
+        if isOutOfSpace(error) {
             return "Not enough storage to save a copy. Your original is unchanged."
         }
         if let verifiedLocalDescription, stage == .exporting { return verifiedLocalDescription }
@@ -38,6 +60,7 @@ enum ReviewCopyFailure {
     static func diagnostic(stage: Stage, error: NSError, backgroundExpired: Bool) -> String {
         let prefix = "copy.failed stage=\(stage.rawValue)"
         if stage != .addingToPhotos, backgroundExpired { return prefix + " reason=background-expired" }
+        if isOutOfSpace(error) { return prefix + " reason=storage-exhausted" }
         let domain: String
         switch error.domain {
         case "AVFoundationErrorDomain": domain = "avfoundation"
