@@ -1,0 +1,40 @@
+#!/usr/bin/env python3
+"""Check gesture separation and shared Gallery destination against exact source."""
+from pathlib import Path
+import sys
+root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[1]
+def read(n): return (root / "SwipeGallery" / (n + ".swift")).read_text()
+gesture, card, app = map(read, ["ReviewStageGesture", "ReviewCard", "SwipeGalleryApp"])
+tests = (root / "SwipeGalleryUITests/GalleryFlowTests.swift").read_text()
+runner = (root / "scripts/run-disposable-simulator-qa.sh").read_text()
+hold = gesture.partition("func didHold(")[2].partition("func didPinch")[0]
+present = card.partition("private func presentGrid()")[2].partition("private func mountedMedia")[0]
+checks = {
+    "hold has independent pinched-only policy, not review zoom policy":
+        "var acceptsGalleryHold: Bool { !pinched }" in gesture and "run.acceptsGalleryHold" in hold and "!zoomed" not in hold and "parent.zoomed" not in hold,
+    "only a stationary completed recognizer passes and no inline edit": "recognizer.state == .ended, !parent.disabled" in hold and
+        "hold.allowableMovement = 11" in gesture and "guard !disabled, !editing" in present and "disabled: disabled || editing" in card,
+    "new clean touch restores hold but a second contact invalidates it": "if activeContacts == 0 { pinched = false }" in gesture and
+        "if activeContacts + newContacts > 1 { pinched = true }" in gesture and "run.cancelReviewActions()" in gesture and "run.acceptsGalleryHold" in hold,
+    "edge taps and delete/keep swipe retain the separate zoom guard":
+        gesture.count("run.acceptsSingleFingerAction(zoomed: parent.zoomed)") >= 3 and
+        "func acceptsSingleFingerAction(zoomed: Bool) -> Bool { !pinched && !zoomed }" in gesture and
+        "if panStartedZoomed" in gesture and "parent.pan(" in gesture,
+    "hold and VoiceOver still share navigation and native player pause":
+        "hold: presentGrid" in card and 'Text("Open gallery grid")) { presentGrid() }' in card and "player?.pause()" in present and "showGrid()" in present,
+    "shared navigation preserves the exact Gallery tile and Reduce Motion":
+        "showGrid: { openGrid(from: asset) }, motion: reduceMotion ? nil : mediaMotion" in app and
+        "matchedAssetID = asset?.localIdentifier" in app and "scrollAnchor = matchedAssetID" in app,
+    "native photo flow tests zoom, same photo, and no new queue decision":
+        "Stationary hold should leave zoomed photo for Gallery" in tests and "Gallery preserves the photo anchor" in tests and
+        "The new review card begins at its normal viewing scale" in tests and "The pinch itself is not a Gallery action" in tests,
+    "native video flow extends existing zoomed poster handoff with same video return":
+        "Zoomed video also returns to Gallery with a new stationary hold" in tests and "sameVideo.tap()" in tests and
+        "Mounting the AVPlayer must preserve poster zoom" in tests,
+    "required native suite keeps both affected cases and the recovery fixture":
+        all(n in runner for n in ("testPhotoCropOrientationModesAndSaveStayInline", "testVideoTransportDoesNotResizeHeldCanvas",
+                                  "testStillCropReceiptSurvivesRelaunchWithoutPhotosWrite")),
+}
+for name,x in checks.items(): print(("PASS " if x else "FAIL ") + name)
+print(f"{sum(bool(x) for x in checks.values())}/{len(checks)} zoomed Gallery hold checks")
+sys.exit(not all(checks.values()))

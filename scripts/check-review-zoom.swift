@@ -55,6 +55,16 @@ struct ReviewZoomRegression {
         touches.begin(activeContacts: 0, newContacts: 1)
         check(touches.acceptsSingleFingerAction(zoomed: false), "subsequent deliberate taps still work")
         check(!touches.acceptsSingleFingerAction(zoomed: true), "zoomed single-finger drag pans without review")
+        check(touches.acceptsGalleryHold, "fresh stationary press opens Gallery even while viewport remains zoomed")
+        touches.begin(activeContacts: 1, newContacts: 1)
+        check(!touches.acceptsGalleryHold, "adding a contact invalidates the hold even without a pinch transform")
+        touches.cancelReviewActions()
+        check(!touches.acceptsGalleryHold, "ending a pinch cannot become a Gallery press")
+        touches.begin(activeContacts: 0, newContacts: 2)
+        check(!touches.acceptsGalleryHold, "two contacts started together cannot open Gallery")
+        touches.begin(activeContacts: 0, newContacts: 1)
+        check(touches.acceptsGalleryHold && !touches.acceptsSingleFingerAction(zoomed: true),
+              "next independent press opens Gallery without unlocking review decisions")
         print("PASS \(count) viewport and touch-arbitration checks")
     }
 }

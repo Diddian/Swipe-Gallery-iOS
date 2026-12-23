@@ -17,6 +17,10 @@ struct ReviewTouchRun {
 
     mutating func cancelReviewActions() { pinched = true }
     func acceptsSingleFingerAction(zoomed: Bool) -> Bool { !pinched && !zoomed }
+
+    // A stationary hold returns to Gallery even while viewing a zoomed image.
+    // The current press must still be a fresh, unambiguous single contact.
+    var acceptsGalleryHold: Bool { !pinched }
 }
 
 struct ReviewZoomViewport: Equatable {
@@ -139,7 +143,7 @@ struct ReviewStageGesture: UIViewRepresentable {
 
         @objc func didHold(_ recognizer: UILongPressGestureRecognizer) {
             guard recognizer.state == .ended, !parent.disabled,
-                  run.acceptsSingleFingerAction(zoomed: parent.zoomed) else { return }
+                  run.acceptsGalleryHold else { return }
             parent.hold()
         }
 

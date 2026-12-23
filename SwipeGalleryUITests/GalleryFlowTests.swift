@@ -269,6 +269,25 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertTrue(crop.waitForExistence(timeout: 5))
         XCTAssertFalse(app.alerts.firstMatch.exists)
         retainScreenshot(app, as: "Photo Crop: returned inline after confirmed Save")
+        let identity = try currentSyntheticMedia(in: app)
+        let grid = app.scrollViews["photo-grid"]
+        let queueCount = app.buttons["queue"].value as? String
+        let photoMedia = app.descendants(matching: .any)["media"]
+        XCTAssertTrue(photoMedia.waitForExistence(timeout: 10))
+        let originalScale = try XCTUnwrap(photoMedia.value as? String)
+        photoMedia.pinch(withScale: 2.2, velocity: 1)
+        XCTAssertNotEqual(photoMedia.value as? String, originalScale)
+        XCTAssertFalse(grid.exists, "The pinch itself is not a Gallery action")
+        photoMedia.press(forDuration: 0.6)
+        XCTAssertTrue(grid.waitForExistence(timeout: 5), "Stationary hold should leave zoomed photo for Gallery")
+        retainScreenshot(app, as: "Gallery reached by stationary hold from a zoomed photo")
+        let sameStill = grid.descendants(matching: .any).matching(identifier: "grid-item")
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Photo,")).firstMatch
+        XCTAssertTrue(sameStill.waitForExistence(timeout: 5))
+        sameStill.tap()
+        XCTAssertEqual(try currentSyntheticMedia(in: app), identity, "Gallery preserves the photo anchor")
+        XCTAssertEqual(app.buttons["queue"].value as? String, queueCount)
+        XCTAssertEqual(photoMedia.value as? String, originalScale, "The new review card begins at its normal viewing scale")
     }
 
     @MainActor
@@ -401,6 +420,18 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertLessThan(slider.frame.midX, mute.frame.midX)
         XCTAssertGreaterThan(slider.frame.width, play.frame.width + mute.frame.width)
         retainScreenshot(app, as: "Synthetic video: native controls ready")
+        let queueCount = app.buttons["queue"].value as? String
+        let identity = try currentSyntheticMedia(in: app)
+        media.press(forDuration: 0.6)
+        let gallery = app.scrollViews["photo-grid"]
+        XCTAssertTrue(gallery.waitForExistence(timeout: 5), "Zoomed video also returns to Gallery with a new stationary hold")
+        retainScreenshot(app, as: "Gallery reached by stationary hold from a zoomed video")
+        let sameVideo = gallery.descendants(matching: .any).matching(identifier: "grid-item")
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Video,")).firstMatch
+        XCTAssertTrue(sameVideo.waitForExistence(timeout: 5))
+        sameVideo.tap()
+        XCTAssertEqual(try currentSyntheticMedia(in: app), identity)
+        XCTAssertEqual(app.buttons["queue"].value as? String, queueCount)
     }
 
     @MainActor
