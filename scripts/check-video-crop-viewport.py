@@ -19,7 +19,8 @@ class VideoCropViewportTest(unittest.TestCase):
         renderer = (APP / "ReviewMediaRenderer.swift").read_text()
         self.assertIn("func composition(for selection: ReviewMediaTransform)", renderer)
         self.assertIn("session.videoComposition = try composition(for: selection)", renderer)
-        self.assertIn("edit.hasChanges ? try videoPreview.composition(for: edit) : nil", card)
+        self.assertIn("edit.hasChanges ? try prepared.source.composition(for: edit) : nil", card)
+        self.assertIn("prepared.demand == demand, demand.itemID == ObjectIdentifier(item)", card)
         self.assertNotIn("ReviewZoomViewport", renderer)
 
     def test_viewport_is_a_projection_not_a_reset(self):

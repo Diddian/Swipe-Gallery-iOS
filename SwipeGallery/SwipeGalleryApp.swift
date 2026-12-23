@@ -397,14 +397,17 @@ struct GalleryView: View {
         let practiceOnly = coachActive
         let canCrop = asset.supportsCrop || (asset.mediaType == .video && asset.supportsTransformCopy)
         let canCompare = route == .review && comparison.count >= 2 && !coachActive
+        let previewSession = transformRequest?.sessionID
         return ReviewCard(asset: asset, cropEdit: photoCrop,
-                          transformEdit: transformRequest == nil ? nil : transformSelection,
+                          transformEdit: previewSession == nil ? nil : transformSelection,
+                          transformSessionID: previewSession,
                           onCycleVideoTemplate: videoCropEditing(asset) ? { transformSelection.cycleFraming() } : nil,
                           onRotateVideoCrop: videoCropEditing(asset) ? { transformSelection.rotateClockwise() } : nil,
                           videoCropReady: transformPreviewReady && !mediaCopyJob.isActive,
                           quickRotationTurns: quickRotation.previewTurns(for: asset.fingerprint),
                           onPreviewReady: { ready in
-                              if transformRequest?.asset.fingerprint == asset.fingerprint {
+                              if let previewSession, transformRequest?.sessionID == previewSession,
+                                 transformRequest?.asset.fingerprint == asset.fingerprint {
                                   transformPreviewReady = ready
                               }
                           }, disabled: store.working,

@@ -27,6 +27,7 @@ struct ReviewCard: View {
     let asset: PHAsset
     let cropEdit: ReviewCropBinding?
     let transformEdit: ReviewMediaTransform?
+    let transformSessionID: UUID?
     let onCycleVideoTemplate: (() -> Void)?
     let onRotateVideoCrop: (() -> Void)?
     let videoCropReady: Bool
@@ -54,7 +55,10 @@ struct ReviewCard: View {
     @State private var photo: UIImage?
     @State private var loadingPreview: UIImage?
     @State private var player: AVPlayer?
-    @State private var videoPreview: ReviewVideoPreview?
+    @State private var videoPreview: (demand: ReviewTransformPreviewDemand, source: ReviewVideoPreview)?
+    @State private var activeVideoPreparation: ReviewTransformPreviewDemand?
+    @State private var previewFailureDemand: ReviewTransformPreviewDemand?
+    @State private var previewAttempt = 0
     @State private var latestTransform: ReviewMediaTransform?
     @State private var muted = true
     @State private var playing = true
@@ -78,6 +82,12 @@ struct ReviewCard: View {
     private var hasVisibleMedia: Bool { photo != nil || player != nil || loadingPreview != nil }
     private var arrivalOffset: CGFloat {
         browseArrived ? 0 : GalleryMotion.arrivalOffset(for: browseDirection, reduceMotion: reduceMotion)
+    }
+
+    private var transformPreviewDemand: ReviewTransformPreviewDemand {
+        ReviewTransformPreviewDemand(sessionID: transformSessionID,
+                                     itemID: player?.currentItem.map(ObjectIdentifier.init),
+                                     attempt: previewAttempt, foreground: scenePhase != .background)
     }
 
     var body: some View {
@@ -108,13 +118,12 @@ struct ReviewCard: View {
             }
         }
         .onChange(of: asset.fingerprint) { _, _ in resetZoom() }
-        .task(id: transformEdit != nil) { await synchronizeTransformPreparation() }
+        .task(id: transformPreviewDemand) {
+            await synchronizeTransformPreparation(transformPreviewDemand)
+        }
         .onChange(of: transformEdit, initial: true) { _, edit in
             latestTransform = edit
-            updateLiveVideo(edit)
-        }
-        .onChange(of: player) { _, _ in
-            if transformEdit != nil { Task { await synchronizeTransformPreparation() } }
+            updateLiveVideo(edit, for: transformPreviewDemand)
         }
         .onChange(of: photo) { _, photo in
             if transformEdit != nil, asset.mediaType != .video { onPreviewReady(photo != nil) }
@@ -158,6 +167,11 @@ struct ReviewCard: View {
                 if loadingFailed {
                     Button("Media unavailable · Retry") { loadingFailed = false; reload += 1 }
                         .buttonStyle(.bordered)
+                }
+                if previewFailureDemand == transformPreviewDemand {
+                    Button("Preview unavailable · Retry") { previewAttempt &+= 1 }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("retry-video-crop-preview")
                 }
                 if !editing && offset.magnitude > ReviewSwipePolicy.startDistance {
                     let isKeep = offset > 0
@@ -303,38 +317,61 @@ struct ReviewCard: View {
         }
     }
 
-    private func synchronizeTransformPreparation() async {
-        guard transformEdit != nil else {
+    private func synchronizeTransformPreparation(_ demand: ReviewTransformPreviewDemand) async {
+        guard !Task.isCancelled else { return }
+        activeVideoPreparation = demand
+        previewFailureDemand = nil
+        guard demand.sessionID != nil else {
             videoPreview = nil
             player?.currentItem?.videoComposition = nil
             return
         }
+        // Backgrounding cancels in-flight work without throwing away a
+        // successful preview or the draft's selection. Reuse an exact ready
+        // item on resume; only loading/failed work is attempted again.
+        guard demand.foreground else { return }
         if asset.mediaType != .video {
             onPreviewReady(photo != nil)
             return
         }
         guard let item = player?.currentItem else { return }
+        if videoPreview?.demand == demand {
+            updateLiveVideo(latestTransform, for: demand)
+            return
+        }
+        onPreviewReady(false)
         do {
+            #if DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.environment["SWIPE_GALLERY_TEST_FAIL_VIDEO_PREVIEW"] == "1",
+               demand.attempt == 0 { throw ReviewMediaRenderError.unavailable }
+            #endif
             let preview = try await ReviewVideoPreview.prepare(item.asset, audioMix: item.audioMix)
-            guard !Task.isCancelled, transformEdit != nil, player?.currentItem === item else { return }
-            videoPreview = preview
-            updateLiveVideo(latestTransform)
+            guard demand.owns(activeVideoPreparation, cancelled: Task.isCancelled),
+                  player?.currentItem === item else { return }
+            videoPreview = (demand, preview)
+            updateLiveVideo(latestTransform, for: demand)
         } catch {
-            if !Task.isCancelled { onPreviewReady(false) }
+            guard demand.owns(activeVideoPreparation, cancelled: Task.isCancelled),
+                  player?.currentItem === item else { return }
+            previewFailureDemand = demand
+            onPreviewReady(false)
         }
     }
 
-    private func updateLiveVideo(_ edit: ReviewMediaTransform?) {
-        guard let player, let item = player.currentItem else { return }
+    private func updateLiveVideo(_ edit: ReviewMediaTransform?, for demand: ReviewTransformPreviewDemand) {
+        guard let item = player?.currentItem else { return }
         guard let edit else {
             item.videoComposition = nil
             return
         }
-        guard let videoPreview else { return }
+        guard demand.owns(activeVideoPreparation, cancelled: false), let prepared = videoPreview,
+              prepared.demand == demand, demand.itemID == ObjectIdentifier(item) else { return }
         do {
-            item.videoComposition = edit.hasChanges ? try videoPreview.composition(for: edit) : nil
+            item.videoComposition = edit.hasChanges ? try prepared.source.composition(for: edit) : nil
+            previewFailureDemand = nil
             onPreviewReady(true)
         } catch {
+            previewFailureDemand = demand
             onPreviewReady(false)
         }
     }

@@ -37,6 +37,23 @@ struct ReviewTransformDraftRegression {
               "only the active editor's confirmed copy closes its draft")
         lifecycle.discard(session: first)
         check(!lifecycle.isBlocked(attempt), "closing the old editor releases only its duplicate protection")
-        print("PASS \(passed) inline video crop lifecycle fixtures")
+        let firstItem = NSObject(), nextItem = NSObject()
+        let demand = ReviewTransformPreviewDemand(sessionID: first, itemID: ObjectIdentifier(firstItem), attempt: 0, foreground: true)
+        let reopenedDemand = ReviewTransformPreviewDemand(sessionID: reopened, itemID: ObjectIdentifier(firstItem), attempt: 0, foreground: true)
+        let nextMedia = ReviewTransformPreviewDemand(sessionID: first, itemID: ObjectIdentifier(nextItem), attempt: 0, foreground: true)
+        let retry = ReviewTransformPreviewDemand(sessionID: first, itemID: ObjectIdentifier(firstItem), attempt: 1, foreground: true)
+        let background = ReviewTransformPreviewDemand(sessionID: first, itemID: ObjectIdentifier(firstItem), attempt: 0, foreground: false)
+        let closed = ReviewTransformPreviewDemand(sessionID: nil, itemID: ObjectIdentifier(firstItem), attempt: 0, foreground: true)
+        check(demand.owns(demand, cancelled: false), "exact active request may publish once to its editor")
+        check(!demand.owns(reopenedDemand, cancelled: false), "same asset and item newly opened is a different editor")
+        check(!demand.owns(nextMedia, cancelled: false), "replaced player item cannot receive old geometry")
+        check(!demand.owns(retry, cancelled: false) && retry.owns(retry, cancelled: false), "Retry invalidates the first attempt")
+        check(!demand.owns(background, cancelled: false) && !background.owns(background, cancelled: false),
+              "background never receives new inline preview readiness")
+        check(!demand.owns(demand, cancelled: true), "task cancellation wins an otherwise identical return to foreground")
+        check(!demand.owns(nil, cancelled: false) && !closed.owns(closed, cancelled: false), "cancel or close rejects success and error alike")
+        check(demand == ReviewTransformPreviewDemand(sessionID: first, itemID: ObjectIdentifier(firstItem), attempt: 0, foreground: true),
+              "returning with the same already prepared item doesn't require a new asset read")
+        print("PASS \(passed) inline video crop lifecycle and preview ownership fixtures")
     }
 }

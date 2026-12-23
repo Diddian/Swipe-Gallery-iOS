@@ -76,6 +76,18 @@ struct ReviewMediaTransform: Equatable {
     }
 }
 
+/// Inline preview requests belong to one edit, player item and retry only.
+struct ReviewTransformPreviewDemand: Equatable {
+    let sessionID: UUID?
+    let itemID: ObjectIdentifier?
+    let attempt: Int
+    let foreground: Bool
+
+    func owns(_ current: Self?, cancelled: Bool) -> Bool {
+        !cancelled && sessionID != nil && foreground && self == current
+    }
+}
+
 /// Tracks one explicit inline-edit copy, never the independent quick-rotate lane.
 struct ReviewTransformDraftLifecycle {
     struct Attempt: Equatable {

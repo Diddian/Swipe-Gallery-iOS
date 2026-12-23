@@ -316,6 +316,7 @@ final class GalleryFlowTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["SWIPE_GALLERY_TEST_HOLD_COPY"] = "1"
+        app.launchEnvironment["SWIPE_GALLERY_TEST_FAIL_VIDEO_PREVIEW"] = "1"
         app.launch()
         openSyntheticVideo(in: app)
         XCTAssertTrue(app.sliders["video-scrubber"].waitForExistence(timeout: 15))
@@ -339,10 +340,22 @@ final class GalleryFlowTests: XCTestCase {
         let crop = app.buttons["crop"]
         XCTAssertTrue(crop.exists)
         crop.tap()
+        let previewRetry = app.buttons["retry-video-crop-preview"]
+        XCTAssertTrue(previewRetry.waitForExistence(timeout: 10), "The deterministic first preview failure must be recoverable in the same canvas")
+        app.buttons["cancel-media-copy"].tap()
+        XCTAssertFalse(previewRetry.exists, "Cancel cannot leave an error attached to the review card")
+        crop.tap()
+        XCTAssertTrue(previewRetry.waitForExistence(timeout: 10), "Reopening the same asset must have its own preview epoch")
+        previewRetry.tap()
         let ratio = app.buttons["video-copy-ratio"]
         waitUntilEnabled(ratio)
+        XCTAssertFalse(previewRetry.exists)
         ratio.tap()
         XCTAssertEqual(ratio.value as? String, "1:1")
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        waitUntilEnabled(ratio)
+        XCTAssertEqual(ratio.value as? String, "1:1", "Returning to the same current item preserves the recovered draft")
         let rotateInCrop = app.buttons["rotate-media-copy"]
         rotateInCrop.tap()
         let orientation = canvas.value as? String
