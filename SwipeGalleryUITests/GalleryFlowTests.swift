@@ -141,7 +141,7 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertTrue(first.isSelected)
         XCTAssertTrue(second.isSelected, "A crossed photo must be selected even on a fast drag")
         if hasThird { XCTAssertTrue(third.isSelected) }
-        XCTAssertTrue(app.staticTexts[hasThird ? "3 selected" : "2 selected"].exists)
+        XCTAssertTrue(app.staticTexts["gallery-selection-count"].label == (hasThird ? "3 selected" : "2 selected"))
         if ProcessInfo.processInfo.environment["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] == "1" {
             let lastCell = tiles.element(boundBy: 5)
             XCTAssertTrue(lastCell.waitForExistence(timeout: 5) && lastCell.isHittable)
@@ -152,7 +152,7 @@ final class GalleryFlowTests: XCTestCase {
                 XCTAssertTrue(tiles.element(boundBy: index).isSelected,
                               "Rectangle must include off-trail corners as well as touched cells")
             }
-            XCTAssertTrue(app.staticTexts["6 selected"].exists)
+            XCTAssertTrue(app.staticTexts["gallery-selection-count"].label == "6 selected")
         }
         app.buttons["Cancel"].tap()
         XCTAssertTrue(app.buttons["Select"].exists)

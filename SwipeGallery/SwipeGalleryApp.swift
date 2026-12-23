@@ -366,6 +366,7 @@ struct GalleryView: View {
             if comparison.count < 2 { comparison = [] }
         }
         .onChange(of: store.library) { _, _ in reconcileLibrary() }
+        .onChange(of: store.canRead) { _, allowed in if !allowed { reconcileLibrary() } }
     }
 
     private var completionContent: some View {
@@ -456,6 +457,7 @@ struct GalleryView: View {
             } else if route == .grid {
                 Text(selection.map { "\($0.count) selected" } ?? "Gallery")
                     .font(.title2.weight(.bold).monospacedDigit())
+                    .accessibilityIdentifier("gallery-selection-count")
                     .tracking(-0.45)
                     .minimumScaleFactor(0.58)
                     .lineLimit(1)
@@ -1121,22 +1123,39 @@ struct GalleryView: View {
             if await store.decide(action, ids: selection.sorted()) {
                 animate { self.selection = nil }
                 if action == .queued { sheet = .queue }
+            } else {
+                reconcileGridSelection()
             }
         }
     }
 
     private func rateSelection(_ stars: Int) {
-        guard let selection else { return }
-        let ids = store.assets(for: selection.sorted()).map(\.localIdentifier)
-        if store.rate(stars, for: ids) {
+        guard let selection, !selection.isEmpty else { return }
+        if store.rate(stars, for: selection.sorted()) {
             animate { self.selection = nil }
+        } else {
+            reconcileGridSelection()
+        }
+    }
+
+    private func reconcileGridSelection() {
+        guard route == .grid, let current = selection, !current.isEmpty else { return }
+        let accessible = store.assets(for: current.sorted()).map(\.localIdentifier)
+        let retained = ReviewSelectionAccess.retaining(current, accessible: accessible)
+        if retained != current {
+            selection = retained
+            showBatchRating = false // A pending rating must not apply to a changed selection.
+            UIAccessibility.post(notification: .announcement, argument: String(localized: "\(retained.count) selected"))
         }
     }
 
     private func startBatch() {
         guard let selection, !selection.isEmpty, !store.working else { return }
-        let candidates = store.assets(for: selection.sorted())
-            .filter { $0.supportsCrop && $0.pixelWidth > 0 && $0.pixelHeight > 0 }
+        guard let accessible = store.exactAccessibleAssets(for: selection.sorted()) else {
+            reconcileGridSelection()
+            return
+        }
+        let candidates = accessible.filter { $0.supportsCrop && $0.pixelWidth > 0 && $0.pixelHeight > 0 }
             .sorted { ($0.creationDate ?? .distantPast) > ($1.creationDate ?? .distantPast) }
         guard !candidates.isEmpty else {
             store.message = "Crop is available for editable still photos."
@@ -1177,10 +1196,21 @@ struct GalleryView: View {
             keptPass = nil
             keptResumeID = nil
             inspectedAsset = nil
+            matchedAssetID = nil
+            comparison = []
+            comparisonAnchor = nil
             selection = nil
+            showBatchRating = false
+            rotationWake?.cancel()
+            rotationWake = nil
+            failedQuickRotation = nil
+            quickRotation = ReviewQuickRotation<PHAsset>()
+            mediaCopyJob.stopBeforeImport()
             batch = nil
             endCrop("access lost")
             panel = .none
+        } else if route == .grid {
+            reconcileGridSelection()
         } else if route == .kept, !store.working {
             refreshKeptCurrent()
         } else if route == .card, let inspectedAsset, !store.working {

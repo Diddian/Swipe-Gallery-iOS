@@ -22,7 +22,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     var canRead: Bool { status == .authorized || status == .limited }
 
     func open() {
-        status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        refreshAuthorization()
         if archive == nil && !loaded {
             do {
                 let root = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
@@ -42,14 +42,6 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                 message = "Swipe Gallery could not read its review history. Decisions are paused to protect it."
             }
         }
-        if canRead && !observing {
-            PHPhotoLibrary.shared().register(self)
-            observing = true
-        }
-        if !canRead && observing {
-            PHPhotoLibrary.shared().unregisterChangeObserver(self)
-            observing = false
-        }
         refresh()
         loaded = true
     }
@@ -60,7 +52,23 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     nonisolated func photoLibraryDidChange(_ changeInstance: PHChange) {
-        Task { @MainActor [weak self] in self?.refresh() }
+        Task { @MainActor [weak self] in
+            self?.refreshAuthorization()
+            self?.refresh()
+        }
+    }
+
+    private func refreshAuthorization() {
+        let next = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        if status != next { status = next }
+        if canRead && !observing {
+            PHPhotoLibrary.shared().register(self)
+            observing = true
+        }
+        if !canRead && observing {
+            PHPhotoLibrary.shared().unregisterChangeObserver(self)
+            observing = false
+        }
     }
 
     func browseReview(_ direction: ReviewBrowseDirection) -> Bool {
@@ -90,11 +98,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             if self.archive == nil { openStorageError() }
             return false
         }
-        let targets = assets(for: ids)
-        guard !targets.isEmpty else {
-            message = "The selected items are no longer in the accessible Photos library."
-            return false
-        }
+        guard let targets = exactAccessibleAssets(for: ids) else { return false }
 
         working = true
         defer { working = false }
@@ -113,7 +117,10 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                 update.record(action, for: asset.localIdentifier, thumbnail: preview)
             }
         }
-        guard !Task.isCancelled, save(update, to: archive) else { return false }
+        // Preview requests can suspend while Photos access changes. Validate
+        // the complete captured selection again before the only history write.
+        guard !Task.isCancelled, exactAccessibleAssets(for: ids) != nil,
+              save(update, to: archive) else { return false }
 
         removeFromReview(Set(targets.map(\.localIdentifier)))
         return true
@@ -194,6 +201,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             if self.archive == nil { openStorageError() }
             return false
         }
+        guard exactAccessibleAssets(for: ids) != nil else { return false }
         var update = ledger
         for id in ids { update.rate(id, stars: stars) }
         return save(update, to: archive)
@@ -202,6 +210,15 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     func assets(for ids: [String]) -> [PHAsset] {
         let byID = Dictionary(uniqueKeysWithValues: find(ids).map { ($0.localIdentifier, $0) })
         return ids.compactMap { byID[$0] }
+    }
+
+    func exactAccessibleAssets(for ids: [String]) -> [PHAsset]? {
+        let resolved = assets(for: ids)
+        guard ReviewSelectionAccess.matches(requested: ids, accessible: resolved.map(\.localIdentifier)) else {
+            message = "Some selected items are no longer available. Review the current selection and try again. No changes were saved."
+            return nil
+        }
+        return resolved
     }
 
     func saveCrop(_ crop: CropSession, for asset: PHAsset, preparation: CropPreparation) async -> Bool {

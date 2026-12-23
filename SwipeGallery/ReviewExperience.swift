@@ -87,6 +87,19 @@ struct KeptReviewPass<Item> {
     }
 }
 
+/// Presentation may drop revoked tiles; a write may never silently subset.
+enum ReviewSelectionAccess {
+    static func retaining(_ selected: Set<String>, accessible: [String]) -> Set<String> {
+        selected.intersection(accessible)
+    }
+
+    static func matches(requested: [String], accessible: [String]) -> Bool {
+        let expected = Set(requested)
+        return !requested.isEmpty && expected.count == requested.count
+            && accessible.count == expected.count && Set(accessible) == expected
+    }
+}
+
 /// Two adjacent scan boundaries in a newest-first live Photos snapshot.
 struct ReviewLibraryWindow {
     private let count: Int

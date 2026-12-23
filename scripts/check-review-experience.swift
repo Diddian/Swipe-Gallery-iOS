@@ -130,6 +130,29 @@ struct ReviewExperienceRegression {
         let right = [all.take(.next), all.take(.next), all.take(.next), all.take(.next)]
         check(left == [1, 0, nil] && right == [2, 3, 4, nil], "two independent pages cover every source once")
 
+        let chosen: Set<String> = ["photo-A", "video-B", "photo-C"]
+        check(ReviewSelectionAccess.retaining(chosen, accessible: ["photo-C", "photo-A", "new-photo"]) == ["photo-A", "photo-C"],
+              "passive permission reconciliation removes unavailable items and never selects a new one")
+        check(ReviewSelectionAccess.retaining(chosen, accessible: []).isEmpty,
+              "loss of access can leave the grid in an explicit empty-selection state")
+        check(ReviewSelectionAccess.matches(requested: ["A", "B"], accessible: ["B", "A"]),
+              "exact IDs may be returned in any order")
+        check(!ReviewSelectionAccess.matches(requested: ["A", "B"], accessible: ["A"]),
+              "blocked because Photos removed one selected target")
+        check(!ReviewSelectionAccess.matches(requested: ["A", "B"], accessible: ["A", "C"]),
+              "substitution cannot pass a count-only check")
+        check(!ReviewSelectionAccess.matches(requested: ["A", "B"], accessible: ["A", "B", "fresh"]),
+              "additional targets may not be written implicitly")
+        check(!ReviewSelectionAccess.matches(requested: ["A", "A"], accessible: ["A", "A"]),
+              "the same item may not be written twice")
+        check(!ReviewSelectionAccess.matches(requested: ["A", "B"], accessible: ["A", "A"]),
+              "duplicate returned identities cannot stand in for the missing photo")
+        check(!ReviewSelectionAccess.matches(requested: [], accessible: []), "empty actions never save")
+        let stable = ["A", "B"]
+        check(ReviewSelectionAccess.matches(requested: stable, accessible: stable)
+              && !ReviewSelectionAccess.matches(requested: stable, accessible: ["B"]),
+              "an async thumbnail result must be checked again against the captured IDs")
+
         print("PASS: \(passed) review experience fixtures")
     }
 }
