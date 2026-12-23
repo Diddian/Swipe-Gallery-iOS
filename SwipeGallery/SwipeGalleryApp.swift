@@ -94,6 +94,7 @@ struct GalleryView: View {
     @State private var inlineMode: InlineMode?
     @State private var transformSelection = ReviewMediaTransform()
     @State private var quickRotation = ReviewQuickRotation<PHAsset>()
+    @State private var failedQuickRotation: ReviewQuickRotation<PHAsset>.Intent?
     @State private var rotationWake: Task<Void, Never>?
     @State private var rotationClockOrigin = ContinuousClock().now
     @State private var transformPreviewReady = false
@@ -289,14 +290,28 @@ struct GalleryView: View {
                     if !Task.isCancelled && mediaCopyJob.status == .saved { mediaCopyJob.dismissStatus() }
                 }
         case .failed(let error):
-            HStack(spacing: 8) {
-                Text(error).font(.footnote).foregroundStyle(GalleryTheme.delete)
-                Spacer(minLength: 4)
-                Button("Dismiss", action: mediaCopyJob.dismissStatus)
-                    .frame(minHeight: 44)
+            if let intent = visibleRotationRetry {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(error).font(.footnote).foregroundStyle(GalleryTheme.delete)
+                    HStack {
+                        Button("Retry rotation") { retryQuickRotation(intent) }
+                            .frame(minHeight: 44)
+                            .accessibilityIdentifier("media-rotation-retry")
+                        Spacer(minLength: 4)
+                        Button("Dismiss", action: dismissCopyStatus).frame(minHeight: 44)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .accessibilityIdentifier("media-copy-error")
+            } else {
+                HStack(spacing: 8) {
+                    Text(error).font(.footnote).foregroundStyle(GalleryTheme.delete)
+                    Spacer(minLength: 4)
+                    Button("Dismiss", action: dismissCopyStatus).frame(minHeight: 44)
+                }
+                .padding(.horizontal, 16)
+                .accessibilityIdentifier("media-copy-error")
             }
-            .padding(.horizontal, 16)
-            .accessibilityIdentifier("media-copy-error")
         }
     }
 
@@ -723,6 +738,26 @@ struct GalleryView: View {
 
     private var rotationNow: Duration { rotationClockOrigin.duration(to: ContinuousClock().now) }
 
+    private var visibleRotationRetry: ReviewQuickRotation<PHAsset>.Intent? {
+        guard let intent = failedQuickRotation, mediaCopyJob.preImportRetryAllowed,
+              !mediaCopyJob.isActive, !store.working, crop == nil, inlineMode == nil,
+              displayedAsset?.fingerprint == intent.snapshot.fingerprint,
+              quickRotation.canRetry(intent) else { return nil }
+        return intent
+    }
+
+    private func retryQuickRotation(_ intent: ReviewQuickRotation<PHAsset>.Intent) {
+        guard let visible = visibleRotationRetry, visible.matches(intent),
+              quickRotation.retry(intent, at: rotationNow) else { return }
+        dismissCopyStatus()
+        scheduleQuickRotation()
+    }
+
+    private func dismissCopyStatus() {
+        failedQuickRotation = nil
+        mediaCopyJob.dismissStatus()
+    }
+
     private func rotateImmediately(_ asset: PHAsset) {
         if coachActive {
             showPractice("Skip practice to rotate", icon: "rotate.right")
@@ -731,6 +766,7 @@ struct GalleryView: View {
         guard !store.working, crop == nil, inlineMode == nil, asset.supportsTransformCopy,
               displayedAsset?.fingerprint == asset.fingerprint else { return }
         // Only the rendered angle changes now. No route or dock state is mutated.
+        failedQuickRotation = nil
         quickRotation.tap(asset.fingerprint, snapshot: asset, at: rotationNow)
         scheduleQuickRotation()
     }
@@ -751,6 +787,7 @@ struct GalleryView: View {
                 scheduleQuickRotation()
                 return
             }
+            failedQuickRotation = nil
             let original = intent.snapshot
             var edit = ReviewMediaTransform()
             for _ in 0..<intent.turns { edit.rotateClockwise() }
@@ -762,6 +799,7 @@ struct GalleryView: View {
                 return try await ReviewCopySource.prepare(original)
             }, save: saveAssetCopy, finished: { saved in
                 quickRotation.complete(intent, saved: saved)
+                failedQuickRotation = !saved && mediaCopyJob.preImportRetryAllowed && quickRotation.canRetry(intent) ? intent : nil
                 scheduleQuickRotation()
             })
             if !started {
@@ -781,6 +819,7 @@ struct GalleryView: View {
             return
         }
         guard !store.working, asset.supportsTransformCopy else { return }
+        failedQuickRotation = nil
         transformSelection = ReviewMediaTransform()
         transformPreviewReady = false
         animate { inlineMode = .transform(ReviewMediaEditRequest(asset: asset, enteringCrop: enteringCrop)) }

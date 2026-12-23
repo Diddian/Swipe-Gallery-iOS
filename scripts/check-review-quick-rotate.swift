@@ -105,6 +105,30 @@ struct QuickRotationRegression {
         again.complete(sameAngle, saved: true)
         check(again.nextDeadline == nil, "successful completion drops a duplicate angle from the newer burst")
 
+        var directRetry = ReviewQuickRotation<Source>()
+        directRetry.tap("A:1", snapshot: a, at: .zero)
+        directRetry.tap("A:1", snapshot: a, at: .milliseconds(50))
+        let failedHalf = directRetry.takeDue(at: .seconds(2))!
+        check(!directRetry.canRetry(failedHalf), "cannot duplicate an in-flight copy")
+        directRetry.complete(failedHalf, saved: false)
+        check(directRetry.canRetry(failedHalf), "isolated failed 180 degree intent can be offered")
+        check(directRetry.takeDue(at: .seconds(3)) == nil, "offering retry does not schedule another export")
+        check(directRetry.retry(failedHalf, at: .seconds(4)), "one deliberate press retries that exact angle")
+        check(!directRetry.retry(failedHalf, at: .seconds(4)), "duplicate tap is rejected")
+        let retriedHalf = directRetry.takeDue(at: .seconds(4))!
+        check(retriedHalf.turns == 2 && retriedHalf.snapshot == a, "same asset and 180 degrees are claimed immediately")
+        directRetry.complete(retriedHalf, saved: true)
+        check(!directRetry.canRetry(failedHalf) && !directRetry.canRetry(retriedHalf), "successful angle cannot be retried")
+        var advanced = ReviewQuickRotation<Source>()
+        advanced.tap("A:1", snapshot: a, at: .zero)
+        let superseded = advanced.takeDue(at: .seconds(2))!
+        advanced.tap("A:1", snapshot: a, at: .seconds(3))
+        advanced.complete(superseded, saved: false)
+        check(!advanced.canRetry(superseded), "a newer burst owns its own preview and cannot be overwritten by retry")
+        check(ReviewCopyFailure.Stage.preparing.allowsExplicitRetry && ReviewCopyFailure.Stage.exporting.allowsExplicitRetry,
+              "before-import failures may retry deliberately")
+        check(!ReviewCopyFailure.Stage.addingToPhotos.allowsExplicitRetry, "PhotoKit submission has no duplicate retry button")
+
         print("PASS \(passed) deterministic quick-rotation ledger cases")
     }
 }

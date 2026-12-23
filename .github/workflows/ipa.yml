@@ -2,7 +2,7 @@ name: Build Swipe Gallery IPA
 
 on:
   push:
-    branches: [build/swipe-gallery-ios, fix/swipe-gallery-scrub-coalescing-20261223]
+    branches: [build/swipe-gallery-ios, fix/swipe-gallery-scrub-coalescing-20261223, preview/swipe-19-explicit-rotation-retry]
   workflow_dispatch:
     inputs:
       simulator:
@@ -33,6 +33,13 @@ jobs:
           python3 scripts/check-inline-dock.py
           xcrun swiftc SwipeGallery/ReviewMediaCopyJob.swift scripts/check-review-copy-failure.swift -o "$RUNNER_TEMP/copy-check"
           "$RUNNER_TEMP/copy-check"
+          python3 scripts/check-review-quick-rotate-contract.py
+          python3 scripts/check-explicit-rotation-retry.py
+          xcrun swiftc SwipeGallery/ReviewMediaCopyJob.swift scripts/check-review-quick-rotate.swift -o "$RUNNER_TEMP/rotate-check"
+          "$RUNNER_TEMP/rotate-check"
+          python3 scripts/check-video-crop-viewport.py
+          xcrun swiftc SwipeGallery/ReviewStageGesture.swift scripts/check-review-zoom.swift -o "$RUNNER_TEMP/zoom-check"
+          "$RUNNER_TEMP/zoom-check"
       - name: Gallery drag-selection regressions
         run: |
           python3 scripts/check-gallery-drag-contract.py

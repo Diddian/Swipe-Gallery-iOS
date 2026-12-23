@@ -1,0 +1,31 @@
+"""Swipe #19: only safe, current quick-rotation failures expose retry."""
+from pathlib import Path
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+JOB = (ROOT / "SwipeGallery/ReviewMediaCopyJob.swift").read_text()
+APP = (ROOT / "SwipeGallery/SwipeGalleryApp.swift").read_text()
+
+class RetryGate(unittest.TestCase):
+    def test_photokit_import_has_no_retry(self):
+        self.assertIn("allowsExplicitRetry: Bool { self != .addingToPhotos }", JOB)
+        self.assertIn("preImportRetryAllowed = phase.allowsExplicitRetry", JOB)
+        self.assertIn("mediaCopyJob.preImportRetryAllowed", APP)
+
+    def test_only_exact_live_preview_can_offer_retry(self):
+        visible = APP.split("private var visibleRotationRetry:", 1)[1].split("private func retryQuickRotation", 1)[0]
+        self.assertIn("displayedAsset?.fingerprint == intent.snapshot.fingerprint", visible)
+        self.assertIn("crop == nil, inlineMode == nil", visible)
+        self.assertIn("entry.order == intent.claim", JOB)
+        self.assertIn("entry.inFlight == nil && entry.deadline == nil", JOB)
+
+    def test_no_retry_until_explicit_action(self):
+        action = APP.split("private func retryQuickRotation", 1)[1].split("private func dismissCopyStatus", 1)[0]
+        self.assertIn("quickRotation.retry(intent, at: rotationNow)", action)
+        self.assertIn("visible.matches(intent)", action)
+        self.assertIn('Button("Retry rotation") { retryQuickRotation(intent) }', APP)
+        self.assertEqual(APP.count("quickRotation.retry(intent"), 1)
+        self.assertIn('accessibilityIdentifier("media-rotation-retry")', APP)
+
+if __name__ == "__main__":
+    unittest.main()

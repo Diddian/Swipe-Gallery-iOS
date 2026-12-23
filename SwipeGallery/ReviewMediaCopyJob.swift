@@ -13,6 +13,9 @@ enum ReviewCopyFailure {
         case preparing = "prepare"
         case exporting = "export"
         case addingToPhotos = "photos"
+
+        // After submitting to PhotoKit, a second copy is never offered as a retry.
+        var allowsExplicitRetry: Bool { self != .addingToPhotos }
     }
 
     static func message(stage: Stage, error: NSError, backgroundExpired: Bool,
@@ -78,6 +81,10 @@ struct ReviewQuickRotation<Snapshot> {
         let turns: Int
         fileprivate let fingerprint: String
         fileprivate let claim: UInt64
+
+        func matches(_ other: Self) -> Bool {
+            fingerprint == other.fingerprint && claim == other.claim && turns == other.turns
+        }
     }
 
     private struct Claim {
@@ -112,6 +119,23 @@ struct ReviewQuickRotation<Snapshot> {
         let settled = entries.filter { $0.value.deadline == nil && $0.value.inFlight == nil }
             .sorted { $0.value.order > $1.value.order }
         for (fingerprint, _) in settled.dropFirst(32) { entries.removeValue(forKey: fingerprint) }
+    }
+
+    func canRetry(_ intent: Intent) -> Bool {
+        guard let entry = entries[intent.fingerprint] else { return false }
+        return entry.inFlight == nil && entry.deadline == nil && entry.order == intent.claim
+            && entry.turns == entry.lastSavedTurns && intent.turns != entry.lastSavedTurns
+    }
+
+    @discardableResult
+    mutating func retry(_ intent: Intent, at now: Duration) -> Bool {
+        guard canRetry(intent), var entry = entries[intent.fingerprint] else { return false }
+        order &+= 1
+        entry.order = order
+        entry.turns = intent.turns
+        entry.deadline = now
+        entries[intent.fingerprint] = entry
+        return true
     }
 
     mutating func takeDue(at now: Duration) -> Intent? {
@@ -174,6 +198,7 @@ final class ReviewMediaCopyJob: ObservableObject {
     private var task: Task<Void, Never>?
     private var lease = UIBackgroundTaskIdentifier.invalid
     var isActive: Bool { task != nil }
+    private(set) var preImportRetryAllowed = false
 
     func start(asset: PHAsset, source: ReviewCopySource, selection: ReviewMediaTransform,
                save: @escaping (PHAsset, URL) async throws -> Void, finished: @escaping (_ saved: Bool) -> Void = { _ in }) -> Bool {
@@ -185,6 +210,7 @@ final class ReviewMediaCopyJob: ObservableObject {
                save: @escaping (PHAsset, URL) async throws -> Void,
                finished: @escaping (_ saved: Bool) -> Void) -> Bool {
         guard task == nil, selection.hasChanges else { return false }
+        preImportRetryAllowed = false
         status = .rendering
         lease = UIApplication.shared.beginBackgroundTask(withName: "Save Gallery copy") { [weak self] in
             // UIKit runs expiry on the main thread. If PhotoKit already accepted a request,
@@ -243,6 +269,7 @@ final class ReviewMediaCopyJob: ObservableObject {
                 let detail = ReviewCopyFailure.message(stage: phase, error: bridged,
                     backgroundExpired: backgroundExpired,
                     verifiedLocalDescription: (error as? ReviewMediaRenderError)?.errorDescription)
+                preImportRetryAllowed = phase.allowsExplicitRetry
                 status = .failed(detail)
                 UIAccessibility.post(notification: .announcement, argument: detail)
             }
@@ -252,6 +279,7 @@ final class ReviewMediaCopyJob: ObservableObject {
 
     func dismissStatus() {
         guard !isActive else { return }
+        preImportRetryAllowed = false
         status = .idle
     }
 
