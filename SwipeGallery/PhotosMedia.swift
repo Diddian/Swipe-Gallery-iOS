@@ -71,15 +71,15 @@ struct CropPreparation {
 enum PhotosMedia {
     static let manager = PHCachingImageManager()
 
-    static func image(_ asset: PHAsset, edge: CGFloat, download: Bool) async -> UIImage? {
+    static func image(_ asset: PHAsset, edge: CGFloat, download: Bool, fast: Bool = false) async -> UIImage? {
         let options = PHImageRequestOptions()
-        options.deliveryMode = .highQualityFormat
+        options.deliveryMode = fast ? .fastFormat : .highQualityFormat
         options.resizeMode = .fast
         options.isNetworkAccessAllowed = download
         return await request({ complete in
             manager.requestImage(for: asset, targetSize: CGSize(width: edge, height: edge),
                                  contentMode: .aspectFit, options: options) { image, info in
-                guard info?[PHImageResultIsDegradedKey] as? Bool != true else { return }
+                guard fast || info?[PHImageResultIsDegradedKey] as? Bool != true else { return }
                 complete(image)
             }
         }, cancel: { manager.cancelImageRequest($0) })

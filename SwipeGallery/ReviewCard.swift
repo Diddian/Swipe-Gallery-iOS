@@ -47,6 +47,7 @@ struct ReviewCard: View {
     @State private var offset: CGFloat = 0
     @State private var zoom = ReviewZoomViewport()
     @State private var photo: UIImage?
+    @State private var loadingPreview: UIImage?
     @State private var player: AVPlayer?
     @State private var videoPreview: ReviewVideoPreview?
     @State private var latestTransform: ReviewMediaTransform?
@@ -231,6 +232,16 @@ struct ReviewCard: View {
                 .rotationEffect(.degrees(Double(turns) * 90))
                 .position(x: crop?.imageCenter.x ?? middle.x + zoom.offset.width,
                           y: crop?.imageCenter.y ?? middle.y + zoom.offset.height)
+        } else if let poster = loadingPreview {
+            let turns = transformEdit?.quarterTurns ?? quickRotationTurns
+            let swapped = turns % 2 == 1
+            Image(uiImage: poster)
+                .resizable().scaledToFit()
+                .frame(width: swapped ? viewport.height : viewport.width,
+                       height: swapped ? viewport.width : viewport.height)
+                .rotationEffect(.degrees(Double(turns) * 90))
+                .position(x: middle.x, y: middle.y)
+                .accessibilityHidden(true)
         } else if !loadingFailed {
             ProgressView().tint(GalleryTheme.ink)
         }
@@ -433,6 +444,14 @@ struct ReviewCard: View {
 
     private func load() async {
         details = asset.details
+        // Only this asset's local thumbnail may stand in while high quality
+        // media loads. Never show the previous photo under a new asset ID.
+        let previewTask = Task { @MainActor in
+            let preview = await PhotosMedia.image(asset, edge: 560, download: false, fast: true)
+            guard !Task.isCancelled, photo == nil, player == nil else { return }
+            loadingPreview = preview
+        }
+        defer { previewTask.cancel() }
         if asset.mediaType == .video {
             guard let item = await PhotosMedia.video(asset), !Task.isCancelled else {
                 if !Task.isCancelled { loadingFailed = true }
@@ -441,11 +460,13 @@ struct ReviewCard: View {
             let video = AVPlayer(playerItem: item)
             video.isMuted = muted
             player = video
+            loadingPreview = nil
             if scenePhase == .active && playing { video.play() }
         } else {
             let image = await PhotosMedia.image(asset, edge: 2048, download: true)
             guard !Task.isCancelled else { return }
             photo = image
+            if image != nil { loadingPreview = nil }
             loadingFailed = image == nil
         }
     }

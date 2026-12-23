@@ -10,9 +10,16 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertTrue(queue.waitForExistence(timeout: 5))
         let count = queue.value as? String
         let sample = app.buttons["try-best-shot-sample"]
-        if !sample.exists {
-            app.buttons["Review history"].tap()
-        }
+        XCTAssertFalse(sample.exists, "The review screen must not advertise practice tools")
+        app.buttons["Review history"].tap()
+        XCTAssertTrue(app.navigationBars["Review history"].waitForExistence(timeout: 5))
+        XCTAssertFalse(sample.exists, "History must not advertise practice tools")
+        app.buttons["Done"].tap()
+        app.buttons["gallery-settings"].tap()
+        XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["@Diddian"].exists)
+        XCTAssertFalse(sample.exists, "Practice is under Advanced")
+        app.buttons["gallery-settings-advanced"].tap()
         XCTAssertTrue(sample.waitForExistence(timeout: 5))
         sample.tap()
         XCTAssertTrue(app.staticTexts["inline-review-title"].waitForExistence(timeout: 5))
@@ -45,12 +52,44 @@ final class GalleryFlowTests: XCTestCase {
         confirm.tap()
         XCTAssertTrue(app.staticTexts["Sample complete"].waitForExistence(timeout: 5))
         app.buttons["best-shot-close"].tap()
-        if app.navigationBars["Review history"].exists { app.buttons["Done"].tap() }
         XCTAssertTrue(queue.waitForExistence(timeout: 5))
         XCTAssertEqual(queue.value as? String, count)
         XCTAssertFalse(XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow Full Access"].exists)
     }
 
+
+    @MainActor
+    func testPhotoPracticeUsesSwipesAndDoesNotTouchReviewQueue() {
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        let queue = app.buttons["queue"]
+        XCTAssertTrue(queue.waitForExistence(timeout: 5))
+        let count = queue.value as? String
+        app.buttons["gallery-settings"].tap()
+        app.buttons["gallery-settings-advanced"].tap()
+        app.buttons["try-photo-sample"].tap()
+        let card = app.descendants(matching: .any)["sample-photo-card"].firstMatch
+        let progress = app.staticTexts["sample-photo-progress"]
+        XCTAssertTrue(card.waitForExistence(timeout: 5))
+        XCTAssertEqual(progress.label, "Sample 1 of 3")
+        card.swipeLeft()
+        XCTAssertEqual(progress.label, "Sample 2 of 3")
+        card.swipeRight()
+        XCTAssertEqual(progress.label, "Sample 3 of 3")
+        app.buttons["Undo last sample choice"].tap()
+        XCTAssertEqual(progress.label, "Sample 2 of 3")
+        app.buttons["sample-photo-keep"].tap()
+        app.buttons["sample-photo-queue"].tap()
+        XCTAssertTrue(app.staticTexts["Practice complete"].waitForExistence(timeout: 5))
+        app.buttons["Start over"].tap()
+        XCTAssertEqual(progress.label, "Sample 1 of 3")
+        app.navigationBars["Practice swipes"].buttons.firstMatch.tap()
+        app.navigationBars["Advanced"].buttons.firstMatch.tap()
+        app.navigationBars["Settings"].buttons["Done"].tap()
+        XCTAssertTrue(queue.waitForExistence(timeout: 5))
+        XCTAssertEqual(queue.value as? String, count)
+    }
 
     @MainActor
     func testQuickRotateKeepsReviewDockAndCanvasOnDisposableMedia() throws {
@@ -371,7 +410,7 @@ final class GalleryFlowTests: XCTestCase {
         let reviewKept = app.buttons["review-kept"]
         XCTAssertTrue(reviewKept.waitForExistence(timeout: 5))
         let completionFrame = reviewKept.frame
-        for button in [reviewDeletion, app.buttons["Return last item"], app.buttons["try-best-shot-sample"]] where button.exists {
+        for button in [reviewDeletion, app.buttons["Return last item"]] where button.exists {
             XCTAssertEqual(button.frame.height, completionFrame.height, accuracy: 1)
             XCTAssertEqual(button.frame.width, completionFrame.width, accuracy: 1)
         }

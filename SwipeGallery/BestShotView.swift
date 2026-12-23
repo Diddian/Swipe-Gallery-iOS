@@ -249,7 +249,7 @@ struct BestShotView: View {
     }
 }
 
-private struct SampleBurstFrame: View {
+struct SampleBurstFrame: View {
     let index: Int
 
     var body: some View {

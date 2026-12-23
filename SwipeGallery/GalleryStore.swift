@@ -155,17 +155,17 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
 
     @discardableResult
     func undo() -> PHAsset? {
-        guard !working, let target = ledger.undoTarget, let archive else { return nil }
-        if target.action == .deleted {
-            message = "Recover this item in Photos under Recently Deleted, then return to Swipe Gallery."
+        guard !working else { return nil }
+        guard let target = ledger.undoTarget, target.action != .deleted else {
+            message = ReviewReturnFeedback.nothingToReturn
             return nil
         }
+        guard let archive else { return nil }
         let groupIDs = ledger.intactBestShotUndoIDs(for: target)
         let ids = groupIDs ?? [target.assetID]
         let restored = assets(for: ids)
         guard restored.count == ids.count, let first = restored.first else {
-            message = groupIDs == nil ? "This item is no longer available in the accessible Photos library."
-                : "Part of this Best Shot group is unavailable. Nothing was returned; available queue items can still be returned individually."
+            message = groupIDs == nil ? ReviewReturnFeedback.inaccessibleItem : ReviewReturnFeedback.inaccessibleGroup
             return nil
         }
         var update = ledger

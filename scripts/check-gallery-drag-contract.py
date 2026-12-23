@@ -15,16 +15,23 @@ build = read("SwipeGallery.xcodeproj/project.pbxproj")
 entries = {
     "one pan for the ScrollView, not per thumbnail": "target.addGestureRecognizer(self.pan)" in gesture
         and "GallerySelectionPan(sourceID:" in grid and "LibraryAssets(items: library)" in grid,
-    "only Select mode can add tiles": "enabled: selection != nil" in grid
+    "only enabled Select mode can update tiles": "enabled: selection != nil && isEnabled" in grid
         and "guard route == .grid, !store.working, let current = selection" in app,
     "vertical scrolling wins without lateral intent": "target.panGestureRecognizer.require(toFail: self.pan)" in gesture
         and "abs(direction.x) >= abs(direction.y) * 0.85" in gesture,
-    "fast movement crosses intervening tiles without toggling back": "grid.crossed(from: start, to: point)" in gesture
-        and "visited.insert($0).inserted" in gesture and "selection = current.union(ids)" in app,
+    "current rectangle is recomputed from one fixed origin without rendering a selection box":
+        "grid.region(from: start, to: corner)" in gesture and "GallerySelectionRectangle(start: start)" in gesture
+        and "self.rectangle = GallerySelectionRectangle" in gesture and "shapeLayer" not in gesture,
+    "only current rectangular additions persist on shrink; earlier picks are held":
+        "self.initialSelection = original" in gesture and "removed: region?.indices(excluding: next" in gesture
+        and "GallerySelectionRectangle.updatedSelection(" in app and "preserving: initial" in app
+        and "for id in removing where !initial.contains(id)" in gesture,
+    "cancellation removes new rectangle additions only":
+        "rectangle.cancellation(in: grid)" in gesture and "config.applyDelta(delta, self.initialSelection)" in gesture,
     "drag only edits transient selection": "store.decide(action, ids: selection.sorted())" in app
-        and "save" not in app.partition("private func addDraggedGridItems")[2].partition("private func submitSelection")[0],
+        and "save" not in app.partition("private func updateDraggedGridSelection")[2].partition("private func submitSelection")[0],
     "edge-scroll lifecycle is tied to the pan": "CADisplayLink(" in gesture and "self.edgeClock?.invalidate()" in gesture
-        and "self.paintPoint(marker.convert(fixedPoint, from: scroll.window))" in gesture,
+        and "self.selectRectangle(to: marker.convert(fixedPoint, from: scroll.window))" in gesture,
     "normal tap and assistive selection remain": "case .second: activate(asset)" in grid and "selectGridItem(asset)" in app
         and 'Text("Toggle selection")' in grid and "!UIAccessibility.isVoiceOverRunning" in gesture,
     "app target includes new source": "GalleryDragSelection.swift in Sources" in build,

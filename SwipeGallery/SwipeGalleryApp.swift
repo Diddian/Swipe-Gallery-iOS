@@ -148,15 +148,19 @@ struct GalleryView: View {
     }
 
     private var coachActive: Bool {
-        SwipeTourProgress.shouldPresent(hasFinished: finishedCoach) && route == .review && displayedAsset != nil && inlineMode == nil
+        SwipeTourProgress.shouldPresent(hasFinished: finishedCoach) && route == .review && displayedAsset != nil && inlineMode == nil && sheet == nil
     }
 
     var body: some View {
         completionContent
             .sheet(item: $sheet) { route in
-                GallerySheetView(route: route, store: store) {
-                    sheet = nil
-                    openSample()
+                if route == .settings {
+                    GallerySettingsView(showSwipeGuide: swipeGuidePreference) {
+                        sheet = nil
+                        openSample()
+                    }
+                } else {
+                    GallerySheetView(route: route, store: store)
                 }
             }
             .confirmationDialog("Rate selected items", isPresented: $showBatchRating, titleVisibility: .visible) {
@@ -210,12 +214,16 @@ struct GalleryView: View {
                 inlineBestShot(source)
             } else if route == .grid {
                 PhotoGrid(library: store.library, decisions: store.ledger.decisions, selection: selection,
-                          activate: activateGridItem, select: selectGridItem, dragSelection: addDraggedGridItems, scrollAnchor: $scrollAnchor,
+                          activate: activateGridItem, select: selectGridItem, dragSelection: updateDraggedGridSelection, scrollAnchor: $scrollAnchor,
                           motion: reduceMotion ? nil : mediaMotion, matchedAssetID: matchedAssetID)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .disabled(store.working)
             } else if let asset = displayedAsset {
-                card(for: asset)
+                ZStack {
+                    card(for: asset)
+                        .transition(dockTransition)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 emptyState
             }
@@ -460,6 +468,8 @@ struct GalleryView: View {
                     if displayedAsset != nil { infoButton }
                     queueButton
                     iconButton("clock.arrow.circlepath", label: "Review history") { sheet = .history }
+                    iconButton("gearshape", label: "Settings") { sheet = .settings }
+                        .accessibilityIdentifier("gallery-settings")
                     if displayedAsset != nil {
                         iconButton("square.grid.2x2", label: "Open gallery grid", action: openGrid)
                             .accessibilityIdentifier("open-grid")
@@ -559,16 +569,9 @@ struct GalleryView: View {
                             GalleryCompletionAction(title: store.canUndoBestShotGroup ? "Return Best Shot group" : "Return last item",
                                                     symbol: "arrow.uturn.backward") { store.undo() }
                         }
-                        GalleryCompletionAction(title: "Try sample burst", symbol: "square.stack.3d.up", action: openSample)
-                            .accessibilityIdentifier("try-best-shot-sample")
                     }
                     .frame(maxWidth: 246)
                     .accessibilityIdentifier("completion-actions")
-                }
-                if store.loaded && !store.canRead {
-                    GalleryCompletionAction(title: "Try sample burst", symbol: "square.stack.3d.up", action: openSample)
-                        .frame(maxWidth: 246)
-                        .accessibilityIdentifier("try-best-shot-sample")
                 }
             }
             .multilineTextAlignment(.center)
@@ -827,6 +830,21 @@ struct GalleryView: View {
         .accessibilityLabel(label)
     }
 
+    private var swipeGuidePreference: Binding<Bool> {
+        Binding(get: { !finishedCoach }, set: { enabled in
+            if enabled {
+                coachProgress = SwipeTourProgress()
+                coachNotice = nil
+                coachNudge = 0
+                didNudge = false
+                practiceRating = 0
+                finishedCoach = false
+            } else {
+                finishCoach()
+            }
+        })
+    }
+
     private func finishCoach() {
         coachNudge = 0
         practiceRating = 0
@@ -835,7 +853,7 @@ struct GalleryView: View {
     }
 
     private func showPractice(_ title: LocalizedStringKey, icon: String) {
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: GalleryMotion.quickFadeSeconds)) {
             coachNotice = GalleryPracticeNotice(title: title, icon: icon)
         }
     }
@@ -932,17 +950,21 @@ struct GalleryView: View {
 
     private func browse(_ direction: ReviewBrowseDirection, from asset: PHAsset) -> Bool {
         guard !store.working, crop == nil, inlineMode == nil, displayedAsset?.localIdentifier == asset.localIdentifier else { return false }
-        switch route {
-        case .review: return store.browseReview(direction)
-        case .grid: return false
-        case .card:
-            guard let neighbor = store.libraryNeighbor(from: asset, direction: direction) else { return false }
-            inspectedAsset = neighbor
-            return true
-        case .kept:
-            guard keptPass?.browse(direction) == true else { return false }
-            refreshKeptCurrent()
-            return true
+        // A single fixed stage crossfades only on a successful deliberate browse.
+        // Quick-rotate and Crop still operate on the same identity and are not remounted.
+        return withAnimation(reduceMotion ? nil : .easeInOut(duration: GalleryMotion.quickFadeSeconds)) {
+            switch route {
+            case .review: return store.browseReview(direction)
+            case .grid: return false
+            case .card:
+                guard let neighbor = store.libraryNeighbor(from: asset, direction: direction) else { return false }
+                inspectedAsset = neighbor
+                return true
+            case .kept:
+                guard keptPass?.browse(direction) == true else { return false }
+                refreshKeptCurrent()
+                return true
+            }
         }
     }
 
@@ -969,10 +991,15 @@ struct GalleryView: View {
         }
     }
 
-    private func addDraggedGridItems(_ ids: Set<String>) {
-        guard route == .grid, !store.working, let current = selection, !ids.isSubset(of: current) else { return }
-        // Selection is transient. Do not animate or write the ledger on each sampled touch.
-        selection = current.union(ids)
+    private func updateDraggedGridSelection(
+        adding: Set<String>, removing: Set<String>, initial: Set<String>
+    ) {
+        guard route == .grid, !store.working, let current = selection else { return }
+        // Keep preselected photos when the rectangle shrinks; nothing here writes the ledger.
+        let updated = GallerySelectionRectangle.updatedSelection(
+            current, adding: adding, removing: removing, preserving: initial
+        )
+        if updated != current { selection = updated }
     }
 
     private func submitSelection(_ action: ReviewLedger.Action) {
@@ -1054,7 +1081,7 @@ struct GalleryView: View {
     }
 
     private func animate(_ updates: () -> Void) {
-        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.23), updates)
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: GalleryMotion.quickFadeSeconds), updates)
     }
 
     private func presentLimitedLibrary() {
@@ -1066,15 +1093,20 @@ struct GalleryView: View {
 }
 
 private enum GallerySheet: String, Identifiable {
-    case history, queue
+    case history, queue, settings
     var id: String { rawValue }
-    var title: String { self == .queue ? "Deletion queue" : "Review history" }
+    var title: String {
+        switch self {
+        case .history: "Review history"
+        case .queue: "Deletion queue"
+        case .settings: "Settings"
+        }
+    }
 }
 
 private struct GallerySheetView: View {
     let route: GallerySheet
     @ObservedObject var store: GalleryStore
-    let trySample: () -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var confirmClear = false
     @State private var deletionIntent: QueueDeletionIntent?
@@ -1170,12 +1202,6 @@ private struct GallerySheetView: View {
 
     private var history: some View {
         List {
-            Button(action: trySample) {
-                Label("Try sample burst", systemImage: "square.on.square")
-                    .frame(minHeight: 44)
-                    .contentShape(Rectangle())
-            }
-            .accessibilityIdentifier("try-best-shot-sample")
             if store.ledger.history.isEmpty {
                 ContentUnavailableView("No reviews yet", systemImage: "clock",
                                        description: Text("Your recent decisions will appear here."))

@@ -1,57 +1,64 @@
 import Foundation
 
-/// Maps a drag through the flush, fixed-column contact sheet. It emits only
-/// newly crossed, occupied tiles, even if a fast event jumps a whole column.
+/// Converts two corner hit cells into a rectangle on a flush contact sheet.
 struct GalleryDragGrid {
     static let columnCount = 3
     let width: CGFloat
     let itemCount: Int
 
     private var side: CGFloat { width / CGFloat(Self.columnCount) }
-    private var rows: Int { (max(0, itemCount) + Self.columnCount - 1) / Self.columnCount }
+    private var rows: Int { itemCount > 0 ? (itemCount - 1) / Self.columnCount + 1 : 0 }
 
     func index(at point: CGPoint) -> Int? {
-        guard width.isFinite, width > 0, point.x.isFinite, point.y.isFinite,
+        guard width.isFinite, side > 0, point.x.isFinite, point.y.isFinite,
               point.x >= 0, point.x < width, point.y >= 0, point.y < CGFloat(rows) * side else { return nil }
         let column = min(Self.columnCount - 1, Int(point.x / side))
         let index = Int(point.y / side) * Self.columnCount + column
         return index < itemCount ? index : nil
     }
 
-    func crossed(from start: CGPoint, to end: CGPoint) -> [Int] {
-        guard width.isFinite, width > 0, itemCount > 0,
-              start.x.isFinite, start.y.isFinite, end.x.isFinite, end.y.isFinite else { return [] }
-        var edges: [CGFloat] = [0, 1]
-        func add(_ offset: CGFloat, origin: CGFloat, span: CGFloat) {
-            guard span != 0 else { return }
-            let t = (offset - origin) / span
-            if t > 0, t < 1 { edges.append(t) }
+    struct Region: Equatable {
+        let left, right, top, bottom: Int
+
+        // Add at most four uncovered edge strips, not the whole active rectangle.
+        func indices(excluding other: Self?, itemCount: Int) -> [Int] {
+            var result: [Int] = []
+            func append(_ x0: Int, _ x1: Int, _ y0: Int, _ y1: Int) {
+                guard x0 <= x1, y0 <= y1 else { return }
+                for row in y0...y1 {
+                    let rowStart = row * GalleryDragGrid.columnCount
+                    let end = min(x1, itemCount - 1 - rowStart)
+                    if x0 <= end {
+                        for column in x0...end { result.append(rowStart + column) }
+                    }
+                }
+            }
+            guard let other else {
+                append(left, right, top, bottom)
+                return result
+            }
+            append(left, right, top, min(bottom, other.top - 1))
+            append(left, right, max(top, other.bottom + 1), bottom)
+            let overlapTop = max(top, other.top)
+            let overlapBottom = min(bottom, other.bottom)
+            append(left, min(right, other.left - 1), overlapTop, overlapBottom)
+            append(max(left, other.right + 1), right, overlapTop, overlapBottom)
+            return result
         }
-        let dx = end.x - start.x
-        let dy = end.y - start.y
-        guard dx.isFinite, dy.isFinite else { return [] }
-        for col in 0...Self.columnCount {
-            add(CGFloat(col) * side, origin: start.x, span: dx)
+    }
+
+    func region(from start: CGPoint, to corner: CGPoint) -> Region? {
+        guard index(at: start) != nil, corner.x.isFinite, corner.y.isFinite else { return nil }
+        func cell(_ coordinate: CGFloat, count: Int) -> Int {
+            if coordinate <= 0 { return 0 }
+            if coordinate >= CGFloat(count) * side { return count - 1 }
+            return min(count - 1, Int(coordinate / side))
         }
-        let bottom = CGFloat(rows) * side
-        let low = min(bottom, max(0, min(start.y, end.y)))
-        let high = min(bottom, max(0, max(start.y, end.y)))
-        for row in min(rows, Int(low / side))...min(rows, Int(high / side) + 1) {
-            add(CGFloat(row) * side, origin: start.y, span: dy)
-        }
-        edges.sort()
-        var seen = Set<Int>()
-        var hits = [Int]()
-        func append(_ point: CGPoint) {
-            if let index = index(at: point), seen.insert(index).inserted { hits.append(index) }
-        }
-        append(start)
-        for (a, b) in zip(edges, edges.dropFirst()) where b - a > 0.000001 {
-            let t = (a + b) / 2
-            append(CGPoint(x: start.x + dx * t, y: start.y + dy * t))
-        }
-        append(end)
-        return hits
+        let x1 = cell(start.x, count: Self.columnCount)
+        let x2 = cell(corner.x, count: Self.columnCount)
+        let y1 = cell(start.y, count: rows)
+        let y2 = cell(corner.y, count: rows)
+        return Region(left: min(x1, x2), right: max(x1, x2), top: min(y1, y2), bottom: max(y1, y2))
     }
 
     static func startsSelection(translation: CGPoint, velocity: CGPoint) -> Bool {
@@ -62,14 +69,40 @@ struct GalleryDragGrid {
     }
 }
 
-struct GallerySelectionStroke {
-    private var visited = Set<Int>()
-    private var previous: CGPoint?
+struct GallerySelectionRectangle {
+    struct Delta: Equatable {
+        var added: [Int] = []
+        var removed: [Int] = []
 
-    mutating func extend(to point: CGPoint, in grid: GalleryDragGrid) -> [Int] {
-        let start = previous ?? point
-        previous = point
-        return grid.crossed(from: start, to: point).filter { visited.insert($0).inserted }
+        var isEmpty: Bool { added.isEmpty && removed.isEmpty }
+    }
+
+    let start: CGPoint
+    private var region: GalleryDragGrid.Region?
+
+    init(start: CGPoint) { self.start = start }
+
+    mutating func extend(to corner: CGPoint, in grid: GalleryDragGrid) -> Delta {
+        guard let next = grid.region(from: start, to: corner), next != region else { return .init() }
+        let diff = Delta(
+            added: next.indices(excluding: region, itemCount: grid.itemCount),
+            removed: region?.indices(excluding: next, itemCount: grid.itemCount) ?? []
+        )
+        region = next
+        return diff
+    }
+
+    func cancellation(in grid: GalleryDragGrid) -> Delta {
+        Delta(removed: region?.indices(excluding: nil, itemCount: grid.itemCount) ?? [])
+    }
+
+    static func updatedSelection<ID: Hashable>(
+        _ current: Set<ID>, adding: Set<ID>, removing: Set<ID>, preserving initial: Set<ID>
+    ) -> Set<ID> {
+        var result = current
+        for id in removing where !initial.contains(id) { result.remove(id) }
+        result.formUnion(adding)
+        return result
     }
 }
 
@@ -82,8 +115,9 @@ import UIKit
 struct GallerySelectionPan: UIViewRepresentable {
     let sourceID: ObjectIdentifier
     let itemCount: Int
+    let selection: Set<String>?
     let enabled: Bool
-    let visit: ([Int]) -> Void
+    let applyDelta: (GallerySelectionRectangle.Delta, Set<String>) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -119,8 +153,9 @@ struct GallerySelectionPan: UIViewRepresentable {
         private weak var marker: Marker?
         private weak var scroll: UIScrollView?
         private var configuration: GallerySelectionPan?
-        private var stroke: GallerySelectionStroke?
-        private var strokeWidth: CGFloat?
+        private var rectangle: GallerySelectionRectangle?
+        private var rectangleWidth: CGFloat?
+        private var initialSelection = Set<String>()
         private var edgeClock: CADisplayLink?
         private var edgeSpeed: CGFloat = 0
 
@@ -133,9 +168,9 @@ struct GallerySelectionPan: UIViewRepresentable {
         }()
 
         func update(_ configuration: GallerySelectionPan, marker: Marker) {
-            if let old = self.configuration, old.sourceID != configuration.sourceID || !configuration.enabled {
+            if let old = self.configuration, old.sourceID != configuration.sourceID || old.itemCount != configuration.itemCount || !configuration.enabled {
+                self.endSelection()
                 if self.pan.isEnabled { self.pan.isEnabled = false }
-                self.endStroke()
             }
             self.configuration = configuration
             self.attach(to: marker)
@@ -157,7 +192,7 @@ struct GallerySelectionPan: UIViewRepresentable {
         }
 
         func detach() {
-            self.endStroke()
+            self.endSelection()
             self.pan.isEnabled = false
             self.scroll?.removeGestureRecognizer(self.pan)
             self.scroll = nil
@@ -174,40 +209,51 @@ struct GallerySelectionPan: UIViewRepresentable {
         }
 
         @objc private func paint(_ pan: UIPanGestureRecognizer) {
-            guard let marker else { self.endStroke(); return }
+            guard let marker else { self.endSelection(); return }
             switch pan.state {
             case .began:
-                self.stroke = GallerySelectionStroke()
-                self.strokeWidth = marker.bounds.width
+                guard let original = self.configuration?.selection else { return }
                 let move = pan.translation(in: marker)
                 let current = pan.location(in: marker)
-                self.paintPoint(CGPoint(x: current.x - move.x, y: current.y - move.y))
-                self.paintPoint(current)
+                let start = CGPoint(x: current.x - move.x, y: current.y - move.y)
+                self.initialSelection = original
+                self.rectangle = GallerySelectionRectangle(start: start)
+                self.rectangleWidth = marker.bounds.width
+                self.selectRectangle(to: current)
                 self.updateScroll()
             case .changed:
-                self.paintPoint(pan.location(in: marker))
+                self.selectRectangle(to: pan.location(in: marker))
                 self.updateScroll()
             case .ended:
-                self.paintPoint(pan.location(in: marker))
-                self.endStroke()
+                self.selectRectangle(to: pan.location(in: marker))
+                self.endSelection()
+            case .cancelled, .failed:
+                if let rectangle = self.rectangle, let config = self.configuration, config.enabled,
+                   let width = self.rectangleWidth {
+                    let grid = GalleryDragGrid(width: width, itemCount: config.itemCount)
+                    let delta = rectangle.cancellation(in: grid)
+                    if !delta.isEmpty { config.applyDelta(delta, self.initialSelection) }
+                }
+                self.endSelection()
             default:
-                self.endStroke()
+                break
             }
         }
 
-        private func paintPoint(_ point: CGPoint) {
-            guard let marker, let config = self.configuration, config.enabled, var path = self.stroke,
-                  self.strokeWidth == marker.bounds.width else {
-                self.endStroke()
+        private func selectRectangle(to point: CGPoint) {
+            guard let marker, let config = self.configuration, config.enabled, var rectangle = self.rectangle,
+                  self.rectangleWidth == marker.bounds.width else {
+                self.endSelection()
                 return
             }
-            let hits = path.extend(to: point, in: GalleryDragGrid(width: marker.bounds.width, itemCount: config.itemCount))
-            self.stroke = path
-            if !hits.isEmpty { config.visit(hits) }
+            let grid = GalleryDragGrid(width: marker.bounds.width, itemCount: config.itemCount)
+            let delta = rectangle.extend(to: point, in: grid)
+            self.rectangle = rectangle
+            if !delta.isEmpty { config.applyDelta(delta, self.initialSelection) }
         }
 
         private func updateScroll() {
-            guard let scroll, self.stroke != nil else { return }
+            guard let scroll, self.rectangle != nil else { return }
             let viewport = scroll.bounds
             let y = self.pan.location(in: scroll).y
             let edge: CGFloat = min(45, viewport.height / 4)
@@ -224,7 +270,7 @@ struct GallerySelectionPan: UIViewRepresentable {
         }
 
         @objc private func scrollEdge(_ tick: CADisplayLink) {
-            guard let scroll, let marker, self.stroke != nil else { self.stopEdgeClock(); return }
+            guard let scroll, let marker, self.rectangle != nil else { self.stopEdgeClock(); return }
             let minY = -scroll.adjustedContentInset.top
             let maxY = max(minY, scroll.contentSize.height - scroll.bounds.height + scroll.adjustedContentInset.bottom)
             let delta = self.edgeSpeed * CGFloat(min(1.0 / 30, tick.targetTimestamp - tick.timestamp))
@@ -234,7 +280,7 @@ struct GallerySelectionPan: UIViewRepresentable {
             // Converting after the scroll correctly accounts for its new offset.
             let fixedPoint = self.pan.location(in: scroll.window)
             scroll.setContentOffset(CGPoint(x: scroll.contentOffset.x, y: target), animated: false)
-            self.paintPoint(marker.convert(fixedPoint, from: scroll.window))
+            self.selectRectangle(to: marker.convert(fixedPoint, from: scroll.window))
         }
 
         private func stopEdgeClock() {
@@ -242,11 +288,12 @@ struct GallerySelectionPan: UIViewRepresentable {
             self.edgeClock = nil
         }
 
-        private func endStroke() {
+        private func endSelection() {
             self.stopEdgeClock()
             self.edgeSpeed = 0
-            self.stroke = nil
-            self.strokeWidth = nil
+            self.rectangle = nil
+            self.rectangleWidth = nil
+            self.initialSelection = []
         }
     }
 }

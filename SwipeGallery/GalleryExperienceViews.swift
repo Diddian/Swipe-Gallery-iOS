@@ -274,3 +274,137 @@ struct ReviewDockButton: View {
         .foregroundStyle(style.tint)
     }
 }
+
+struct GallerySettingsView: View {
+    @Binding var showSwipeGuide: Bool
+    var openSampleBurst: () -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Toggle("Show swipe guide", isOn: $showSwipeGuide)
+                } header: {
+                    Text("Review")
+                } footer: {
+                    Text("Show the practice guide when a photo is available. You can skip it anytime.")
+                }
+                Section {
+                    NavigationLink {
+                        advanced
+                    } label: {
+                        Label("Advanced", systemImage: "slider.horizontal.3")
+                    }
+                    .accessibilityIdentifier("gallery-settings-advanced")
+                }
+                Section("About") {
+                    LabeledContent("Maintainer", value: "@Diddian")
+                    Link(destination: URL(string: "https://github.com/Diddian/Swipe-Gallery-iOS")!) {
+                        Label("Source on GitHub", systemImage: "chevron.left.forwardslash.chevron.right")
+                    }
+                }
+            }
+            .navigationTitle("Settings")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
+            }
+        }
+    }
+
+    private var advanced: some View {
+        List {
+            Section {
+                NavigationLink {
+                    GallerySamplePhotoReview()
+                } label: {
+                    Label("Practice photo swipes", systemImage: "rectangle.stack")
+                }
+                .accessibilityIdentifier("try-photo-sample")
+                Button(action: openSampleBurst) {
+                    Label("Try sample burst", systemImage: "square.stack.3d.up")
+                }
+                .accessibilityIdentifier("try-best-shot-sample")
+            } header: {
+                Text("Practice")
+            } footer: {
+                Text("Uses sample artwork. No Photos access, library changes or review history.")
+            }
+        }
+        .navigationTitle("Advanced")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// A disposable session with no GalleryStore, PHAsset, or Photos writer.
+private struct GallerySamplePhotoReview: View {
+    private static let frames = 3
+    @State private var decisions: [ReviewSwipePolicy.Direction] = []
+    @GestureState private var offset: CGFloat = 0
+
+    var body: some View {
+        VStack(spacing: 16) {
+            if decisions.count < Self.frames {
+                VStack(spacing: 5) {
+                    Text("Sample \(decisions.count + 1) of \(Self.frames)")
+                        .font(.headline.monospacedDigit())
+                        .accessibilityIdentifier("sample-photo-progress")
+                    Text("Left to queue, right to keep. This is only practice.")
+                        .font(.footnote).foregroundStyle(.secondary)
+                }
+                GeometryReader { proxy in
+                    SampleBurstFrame(index: decisions.count)
+                        .clipShape(RoundedRectangle(cornerRadius: 22))
+                        .offset(x: offset)
+                        .contentShape(Rectangle())
+                        .gesture(DragGesture(minimumDistance: ReviewSwipePolicy.startDistance)
+                            .updating($offset) { drag, value, _ in
+                                value = ReviewSwipePolicy.displayOffset(x: drag.translation.width,
+                                                                       y: drag.translation.height)
+                            }
+                            .onEnded { drag in
+                                if let direction = ReviewSwipePolicy.direction(
+                                    width: proxy.size.width,
+                                    x: drag.translation.width, y: drag.translation.height,
+                                    predictedX: drag.predictedEndTranslation.width,
+                                    predictedY: drag.predictedEndTranslation.height
+                                ) { record(direction) }
+                            })
+                        .accessibilityLabel("Practice photo")
+                        .accessibilityIdentifier("sample-photo-card")
+                }
+                .aspectRatio(4.0 / 5.0, contentMode: .fit)
+                HStack {
+                    Button { record(.left) } label: { Label("Queue", systemImage: "trash") }
+                        .accessibilityIdentifier("sample-photo-queue")
+                    Spacer()
+                    Button { record(.right) } label: { Label("Keep", systemImage: "checkmark") }
+                        .accessibilityIdentifier("sample-photo-keep")
+                }
+                .buttonStyle(.bordered)
+            } else {
+                ContentUnavailableView("Practice complete", systemImage: "checkmark.circle",
+                                       description: Text("No photos or review history changed."))
+                Button("Start over") { decisions.removeAll() }
+                    .buttonStyle(.bordered)
+            }
+            if !decisions.isEmpty {
+                Button("Undo last sample choice") { decisions.removeLast() }
+                    .buttonStyle(.plain)
+                    .frame(minHeight: 44)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding()
+        .frame(maxWidth: 420)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .navigationTitle("Practice swipes")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func record(_ direction: ReviewSwipePolicy.Direction) {
+        guard decisions.count < Self.frames else { return }
+        decisions.append(direction)
+    }
+}

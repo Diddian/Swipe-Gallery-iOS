@@ -11,23 +11,76 @@ struct GalleryDragSelectionChecks {
         precondition(grid.index(at: p(300, 70)) == nil)
         precondition(grid.index(at: p(50, -1)) == nil)
         precondition(grid.index(at: p(.nan, 0)) == nil)
-        precondition(grid.crossed(from: p(5, 50), to: p(299, 50)) == [0, 1, 2])
-        precondition(grid.crossed(from: p(290, 50), to: p(10, 50)) == [2, 1, 0])
-        precondition(grid.crossed(from: p(50, 50), to: p(50, 289)) == [0, 3, 6])
-        precondition(grid.crossed(from: p(40, 40), to: p(260, 260)) == [0, 4])
-        precondition(grid.crossed(from: p(35, 241), to: p(420, 241)) == [6, 7])
-        precondition(grid.crossed(from: p(-100, 145), to: p(450, 145)) == [3, 4, 5])
-        precondition(grid.crossed(from: p(301, 50), to: p(301, 280)).isEmpty)
-        var stroke = GallerySelectionStroke()
-        precondition(stroke.extend(to: p(10, 50), in: grid) == [0])
-        precondition(stroke.extend(to: p(280, 50), in: grid) == [1, 2])
-        precondition(stroke.extend(to: p(10, 50), in: grid).isEmpty)
-        precondition(stroke.extend(to: p(10, 250), in: grid) == [3, 6])
+        precondition(GalleryDragGrid(width: 0, itemCount: 8).region(from: p(0, 0), to: p(200, 200)) == nil)
+        precondition(grid.region(from: p(250, 250), to: p(40, 40)) == nil) // Empty tail tile cannot start drag.
+
+        let initial: Set<Int> = [2, 4]
+        var selection = initial
+        var rectangle = GallerySelectionRectangle(start: p(10, 25))
+        func extend(_ point: CGPoint, expecting expected: Set<Int>) -> GallerySelectionRectangle.Delta {
+            let delta = rectangle.extend(to: point, in: grid)
+            selection = GallerySelectionRectangle.updatedSelection(
+                selection, adding: Set(delta.added), removing: Set(delta.removed), preserving: initial
+            )
+            precondition(selection == expected, "Unexpected rectangle \(selection.sorted())")
+            return delta
+        }
+        let expand = extend(p(290, 245), expecting: Set(0..<8))
+        precondition(expand.added.count == 8 && expand.removed.isEmpty)
+        let sameTile = extend(p(299, 299), expecting: Set(0..<8))
+        precondition(sameTile.isEmpty)
+        let shrink = extend(p(15, 30), expecting: [0, 2, 4])
+        precondition(Set(shrink.removed) == Set(1..<8) && shrink.added.isEmpty)
+        _ = extend(p(380, 125), expecting: Set(0..<6))
+        _ = extend(p(-50, 245), expecting: [0, 2, 3, 4, 6])
+        precondition(extend(p(.nan, 0), expecting: [0, 2, 3, 4, 6]).isEmpty)
+        let cancelled = rectangle.cancellation(in: grid)
+        precondition(GallerySelectionRectangle.updatedSelection(
+            selection, adding: Set(cancelled.added), removing: Set(cancelled.removed), preserving: initial
+        ) == initial)
+
+        var reverse = GallerySelectionRectangle(start: p(150, 150))
+        precondition(Set(reverse.extend(to: p(15, -90), in: grid).added) == [0, 1, 3, 4])
+        let crossedOrigin = reverse.extend(to: p(290, 280), in: grid)
+        precondition(Set(crossedOrigin.removed) == [0, 1, 3] && Set(crossedOrigin.added) == [5, 7])
+        let edgeMovement = reverse.extend(to: p(290, 95), in: grid)
+        precondition(Set(edgeMovement.removed) == [7] && Set(edgeMovement.added) == [1, 2])
+
+        // Exhaust the cell endpoints (plus overshoot) across small partial-last-row grids.
+        // Compare every delta against a separately computed naive rectangle occupancy oracle.
+        let coordinates: [Int] = [-10, 50, 100, 150, 200, 250, 310]
+        var comparisons = 0
+        for count in 1...8 {
+            let grid = GalleryDragGrid(width: 300, itemCount: count)
+            for original in 0..<count {
+                let col = original % 3
+                let row = original / 3
+                var box = GallerySelectionRectangle(start: p(CGFloat(col * 100 + 50), CGFloat(row * 100 + 50)))
+                var previous = Set<Int>()
+                for x in coordinates {
+                    for y in coordinates {
+                        let cornerColumn = max(0, min(2, x / 100))
+                        let cornerRow = max(0, min((count - 1) / 3, y / 100))
+                        let expected = Set((0..<count).filter { id in
+                            (min(col, cornerColumn)...max(col, cornerColumn)).contains(id % 3)
+                            && (min(row, cornerRow)...max(row, cornerRow)).contains(id / 3)
+                        })
+                        let delta = box.extend(to: p(CGFloat(x), CGFloat(y)), in: grid)
+                        let added = Set(delta.added)
+                        let removed = Set(delta.removed)
+                        precondition(added == expected.subtracting(previous) && added.count == delta.added.count)
+                        precondition(removed == previous.subtracting(expected) && removed.count == delta.removed.count)
+                        previous = expected
+                        comparisons += 1
+                    }
+                }
+            }
+        }
         precondition(GalleryDragGrid.startsSelection(translation: p(10, 0), velocity: p(0, 0)))
         precondition(GalleryDragGrid.startsSelection(translation: p(-10, -9), velocity: p(0, 0)))
         precondition(!GalleryDragGrid.startsSelection(translation: p(1, 16), velocity: p(0, 0)))
         precondition(!GalleryDragGrid.startsSelection(translation: p(0, 0), velocity: p(0, 0)))
         precondition(GalleryDragGrid.startsSelection(translation: p(0, 0), velocity: p(99, 10)))
-        print("PASS 22 drag-selection geometry, directional lock and no-double-toggle cases")
+        print("PASS \(comparisons) exhaustive rectangle steps, plus anchoring, shrink, cancellation and scroll intent")
     }
 }

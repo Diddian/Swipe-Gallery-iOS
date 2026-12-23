@@ -134,3 +134,14 @@ struct BestShotDecision: Equatable {
             && resolved.count == ids.count && Set(resolved) == Set(ids)
     }
 }
+
+/// Common timing for ordinary review swaps and short interface fades.
+enum GalleryMotion {
+    static let quickFadeSeconds = 0.14
+}
+
+enum ReviewReturnFeedback {
+    static let nothingToReturn = "Nothing to return."
+    static let inaccessibleItem = "This item isn’t available in your Photos library."
+    static let inaccessibleGroup = "Some items in this Best Shot group aren’t available. Nothing was returned."
+}
