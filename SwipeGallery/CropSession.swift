@@ -85,6 +85,29 @@ struct CropSession {
         return "\(sides.width):\(sides.height)"
     }
 
+    /// For an unlocked frame the top tool previews what its next tap applies.
+    /// The lower mode control continues to describe the actual frame.
+    var templateControlLabel: String {
+        if placement.mode == .locked { return presetLabel }
+        let next = nextTemplate
+        let sides = next.ratio.sides(landscape: next.landscape)
+        return "\(sides.width):\(sides.height)"
+    }
+
+    var templateControlAccessibilityValue: String {
+        if placement.mode == .locked { return presetLabel }
+        return "\(placement.mode.label); next preset \(templateControlLabel)"
+    }
+
+    var nextOrientationLabel: String { placement.landscape ? "Portrait" : "Landscape" }
+
+    private var nextTemplate: (ratio: CropRatio, landscape: Bool) {
+        let ratios = CropRatio.allCases
+        let index = ratios.firstIndex(of: placement.ratio) ?? 0
+        let next = (index + 1) % ratios.count
+        return (ratios[next], next == 0 ? !placement.landscape : placement.landscape)
+    }
+
     var ratioLabel: String {
         if placement.mode == .locked { return presetLabel }
         return placement.mode == .freeform ? "Freeform" : "Original"
@@ -103,12 +126,9 @@ struct CropSession {
 
     mutating func cycleTemplate() {
         let previous = placement
-        let ratios = CropRatio.allCases
-        if let index = ratios.firstIndex(of: placement.ratio) {
-            let next = (index + 1) % ratios.count
-            if next == 0 { placement.landscape.toggle() }
-            placement.ratio = ratios[next]
-        }
+        let next = nextTemplate
+        placement.ratio = next.ratio
+        placement.landscape = next.landscape
         placement.mode = .locked
         constrainCenter()
         finishStep(from: previous)

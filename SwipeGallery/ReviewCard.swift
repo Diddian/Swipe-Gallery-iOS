@@ -341,7 +341,21 @@ struct ReviewCard: View {
             Spacer(minLength: 0)
             if let cropEdit {
                 let draft = cropEdit.session
-                ratioTool(draft.wrappedValue.presetLabel, title: "Next ratio template", id: "crop-template") {
+                let canFlip = draft.wrappedValue.canFlipOrientation
+                tool(draft.wrappedValue.placement.landscape ? "rectangle.portrait" : "rectangle",
+                     title: "Switch crop to \(draft.wrappedValue.nextOrientationLabel)", id: "crop-orientation") {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: GalleryMotion.quickFadeSeconds)) {
+                        draft.wrappedValue.flipOrientation()
+                    }
+                }
+                .accessibilityValue(draft.wrappedValue.orientationLabel)
+                .opacity(canFlip ? 1 : 0)
+                .disabled(!canFlip)
+                .allowsHitTesting(canFlip)
+                .accessibilityHidden(!canFlip)
+                ratioTool(draft.wrappedValue.templateControlLabel, title: "Next ratio template", id: "crop-template",
+                          accessibilityValue: draft.wrappedValue.templateControlAccessibilityValue,
+                          previewOnly: draft.wrappedValue.placement.mode != .locked) {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: GalleryMotion.quickFadeSeconds)) {
                         draft.wrappedValue.cycleTemplate()
                     }
@@ -396,6 +410,7 @@ struct ReviewCard: View {
     }
 
     private func ratioTool(_ value: String, title: LocalizedStringKey, id: String,
+                           accessibilityValue: String? = nil, previewOnly: Bool = false,
                            action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(verbatim: value)
@@ -404,13 +419,14 @@ struct ReviewCard: View {
                 .minimumScaleFactor(0.65)
                 .padding(.horizontal, 3)
                 .frame(width: 44, height: 44)
-                .foregroundStyle(GalleryTheme.ink)
+                .foregroundStyle(GalleryTheme.ink.opacity(previewOnly ? 0.76 : 1))
                 .contentShape(Circle())
         }
         .buttonStyle(GalleryPressStyle())
         .galleryGlass(in: Circle(), interactive: true)
         .accessibilityLabel(Text(title))
-        .accessibilityValue(Text(verbatim: value))
+        .accessibilityValue(Text(verbatim: accessibilityValue ?? value))
+        .accessibilityHint(previewOnly ? Text("Applies this preset and locks the crop") : Text(""))
         .accessibilityIdentifier(id)
     }
 

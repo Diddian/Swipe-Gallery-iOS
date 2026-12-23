@@ -87,6 +87,31 @@ struct CropSessionChecks {
         direct.undo()
         precondition(direct.placement == angled)
 
+        var orientation = CropSession(assetID: "orientation", sourceSize: extent.size)
+        precondition(orientation.templateControlLabel == "3:2")
+        precondition(orientation.nextOrientationLabel == "Portrait" && orientation.orientationLabel == "Landscape")
+        orientation.flipOrientation()
+        precondition(orientation.templateControlLabel == "2:3" && orientation.placement.quarterTurns == 0)
+        precondition(orientation.nextOrientationLabel == "Landscape")
+        orientation.cycleFrameMode()
+        precondition(!orientation.canFlipOrientation && orientation.templateControlLabel == "4:5")
+        precondition(orientation.templateControlAccessibilityValue == "Freeform; next preset 4:5")
+        let workingFreeform = orientation.placement
+        orientation.flipOrientation()
+        precondition(orientation.placement == workingFreeform)
+        orientation.cycleFrameMode()
+        precondition(orientation.templateControlAccessibilityValue == "Original; next preset 4:5")
+        let displayedNext = orientation.templateControlLabel
+        orientation.cycleTemplate()
+        precondition(orientation.placement.mode == .locked && orientation.presetLabel == displayedNext)
+        for _ in 0..<4 { orientation.cycleTemplate() }
+        precondition(orientation.presetLabel == "1:1" && !orientation.canFlipOrientation)
+        let square = orientation.placement
+        orientation.flipOrientation()
+        precondition(orientation.placement == square)
+        orientation.undo()
+        precondition(orientation.presetLabel == "9:16" && orientation.placement.quarterTurns == 0)
+
         print("Crop geometry, mode cycle, freeform, template, rotate, preview/export and undo passed")
     }
 }

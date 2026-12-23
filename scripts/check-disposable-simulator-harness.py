@@ -31,7 +31,7 @@ elif name == "xcrun":
     elif args[:2] == ["simctl", "addmedia"]:
         assert len(args[3:]) == 73 and all(pathlib.Path(f).exists() for f in args[3:])
     elif args[:2] == ["xcresulttool", "get"]:
-        print(json.dumps({"passedTests": 3 if os.environ.get("MOCK_SKIP") else 4,
+        print(json.dumps({"passedTests": 5 if os.environ.get("MOCK_SKIP") else 6,
                           "failedTests": 0, "skippedTests": 1 if os.environ.get("MOCK_SKIP") else 0}))
     elif "swiftc" in args:
         output = pathlib.Path(after("-o"))
@@ -51,7 +51,7 @@ elif name == "xcodebuild":
         app.mkdir(parents=True)
     elif args[0] == "test-without-building":
         assert os.environ.get("TEST_RUNNER_SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS") == "1"
-        assert len([arg for arg in args if arg.startswith("-only-testing:")]) == 4
+        assert len([arg for arg in args if arg.startswith("-only-testing:")]) == 6
         pathlib.Path(after("-resultBundlePath")).mkdir()
 '''
 
@@ -82,7 +82,7 @@ class HarnessContracts(unittest.TestCase):
         ops = [call[2] for call in calls]
         self.assertEqual(ops, ["create", "boot", "bootstatus", "addmedia", "install", "privacy", "shutdown", "delete"])
         self.assertTrue(all(call[3] == UID for call in calls[1:]))
-        self.assertIn("fixture-ui=4 passed, 0 failed, 0 skipped", receipt)
+        self.assertIn("fixture-ui=6 passed, 0 failed, 0 skipped", receipt)
 
     def test_skip_is_nonpass_and_lifecycle_still_cleans_up(self):
         calls, receipt = self.invoke(status=1, MOCK_SKIP="1")

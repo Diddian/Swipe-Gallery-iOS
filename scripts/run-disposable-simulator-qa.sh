@@ -80,6 +80,8 @@ xcodebuild test-without-building -project "$project/SwipeGallery.xcodeproj" -sch
   -configuration Debug -destination "$destination" -derivedDataPath "$scratch/DerivedData" \
   -parallel-testing-enabled NO -test-timeouts-enabled YES -default-test-execution-time-allowance 120 \
   -resultBundlePath "$output/SwipeGallery.xcresult" \
+  -only-testing:SwipeGalleryUITests/GalleryFlowTests/testGalleryDragSelectsAcrossRowAndKeepsExistingSelection \
+  -only-testing:SwipeGalleryUITests/GalleryFlowTests/testPhotoCropOrientationModesAndSaveStayInline \
   -only-testing:SwipeGalleryUITests/GalleryFlowTests/testVerticalFlicksScrollWithoutChangingSelection \
   -only-testing:SwipeGalleryUITests/GalleryFlowTests/testVideoTransportDoesNotResizeHeldCanvas \
   -only-testing:SwipeGalleryUITests/GalleryFlowTests/testStoppingVideoCopyDoesNotChangeOriginal \
@@ -90,8 +92,8 @@ import json
 import sys
 with open(sys.argv[1]) as file:
     summary = json.load(file)
-if (summary.get("passedTests"), summary.get("failedTests"), summary.get("skippedTests")) != (4, 0, 0):
-    raise SystemExit("Required four fixture tests did not all execute and pass; inspect the xcresult.")
+if (summary.get("passedTests"), summary.get("failedTests"), summary.get("skippedTests")) != (6, 0, 0):
+    raise SystemExit("Required six fixture tests did not all execute and pass; inspect the xcresult.")
 PYQA
-printf 'fixture-ui=4 passed, 0 failed, 0 skipped\n' >> "$output/receipt.txt"
+printf 'fixture-ui=6 passed, 0 failed, 0 skipped\n' >> "$output/receipt.txt"
 printf '%s\n' "QA completed on a disposable simulator; fixture Photos, data and simulator are being removed. Results: $output"

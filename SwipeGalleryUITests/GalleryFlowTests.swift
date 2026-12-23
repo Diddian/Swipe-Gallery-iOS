@@ -142,6 +142,18 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertTrue(second.isSelected, "A crossed photo must be selected even on a fast drag")
         if hasThird { XCTAssertTrue(third.isSelected) }
         XCTAssertTrue(app.staticTexts[hasThird ? "3 selected" : "2 selected"].exists)
+        if ProcessInfo.processInfo.environment["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] == "1" {
+            let lastCell = tiles.element(boundBy: 5)
+            XCTAssertTrue(lastCell.waitForExistence(timeout: 5) && lastCell.isHittable)
+            let sweepStart = first.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.72))
+            let sweepEnd = lastCell.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.35))
+            sweepStart.press(forDuration: 0.05, thenDragTo: sweepEnd)
+            for index in 0..<6 {
+                XCTAssertTrue(tiles.element(boundBy: index).isSelected,
+                              "Rectangle must include off-trail corners as well as touched cells")
+            }
+            XCTAssertTrue(app.staticTexts["6 selected"].exists)
+        }
         app.buttons["Cancel"].tap()
         XCTAssertTrue(app.buttons["Select"].exists)
     }
@@ -205,6 +217,58 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertFalse(Set(final.map(\.label)).isSubset(of: afterLabels), "The thumb-angle drag must keep scrolling")
         app.buttons["Cancel"].tap()
         XCTAssertTrue(app.buttons["Select"].exists)
+    }
+
+    @MainActor
+    func testPhotoCropOrientationModesAndSaveStayInline() throws {
+        try requireDisposablePhotosFixture()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        let open = app.buttons["open-grid"]
+        XCTAssertTrue(open.waitForExistence(timeout: 10) && open.isEnabled)
+        open.tap()
+        let photo = app.descendants(matching: .any).matching(identifier: "grid-item")
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Photo,")).firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout: 10))
+        photo.tap()
+        let crop = app.buttons["crop"]
+        XCTAssertTrue(crop.waitForExistence(timeout: 10))
+        crop.tap()
+        let preset = app.buttons["crop-template"], orientation = app.buttons["crop-orientation"]
+        let mode = app.buttons["crop-ratio"], rotate = app.buttons["rotate-crop"]
+        let frame = app.descendants(matching: .any)["crop-frame"]
+        let canvas = app.descendants(matching: .any)["review-canvas"]
+        XCTAssertTrue(frame.waitForExistence(timeout: 5) && preset.exists && orientation.exists)
+        XCTAssertEqual(preset.value as? String, "3:2")
+        XCTAssertGreaterThanOrEqual(orientation.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(orientation.frame.height, 44)
+        retainScreenshot(app, as: "Photo Crop: locked 3 by 2")
+        orientation.tap()
+        XCTAssertEqual(preset.value as? String, "2:3")
+        XCTAssertEqual(canvas.value as? String, "Original orientation", "Frame orientation must never rotate source pixels")
+        mode.tap()
+        XCTAssertTrue((preset.value as? String)?.contains("Freeform; next preset 4:5") == true)
+        XCTAssertFalse(orientation.exists, "Freeform cannot expose a redundant orientation action")
+        XCTAssertTrue(app.descendants(matching: .any)["crop-freeform-handle"].exists)
+        retainScreenshot(app, as: "Photo Crop: Freeform with truthful next preset")
+        mode.tap()
+        XCTAssertTrue((preset.value as? String)?.contains("Original; next preset 4:5") == true)
+        XCTAssertFalse(orientation.exists)
+        preset.tap()
+        XCTAssertEqual(preset.value as? String, "4:5", "The prospective number must be the preset that was actually applied")
+        XCTAssertTrue(orientation.exists)
+        rotate.tap()
+        XCTAssertEqual(canvas.value as? String, "90 degrees clockwise")
+        XCTAssertEqual(preset.value as? String, "5:4")
+        let save = app.buttons["save-crop"]
+        waitUntilEnabled(save)
+        save.tap()
+        let committed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !frame.exists }, object: frame)
+        XCTAssertEqual(XCTWaiter.wait(for: [committed], timeout: 20), .completed, "Non-destructive Photos adjustment must finish")
+        XCTAssertTrue(crop.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+        retainScreenshot(app, as: "Photo Crop: returned inline after confirmed Save")
     }
 
     @MainActor
