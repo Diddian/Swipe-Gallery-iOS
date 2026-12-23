@@ -185,6 +185,43 @@ struct ReviewExperienceRegression {
         check(groupedReturn.undoTarget.flatMap(groupedReturn.intactBestShotUndoIDs(for:)) == ["group-a", "group-b"],
               "a Photos deletion outside Best Shot must not hide an intact reversible group")
 
+        let historical = Data(#"{"decisions":{"old":"kept"},"ratings":{},"history":[]}"#.utf8)
+        let oldReviewFile = try JSONDecoder().decode(ReviewLedger.self, from: historical)
+        check(oldReviewFile.keptReviewResumeID == nil && oldReviewFile.keptIDs == ["old"],
+              "older reviews.json without the optional checkpoint keeps all decisions")
+        var savedReview = ReviewLedger()
+        savedReview.record(.kept, for: "first")
+        savedReview.record(.kept, for: "second")
+        savedReview.rate("second", stars: 4)
+        let originalKeptDecisions = savedReview.decisions
+        let originalKeptHistory = savedReview.history.map(\.id)
+        check(savedReview.setKeptReviewResumeID("second"), "background/exit can save the exact current kept ID")
+        check(!savedReview.setKeptReviewResumeID("second"), "an identical background/close request does not write again")
+        check(savedReview.decisions == originalKeptDecisions && savedReview.history.map(\.id) == originalKeptHistory
+              && savedReview.ratings["second"] == 4, "checkpoint does not append or rewind decisions, ratings or audit history")
+        var concurrentReview = savedReview
+        concurrentReview.record(.kept, for: "concurrent-review")
+        check(!savedReview.matchesReviewContent(concurrentReview), "a bookmark cannot replace a newer persisted history")
+        concurrentReview = savedReview
+        concurrentReview.setKeptReviewResumeID("first")
+        check(savedReview.matchesReviewContent(concurrentReview), "another window changing only its bookmark does not alter review content")
+
+        let bytes = try encoder.encode(savedReview)
+        var restoredReview = try JSONDecoder().decode(ReviewLedger.self, from: bytes)
+        let resumed = KeptReviewPass(restoredReview.keptIDs, resumeMatching: { $0 == restoredReview.keptReviewResumeID })
+        check(resumed.current == "second", "app relaunch restores a real known kept item, not an array index")
+        let inaccessible = KeptReviewPass(["first"], resumeMatching: { $0 == restoredReview.keptReviewResumeID })
+        check(inaccessible.current == "first", "a hidden Photos item cannot reappear in the kept pass")
+        restoredReview.record(.queued, for: "second")
+        check(restoredReview.keptReviewResumeID == nil && restoredReview.pending == ["second"], "queueing the bookmarked item and clearing its marker is one ledger update")
+        check(!restoredReview.setKeptReviewResumeID("second"), "a stale queued checkpoint cannot resurrect an item after an in-flight decision")
+        check(restoredReview.setKeptReviewResumeID("first"), "another valid kept item can checkpoint")
+        check(restoredReview.setKeptReviewResumeID(nil), "reaching the end deliberately clears the bookmark")
+        check(!restoredReview.setKeptReviewResumeID(nil), "an already-cleared checkpoint is a no-op")
+        check(!restoredReview.setKeptReviewResumeID("deleted-or-unavailable"), "an unknown asset can never become the resume ID")
+        let completed = try JSONDecoder().decode(ReviewLedger.self, from: encoder.encode(restoredReview))
+        check(completed.keptReviewResumeID == nil && completed.keptIDs == ["first"], "explicit completion remains cleared after restart without losing kept entries")
+
         print("PASS: \(passed) review experience fixtures")
     }
 }

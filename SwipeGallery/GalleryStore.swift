@@ -8,7 +8,9 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     @Published private(set) var deck: [PHAsset] = []
     @Published private(set) var current: PHAsset?
     @Published private(set) var ledger = ReviewLedger()
-    @Published private(set) var working = false
+    @Published private(set) var working = false {
+        didSet { if !working { flushKeptReviewCheckpoint() } }
+    }
     @Published private(set) var loaded = false
     @Published private(set) var deletionReceipt: QueueDeletionReceipt?
     @Published var message: String?
@@ -18,6 +20,8 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     private var archive: URL?
     private let similarity = PhotoSimilarity()
     private var observing = false
+    private enum KeptCheckpoint { case write(String?) }
+    private var pendingKeptCheckpoint: KeptCheckpoint?
 
     var canRead: Bool { status == .authorized || status == .limited }
 
@@ -318,6 +322,42 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             let b = right.creationDate ?? .distantPast
             return a == b ? left.localIdentifier < right.localIdentifier : a > b
         }
+    }
+
+    func checkpointKeptReview(_ id: String?) {
+        pendingKeptCheckpoint = .write(id)
+        flushKeptReviewCheckpoint()
+    }
+
+    private func flushKeptReviewCheckpoint() {
+        guard !working, let request = pendingKeptCheckpoint, let archive else { return }
+        pendingKeptCheckpoint = nil
+        guard case .write(let candidate) = request else { return }
+        let valid = candidate.flatMap { id -> String? in
+            guard canRead, ledger.decisions[id] == .kept, assets(for: [id]).first != nil else { return nil }
+            return id
+        }
+        // Never reuse a snapshot from before an async decision. Only the
+        // latest ledger is modified, and an identical marker is a no-op.
+        var update = ledger
+        guard update.setKeptReviewResumeID(valid) else { return }
+        guard let bytes = try? Data(contentsOf: archive),
+              let onDisk = try? JSONDecoder().decode(ReviewLedger.self, from: bytes),
+              ledger.matchesReviewContent(onDisk) else {
+            // Do not write a bookmark over a different history of decisions,
+            // including an earlier irreversible Photos operation whose local save failed.
+            pendingKeptCheckpoint = .write(valid)
+            return
+        }
+        if !save(update, to: archive, reportError: false) {
+            pendingKeptCheckpoint = .write(valid)
+        }
+    }
+
+    func validSavedKeptReviewID() -> String? {
+        guard canRead, let id = ledger.keptReviewResumeID, ledger.decisions[id] == .kept,
+              assets(for: [id]).first != nil else { return nil }
+        return id
     }
 
     func pendingAssets() -> [PHAsset] {

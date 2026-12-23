@@ -337,7 +337,11 @@ struct GalleryView: View {
 
     private var observedGallery: some View {
         galleryLayout
-        .task { GalleryDiagnostics.start(); store.open() }
+        .task {
+            GalleryDiagnostics.start()
+            store.open()
+            keptResumeID = store.validSavedKeptReviewID()
+        }
         .task(id: comparisonAnchor?.fingerprint) {
             guard let anchor = comparisonAnchor else { return }
             let group = await store.similar(to: anchor)
@@ -348,6 +352,8 @@ struct GalleryView: View {
             if phase == .active && store.loaded {
                 store.open()
                 scheduleQuickRotation()
+            } else if phase == .background && route == .kept {
+                checkpointCurrentKeptReview()
             }
         }
         .onChange(of: displayedAsset?.fingerprint, initial: true) { _, fingerprint in
@@ -366,7 +372,10 @@ struct GalleryView: View {
             if comparison.count < 2 { comparison = [] }
         }
         .onChange(of: store.library) { _, _ in reconcileLibrary() }
-        .onChange(of: store.canRead) { _, allowed in if !allowed { reconcileLibrary() } }
+        .onChange(of: store.canRead) { _, allowed in
+            if !allowed { reconcileLibrary() }
+            else if route == .review { keptResumeID = store.validSavedKeptReviewID() }
+        }
     }
 
     private var completionContent: some View {
@@ -1024,9 +1033,19 @@ struct GalleryView: View {
         closeKeptReview()
     }
 
-    private func closeKeptReview() {
+    private func saveKeptReviewCheckpoint(_ id: String?) {
+        keptResumeID = id
+        store.checkpointKeptReview(id)
+    }
+
+    private func checkpointCurrentKeptReview() {
         let currentID = keptPass?.current?.localIdentifier
         keptResumeID = currentID.flatMap { currentKeptAsset($0)?.localIdentifier }
+        saveKeptReviewCheckpoint(keptResumeID)
+    }
+
+    private func closeKeptReview() {
+        checkpointCurrentKeptReview()
         animate {
             endCrop("kept review ended")
             keptPass = nil
@@ -1039,6 +1058,7 @@ struct GalleryView: View {
 
     private func openGrid(from asset: PHAsset?) {
         guard !store.working else { return }
+        if route == .kept { checkpointCurrentKeptReview() }
         animate {
             if coachActive { finishCoach() }
             browseArrival = nil
@@ -1193,6 +1213,7 @@ struct GalleryView: View {
         if !store.canRead {
             if case .bestShot(.library) = inlineMode { closeInlineMode() }
             if case .transform = inlineMode { closeInlineMode() }
+            if route == .kept { saveKeptReviewCheckpoint(nil) }
             route = .review
             keptPass = nil
             keptResumeID = nil

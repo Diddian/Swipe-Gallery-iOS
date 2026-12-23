@@ -23,7 +23,7 @@ struct ReviewLedger: Codable {
         let count: Int
     }
 
-    struct Entry: Identifiable, Codable {
+    struct Entry: Identifiable, Codable, Equatable {
         var id = UUID()
         let assetID: String
         let date: Date
@@ -35,6 +35,8 @@ struct ReviewLedger: Codable {
     private(set) var decisions: [String: Action] = [:]
     private(set) var ratings: [String: Int] = [:]
     private(set) var history: [Entry] = []
+
+    private(set) var keptReviewResumeID: String? = nil
 
     var pending: [String] {
         decisions.compactMap { $0.value == .queued ? $0.key : nil }
@@ -74,6 +76,20 @@ struct ReviewLedger: Codable {
         return groupEntries.map(\.assetID)
     }
 
+    /// A bookmark-only save cannot replace any newer on-disk review contents.
+    func matchesReviewContent(_ other: Self) -> Bool {
+        decisions == other.decisions && ratings == other.ratings && history == other.history
+    }
+
+    /// A UI bookmark only. Updating it cannot add a rating, decision or history entry.
+    @discardableResult
+    mutating func setKeptReviewResumeID(_ candidate: String?) -> Bool {
+        let eligible = candidate.flatMap { decisions[$0] == .kept ? $0 : nil }
+        guard keptReviewResumeID != eligible else { return false }
+        keptReviewResumeID = eligible
+        return true
+    }
+
     mutating func record(_ action: Action, for id: String, thumbnail: Data? = nil, group: DecisionGroup? = nil) {
         switch action {
         case .kept, .queued:
@@ -82,6 +98,9 @@ struct ReviewLedger: Codable {
             decisions.removeValue(forKey: id)
         case .cropped:
             break
+        }
+        if keptReviewResumeID == id, decisions[id] != .kept {
+            keptReviewResumeID = nil
         }
         let preview = thumbnail ?? history.last { $0.assetID == id }?.thumbnail
         history.append(Entry(assetID: id, date: .now, action: action,
