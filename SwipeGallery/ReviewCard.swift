@@ -182,8 +182,14 @@ struct ReviewCard: View {
         })
         let level = Double(zoom.scale).formatted(.percent.precision(.fractionLength(0)))
         let described = surface
-            .onChange(of: viewport) { _, size in zoom = zoom.clamped(in: size, media: zoomMediaSize) }
-            .onChange(of: quickRotationTurns) { _, _ in zoom = zoom.clamped(in: viewport, media: zoomMediaSize) }
+            .onChange(of: viewport) { _, size in
+                guard !editing else { return }
+                zoom = zoom.clamped(in: size, media: zoomMediaSize)
+            }
+            .onChange(of: quickRotationTurns) { _, _ in
+                guard !editing else { return }
+                zoom = zoom.clamped(in: viewport, media: zoomMediaSize)
+            }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Review media")
             .accessibilityValue(level)
@@ -232,6 +238,7 @@ struct ReviewCard: View {
     @ViewBuilder private func mountedMedia(in viewport: CGSize, crop: CropGuideGeometry?) -> some View {
         let middle = CGPoint(x: viewport.width / 2, y: viewport.height / 2)
         if let player {
+            let videoZoom = zoom.videoPresentation(isEditing: transformEdit != nil)
             // The same native player remains mounted; quick rotate only changes display geometry.
             let turns = transformEdit == nil ? quickRotationTurns : 0
             let swapped = turns % 2 == 1
@@ -240,8 +247,8 @@ struct ReviewCard: View {
                        height: swapped ? viewport.width : viewport.height)
                 .rotationEffect(.degrees(Double(turns) * 90))
                 .frame(width: viewport.width, height: viewport.height)
-                .scaleEffect(zoom.scale)
-                .offset(zoom.offset)
+                .scaleEffect(videoZoom.scale)
+                .offset(videoZoom.offset)
         } else if let photo {
             let fit = ReviewZoomViewport.fittedContent(media: photo.size, in: viewport)
             let turns = cropEdit?.session.wrappedValue.placement.quarterTurns ?? transformEdit?.quarterTurns ?? quickRotationTurns

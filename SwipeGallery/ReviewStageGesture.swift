@@ -26,6 +26,12 @@ struct ReviewZoomViewport: Equatable {
 
     var isZoomed: Bool { scale > 1.01 }
 
+    /// The video edit already has the crop/export composition applied. Review
+    /// zoom is only a viewing aid and must not crop the composed preview again.
+    func videoPresentation(isEditing: Bool) -> Self {
+        isEditing ? Self() : self
+    }
+
     static func fittedContent(media: CGSize, in viewport: CGSize) -> CGSize {
         guard media.width > 0, media.height > 0, viewport.width > 0, viewport.height > 0 else { return viewport }
         let ratio = min(viewport.width / media.width, viewport.height / media.height)
