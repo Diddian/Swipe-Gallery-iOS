@@ -94,6 +94,26 @@ struct ReviewExperienceRegression {
               "an active coach always intercepts decision requests")
         check(!SwipeTourProgress.blocksLiveAction(startedInPractice: false, coachActive: false),
               "normal post-practice gestures reach the existing decision handler")
+        var curated = KeptReviewPass(["a", "removed", "b", "c"], resumeMatching: { $0 == "b" })
+        check(curated.current == "b" && curated.position == 2, "resume exact last viewed kept source")
+        check(curated.browse(.previous, retaining: { $0 != "removed" }) && curated.current == "a",
+              "previous skips a removed item without jumping forward")
+        check(curated.count == 3 && curated.position == 0, "discarded neighbor no longer contributes to progress")
+        check(curated.browse(.next) && curated.current == "b", "next cannot revisit a discarded item")
+        curated.removeCurrent()
+        check(curated.current == "c" && curated.count == 2 && curated.position == 1,
+              "queueing current keeps its successor in frame and removes it from kept")
+        check(curated.browse(.previous) && curated.current == "a", "back never revisits the now-queued asset")
+        var sole = KeptReviewPass(["gone", "current"], resumeMatching: { $0 == "current" })
+        check(!sole.browse(.previous, retaining: { _ in false }) && sole.current == "current" && sole.position == 0,
+              "no valid previous item retains the current card")
+        sole.removeCurrent()
+        check(sole.current == nil && sole.count == 0, "last queued item ends the pass")
+        let missing = KeptReviewPass(["a", "c"], resumeMatching: { $0 == "b" })
+        check(missing.current == "a", "a missing resume target falls back safely")
+        let completeAgain = KeptReviewPass(["a", "c"])
+        check(completeAgain.current == "a", "a fresh pass starts at the beginning")
+
         print("PASS: \(passed) review experience fixtures")
     }
 }

@@ -82,6 +82,7 @@ struct GalleryView: View {
     @State private var route = Route.review
     @State private var inspectedAsset: PHAsset?
     @State private var keptPass: KeptReviewPass<PHAsset>?
+    @State private var keptResumeID: String?
     @State private var selection: Set<String>?
     @State private var scrollAnchor: String?
     @State private var showBatchRating = false
@@ -448,7 +449,7 @@ struct GalleryView: View {
                     headerTextButton("Cancel") { animate { selection = nil } }
                 }
             } else if route == .kept, let keptPass {
-                iconButton("chevron.left", label: "End kept review", action: closeKeptReview)
+                iconButton("chevron.left", label: "Leave kept review", action: closeKeptReview)
                     .galleryGlass(in: Circle(), interactive: true)
                     .accessibilityIdentifier("end-kept-review")
                 VStack(alignment: .leading, spacing: 2) {
@@ -587,8 +588,8 @@ struct GalleryView: View {
                                                     action: promptToDeleteReviewedItems)
                         }
                         if store.ledger.hasKept {
-                            GalleryCompletionAction(title: "Review kept", symbol: "photo.on.rectangle.angled",
-                                                    action: openKeptReview)
+                            GalleryCompletionAction(title: keptResumeID == nil ? "Review kept" : "Continue kept review",
+                                                    symbol: "photo.on.rectangle.angled", action: openKeptReview)
                                 .accessibilityIdentifier("review-kept")
                         }
                         if store.ledger.undoTarget != nil {
@@ -916,13 +917,17 @@ struct GalleryView: View {
         if route == .kept {
             guard !store.working, keptPass?.current?.localIdentifier == asset.localIdentifier else { return }
             let id = asset.localIdentifier
+            guard store.ledger.decisions[id] == .kept else { refreshKeptCurrent(); return }
             if store.ledger.canAdvanceKeptWithoutWrite(action, for: id) {
                 advanceKeptReview()
             } else if action == .queued || action == .kept {
                 Task {
                     guard route == .kept, keptPass?.current?.localIdentifier == id else { return }
                     if await store.decide(action, ids: [id], image: image),
-                       route == .kept, keptPass?.current?.localIdentifier == id { advanceKeptReview() }
+                       route == .kept, keptPass?.current?.localIdentifier == id {
+                        if action == .queued { keptPass?.removeCurrent(); refreshKeptCurrent() }
+                        else { advanceKeptReview() }
+                    }
                 }
             }
             return
@@ -936,8 +941,10 @@ struct GalleryView: View {
 
     private func openKeptReview() {
         guard route == .review, displayedAsset == nil, !store.working else { return }
-        let pass = KeptReviewPass(store.keptAssets())
+        let resumeID = keptResumeID
+        let pass = KeptReviewPass(store.keptAssets(), resumeMatching: { $0.localIdentifier == resumeID })
         guard pass.current != nil else {
+            keptResumeID = nil
             store.message = "No kept items are in the accessible Photos library."
             return
         }
@@ -953,18 +960,25 @@ struct GalleryView: View {
         refreshKeptCurrent()
     }
 
+    private func currentKeptAsset(_ id: String) -> PHAsset? {
+        guard store.ledger.decisions[id] == .kept else { return nil }
+        return store.assets(for: [id]).first
+    }
+
     private func refreshKeptCurrent() {
         while let id = keptPass?.current?.localIdentifier {
-            if let latest = store.assets(for: [id]).first {
+            if let latest = currentKeptAsset(id) {
                 keptPass?.replaceCurrent(with: latest)
                 return
             }
-            keptPass?.advance()
+            keptPass?.removeCurrent()
         }
         closeKeptReview()
     }
 
     private func closeKeptReview() {
+        let currentID = keptPass?.current?.localIdentifier
+        keptResumeID = currentID.flatMap { currentKeptAsset($0)?.localIdentifier }
         animate {
             endCrop("kept review ended")
             keptPass = nil
@@ -1006,9 +1020,15 @@ struct GalleryView: View {
                 inspectedAsset = neighbor
                 moved = true
             case .kept:
-                guard keptPass?.browse(direction) == true else { return false }
-                refreshKeptCurrent()
-                moved = true
+                guard var pass = keptPass else { return false }
+                var resolved: PHAsset?
+                moved = pass.browse(direction, retaining: { item in
+                    resolved = currentKeptAsset(item.localIdentifier)
+                    return resolved != nil
+                })
+                // Publish stale removals even when there was no reachable neighbour.
+                if let resolved { pass.replaceCurrent(with: resolved) }
+                keptPass = pass
             }
             guard moved, let fingerprint = displayedAsset?.fingerprint, fingerprint != asset.fingerprint else { return moved }
             browseArrival = (fingerprint, direction)
@@ -1110,6 +1130,7 @@ struct GalleryView: View {
             if case .transform = inlineMode { closeInlineMode() }
             route = .review
             keptPass = nil
+            keptResumeID = nil
             inspectedAsset = nil
             selection = nil
             batch = nil

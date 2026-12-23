@@ -7,8 +7,8 @@ ui = (root / "SwipeGallery/GalleryExperienceViews.swift").read_text()
 empty = app[app.index("private var emptyState:"):app.index("private func promptToDeleteReviewedItems")]
 checks = {
     "one component for all three completion actions":
-        all(f'GalleryCompletionAction(title: "{title}"' in empty for title in
-            ["Delete queued items…", "Review kept"])
+        'GalleryCompletionAction(title: "Delete queued items…"' in empty
+        and 'GalleryCompletionAction(title: keptResumeID == nil ? "Review kept" : "Continue kept review"' in empty
         and 'GalleryCompletionAction(title: store.canUndoBestShotGroup' in empty
         and ".buttonStyle(.bordered)" not in empty,
     "one capsule for Review and Gallery, only navigation":

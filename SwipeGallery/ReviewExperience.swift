@@ -49,7 +49,10 @@ struct KeptReviewPass<Item> {
     private var items: [Item]
     private(set) var position = 0
 
-    init(_ items: [Item]) { self.items = items }
+    init(_ items: [Item], resumeMatching: ((Item) -> Bool)? = nil) {
+        self.items = items
+        if let resumeMatching, let index = items.firstIndex(where: resumeMatching) { position = index }
+    }
 
     var count: Int { items.count }
     var current: Item? { items.indices.contains(position) ? items[position] : nil }
@@ -58,10 +61,24 @@ struct KeptReviewPass<Item> {
         if current != nil { position += 1 }
     }
 
-    @discardableResult mutating func browse(_ direction: ReviewBrowseDirection) -> Bool {
-        guard let destination = direction.destination(from: position, count: count) else { return false }
-        position = destination
-        return true
+    /// A reclassified or inaccessible item leaves this pass, not the underlying library.
+    mutating func removeCurrent() {
+        guard items.indices.contains(position) else { return }
+        items.remove(at: position)
+    }
+
+    @discardableResult mutating func browse(_ direction: ReviewBrowseDirection,
+                                           retaining isAvailable: (Item) -> Bool = { _ in true }) -> Bool {
+        while let destination = direction.destination(from: position, count: count) {
+            if isAvailable(items[destination]) {
+                position = destination
+                return true
+            }
+            // Removing a stale preceding row moves our existing item one slot left.
+            items.remove(at: destination)
+            if destination < position { position -= 1 }
+        }
+        return false
     }
 
     mutating func replaceCurrent(with item: Item) {

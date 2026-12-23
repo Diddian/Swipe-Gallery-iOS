@@ -5,7 +5,8 @@ import sys
 root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).absolute().parent.parent
 read = lambda file: (root / "SwipeGallery" / (file + ".swift")).read_text()
 app, card, best, rotate, crop, dock = map(read, ["SwipeGalleryApp", "ReviewCard", "BestShotView", "ReviewMediaEditor", "CropEditor", "GalleryExperienceViews"])
-kept_cta = app.partition('GalleryCompletionAction(title: "Review kept"')[2].partition('accessibilityIdentifier("review-kept")')[0]
+kept_start = 'GalleryCompletionAction(title: keptResumeID == nil ? "Review kept" : "Continue kept review"'
+kept_cta = app.partition(kept_start)[2].partition('accessibilityIdentifier("review-kept")')[0]
 checks = {
     "single inline mode owner": "enum InlineMode" in app and "@State private var inlineMode: InlineMode?" in app and "private var transformRequest" in app and "inlineMode == nil" in app,
     "only history/queue remain on sheet": app.count(".sheet(") == 1 and ".sheet(item: $sheet)" in app,
@@ -13,7 +14,7 @@ checks = {
     "no photo or video badge lookup in review": "asset.badges" not in card and "func badge(" not in card,
     "info lives with queue, not media": "GalleryControlGroup {\n                    infoButton\n                    queueButton" in app and 'accessibilityIdentifier("metadata")' not in card,
     "review & kept share the four dock buttons": 'if route != .kept' not in app[app.find("private func actions(for"):app.find("private func cropActions")] and all(f'identifier: "{x}"' in app for x in ["delete", "undo", "rate", "keep"]),
-    "review kept CTA uses shared completion style": "action: openKeptReview" in kept_cta
+    "review kept CTA uses shared completion style for both titles": kept_start in app and "action: openKeptReview" in kept_cta
         and ".borderedProminent" not in kept_cta and ".tint(" not in kept_cta,
     "return label is visible in the dock": 'title: "Return", identifier: "undo",\n' in app,
     "inline rotation does not own job or navigation": "NavigationStack" not in rotate and "ReviewDockRow {" in rotate and "if startCopy" in rotate and "close()" in rotate,

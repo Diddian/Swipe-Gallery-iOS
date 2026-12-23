@@ -40,6 +40,9 @@ jobs:
           python3 scripts/check-video-crop-viewport.py
           xcrun swiftc SwipeGallery/ReviewStageGesture.swift scripts/check-review-zoom.swift -o "$RUNNER_TEMP/zoom-check"
           "$RUNNER_TEMP/zoom-check"
+          python3 scripts/check-kept-resume.py
+          xcrun swiftc SwipeGallery/ReviewExperience.swift SwipeGallery/ReviewLedger.swift SwipeGallery/ReviewSwipePolicy.swift scripts/check-review-experience.swift -o "$RUNNER_TEMP/review-experience-check"
+          "$RUNNER_TEMP/review-experience-check"
       - name: Gallery drag-selection regressions
         run: |
           python3 scripts/check-gallery-drag-contract.py

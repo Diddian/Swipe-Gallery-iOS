@@ -1,30 +1,44 @@
 # Swipe Gallery iOS
 
-Swipe Gallery is a native iOS 17+ app for reviewing the photos and videos in Apple Photos.
+Swipe Gallery is a native iOS 17+ app for reviewing photos and videos in Apple Photos. A swipe makes a review decision; it does not immediately delete media.
+
+## Review a photo or video
 
 - Swipe left or tap **Delete** to queue the item. Swipe right or tap **Keep** to mark it reviewed while leaving the original in Photos.
-- Tap **Return** to bring back the last reviewable decision. At the end of review, confirm deletion of only queued items or choose Not now. Open the trash icon at any time to inspect the queue, return individual items, or move the queue to **Recently Deleted** using Apple’s confirmation. Recover committed deletions from the Photos app.
-- Tap the media for full screen. Swipe gestures and the four review buttons still work there. The star opens a 0–5 rating slider, and the circled exclamation mark swaps it for available metadata. Ratings are stored in Swipe Gallery.
-- The four-column grid shows accessible library items, including kept items and items queued for deletion. Items already in Recently Deleted are recovered in Photos. Tap a thumbnail to open its card, or hold it to select multiple items. Review badges and selection circles appear only in selection mode.
-- In grid selection, Remove opens the Photos deletion queue, Keep marks the selection reviewed, and Rate applies the same local star rating to each item. Crop opens the selected editable still photos one at a time. Save applies each crop and Skip advances without editing that photo.
-- Navigation and action controls use native Liquid Glass on iOS 26, with system material on earlier versions.
-- Tap the crop icon on a still photo to frame it. Tap the ratio to cycle through orientation-aware sizes, pinch or drag to reposition, and use Return to undo the last change. Save applies the crop to the same asset in Photos, where the original is available through Revert.
-- Videos autoplay muted in Apple’s native player, with pause, unmute, and a seekable playback timeline. Capture badges reflect the media types reported by Photos.
-- The similar-photo strip uses on-device Vision to compare nearby shots whose previews are available locally. Tap a thumbnail to examine it before deciding.
-- Review history keeps the latest 32 actions and stores up to 10 KB per thumbnail. The review ledger is local and excluded from backup.
+- Tap **Return** to undo the most recent reviewable decision. The **Favourite** control opens the local rating panel, where you can choose a 0–5 star rating. The information control shows available metadata.
+- Tap near either edge of the media to browse previous or next without making a decision. Hold the media to return to the gallery grid. Pinch to zoom on photos and videos; drag while zoomed, then reset zoom to resume review gestures. VoiceOver also provides named browse and zoom actions.
+- Videos autoplay muted with a native player, a compact play/pause button, a seekable timeline and a mute control on the far right.
+- The four review actions (Delete, Return, Favourite, Keep) stay in the same bottom dock. Editing changes the dock controls without opening a separate crop screen. Navigation and interactive controls use native Liquid Glass on iOS 26, with system material on earlier versions.
+
+## Gallery and selection
+
+The grid shows accessible library items, including kept items and items queued for deletion. Items already in Recently Deleted are recovered in Photos. Tap a thumbnail to open its card. Tap **Select**, then tap or drag across the grid for rectangular multi-selection. Selection badges appear in selection mode.
+
+- **Remove** queues selected items for review before deletion.
+- **Keep** marks selected items reviewed.
+- **Rate** applies the same local star rating to selected items.
+- **Crop** opens selected editable still photos one at a time; save each crop or skip it.
+
+At the end of the review, choose **Review kept** to revisit kept items, or **Delete queued items…** to review the deletion queue. **Continue kept review** returns to the last accessible kept item if you leave midway during the same app session. Items moved to the queue are removed from the kept pass immediately. Use the trash icon whenever you want to inspect or return individual queued items. Only the separate Photos confirmation moves eligible queued items to **Recently Deleted**. Choose Not now to leave them untouched.
+
+## Edit and save
+
+Tap **Crop** to frame a photo or an eligible video using the same media screen. The small tool beside Rotate cycles aspect-ratio templates; the bottom frame control switches between Freeform, Original and Lock ratio. Pinch or drag to position the frame. For still photos, **Return** undoes a crop change and **Save** applies a non-destructive Photos adjustment to the same asset, whose original remains available through Revert. **Cancel** or **Skip** leaves an unsaved crop unchanged.
+
+Quick **Rotate** turns the media immediately without replacing the review dock. It queues an edited copy in Photos after a short pause rather than overwriting the original. You can move to the next item while the copy is prepared. If preparing a rotation copy fails before Photos import begins, **Retry rotation** offers the same supported operation on the same asset and orientation. It does not silently repeat a Photos import after an uncertain result.
+
+For compatible rotate-only video copies, the app can change orientation metadata without re-encoding. Video crops and incompatible sources still render. iOS permits limited background time, so stay in the app for long edits when possible. A copy isn't marked saved until Photos confirms it.
+
+## Best Shot and practice
+
+**Best Shot** appears when on-device Vision finds visual matches among nearby unreviewed photos whose previews are available locally. Browse the comparison, pick a keeper, review the rest and explicitly confirm the queue change. This keeps one and queues the others; it never deletes them. Return can restore an intact latest Best Shot decision.
+
+Try the first-use practice prompt on the review screen, or open **Settings → Advanced → Practice photo swipes** or **Try sample burst**. The Settings practice samples do not need Photos access, change the library, or write review history.
+
+Review history keeps the latest 32 actions and stores up to 10 KB per thumbnail. The review ledger is local and excluded from backup.
 
 ## Build and import
 
 Open `SwipeGallery.xcodeproj` in Xcode. For an unsigned arm64 device IPA, run `scripts/build-ipa.sh` with Xcode 26 or newer selected. GitHub Actions also packages the IPA on the build branch.
 
-Import `Swipe-Gallery-iOS.ipa` with the **+** button in [LiveContainer](https://livecontainer.github.io/docs/installation/standalone). LiveContainer handles guest signing. Grant Photos access when prompted.
-
-### Best Shot
-A **Best Shot** button appears when the current photo has visual matches among nearby unreviewed photos. Swipe the comparison or tap a thumbnail. Pick a keeper, review the rest together, then explicitly confirm the queue change. This keeps one and queues the others; it never deletes them. The usual deletion queue and Photos confirmation are separate. **Return** reopens the whole group if it is still the latest intact review decision; individual queue returns remain available.
-
-No similar photos? Open **Review history → Try sample burst**. The same flow uses three drawn sample frames without Photos access or real decisions. If Photos access is unavailable or review is complete, the sample is also available on the empty screen.
-
-### Inspect and copy media
-Pinch a photo or video in review, then drag to inspect it. Reset zoom to use swipes and edge taps again; the previous-photo button and playback controls remain available while zoomed. VoiceOver also exposes zoom in, zoom out, and reset on the media.
-
-**Save copy** returns to the gallery while an edited copy is prepared and added to Photos. Compatible rotate-only clips change orientation metadata without re-encoding; crops and incompatible sources still render. The original is never replaced. iOS permits limited background time, so stay in the app for long edits when possible. A copy isn't marked saved until Photos confirms it.
+Import `Swipe-Gallery-iOS.ipa` with the **+** button in [LiveContainer](https://livecontainer.github.io/docs/installation/standalone). LiveContainer handles guest signing. Grant Photos access when prompted. On-device permissions, real 4K exports and gesture behavior still need physical iPhone acceptance for a new build.
