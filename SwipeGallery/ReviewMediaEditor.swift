@@ -4,6 +4,7 @@ import SwiftUI
 
 struct ReviewMediaEditRequest {
     let asset: PHAsset
+    let sessionID = UUID()
     var enteringCrop = false
 }
 
@@ -13,8 +14,10 @@ struct ReviewMediaEditor: View {
     let close: () -> Void
     let previewReady: Bool
     let copyBusy: Bool
+    let ownCopyBusy: Bool
+    let submissionUncertain: Bool
     @Binding var selection: ReviewMediaTransform
-    let startCopy: (PHAsset, ReviewCopySource, ReviewMediaTransform) -> Bool
+    let startCopy: (PHAsset, ReviewCopySource, ReviewMediaTransform) -> Void
     private var asset: PHAsset { request.asset }
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -29,6 +32,7 @@ struct ReviewMediaEditor: View {
     private var controls: some View {
         ReviewDockRow {
             ReviewDockButton(symbol: "xmark", title: "Cancel", identifier: "cancel-media-copy", action: close)
+                .disabled(ownCopyBusy)
             if !(asset.mediaType == .video && request.enteringCrop) {
                 ReviewDockButton(symbol: "rotate.right", title: "Rotate", identifier: "rotate-media-copy",
                                  accessibilityTitle: "Rotate clockwise") {
@@ -36,20 +40,21 @@ struct ReviewMediaEditor: View {
                         selection.rotateClockwise()
                     }
                 }
-                .disabled(!previewReady)
+                .disabled(!previewReady || copyBusy)
             }
             ReviewDockButton(symbol: "arrow.counterclockwise", title: "Reset", identifier: "reset-media-copy") {
                 selection = ReviewMediaTransform()
             }
             .disabled(!selection.hasChanges || copyBusy)
-            ReviewDockButton(symbol: error != nil ? "arrow.clockwise" : "checkmark",
-                             title: copyBusy ? "Copy in progress" : error != nil ? "Retry" : preparation == nil ? "Preparing" : "Save copy",
+            ReviewDockButton(symbol: submissionUncertain ? "photo.on.rectangle" : error != nil ? "arrow.clockwise" : "checkmark",
+                             title: copyBusy ? "Copy in progress" : submissionUncertain ? "Check Photos"
+                                 : error != nil ? "Retry" : preparation == nil ? "Preparing" : "Save copy",
                              identifier: "save-media-copy", style: .keep) {
                 if error != nil { generation += 1 }
                 else { apply() }
             }
-            .accessibilityHint(error ?? "")
-            .disabled(copyBusy || (error == nil && (preparation == nil || !previewReady || !selection.hasChanges)))
+            .accessibilityHint(submissionUncertain ? "Photos did not confirm the copy. Check Photos before trying again." : error ?? "")
+            .disabled(copyBusy || submissionUncertain || (error == nil && (preparation == nil || !previewReady || !selection.hasChanges)))
         }
     }
 
@@ -65,7 +70,8 @@ struct ReviewMediaEditor: View {
     }
 
     private func apply() {
-        guard let preparation, previewReady, selection.hasChanges, error == nil else { return }
-        if startCopy(asset, preparation, selection) { close() }
+        guard let preparation, previewReady, selection.hasChanges, error == nil,
+              !copyBusy, !submissionUncertain else { return }
+        startCopy(asset, preparation, selection)
     }
 }

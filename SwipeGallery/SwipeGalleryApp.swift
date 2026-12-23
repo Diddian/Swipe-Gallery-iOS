@@ -94,6 +94,7 @@ struct GalleryView: View {
     @State private var comparisonAnchor: PHAsset?
     @State private var inlineMode: InlineMode?
     @State private var transformSelection = ReviewMediaTransform()
+    @State private var draftLifecycle = ReviewTransformDraftLifecycle()
     @State private var quickRotation = ReviewQuickRotation<PHAsset>()
     @State private var failedQuickRotation: ReviewQuickRotation<PHAsset>.Intent?
     @State private var rotationWake: Task<Void, Never>?
@@ -260,6 +261,7 @@ struct GalleryView: View {
     }
 
     private func closeInlineMode() {
+        if let request = transformRequest { draftLifecycle.discard(session: request.sessionID) }
         animate { inlineMode = nil }
         scheduleQuickRotation()
     }
@@ -644,11 +646,15 @@ struct GalleryView: View {
         ReviewDock {
             ZStack {
                 if let request = transformRequest {
+                    let attempt = ReviewTransformDraftLifecycle.Attempt(session: request.sessionID, edit: transformSelection)
                     ReviewMediaEditor(request: request, close: closeInlineMode, previewReady: transformPreviewReady,
-                                      copyBusy: mediaCopyJob.isActive, selection: $transformSelection) { asset, source, edit in
-                        mediaCopyJob.start(asset: asset, source: source, selection: edit,
-                                           save: saveAssetCopy, finished: { _ in scheduleQuickRotation() })
+                                      copyBusy: mediaCopyJob.isActive,
+                                      ownCopyBusy: draftLifecycle.active?.session == request.sessionID,
+                                      submissionUncertain: draftLifecycle.isBlocked(attempt),
+                                      selection: $transformSelection) { asset, source, edit in
+                        startTransformCopy(request: request, asset: asset, source: source, edit: edit)
                     }
+                    .id(request.sessionID)
                     .transition(dockTransition)
                 } else {
                     ReviewDockRow {
@@ -829,6 +835,23 @@ struct GalleryView: View {
                 quickRotation.complete(intent, saved: false)
                 scheduleQuickRotation()
             }
+        }
+    }
+
+    private func startTransformCopy(request: ReviewMediaEditRequest, asset: PHAsset,
+                                    source: ReviewCopySource, edit: ReviewMediaTransform) {
+        let attempt = ReviewTransformDraftLifecycle.Attempt(session: request.sessionID, edit: edit)
+        guard !mediaCopyJob.isActive, transformRequest?.sessionID == attempt.session,
+              displayedAsset?.fingerprint == asset.fingerprint, draftLifecycle.begin(attempt) else { return }
+        let started = mediaCopyJob.start(asset: asset, source: source, selection: edit, save: saveAssetCopy) { saved in
+            let outcome = draftLifecycle.complete(attempt, currentSession: transformRequest?.sessionID,
+                                                  saved: saved, submitted: mediaCopyJob.didSubmitToPhotos)
+            if outcome == .close { closeInlineMode() }
+            else { scheduleQuickRotation() }
+        }
+        if !started {
+            _ = draftLifecycle.complete(attempt, currentSession: transformRequest?.sessionID,
+                                        saved: false, submitted: false)
         }
     }
 

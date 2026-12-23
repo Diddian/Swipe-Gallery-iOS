@@ -263,6 +263,35 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any)["media-copy-saved"].exists)
         XCTAssertEqual(canvas.value as? String, "Original orientation")
         retainScreenshot(app, as: "Synthetic video copy: safely stopped")
+        // The same held-export fixture now exercises the crop editor, not just
+        // standalone Rotate. It must keep the ratio and orientation on Stop.
+        let crop = app.buttons["crop"]
+        XCTAssertTrue(crop.exists)
+        crop.tap()
+        let ratio = app.buttons["video-copy-ratio"]
+        waitUntilEnabled(ratio)
+        ratio.tap()
+        XCTAssertEqual(ratio.value as? String, "1:1")
+        let rotateInCrop = app.buttons["rotate-media-copy"]
+        rotateInCrop.tap()
+        let orientation = canvas.value as? String
+        XCTAssertEqual(orientation, "90 degrees clockwise")
+        let save = app.buttons["save-media-copy"]
+        waitUntilEnabled(save)
+        save.tap()
+        XCTAssertTrue(stop.waitForExistence(timeout: 10))
+        XCTAssertTrue(ratio.exists, "Save must not close the editor before Photos confirms")
+        stop.tap()
+        XCTAssertTrue(receipt.waitForExistence(timeout: 5))
+        waitUntilEnabled(save)
+        XCTAssertEqual(ratio.value as? String, "1:1", "Stop retains the selected crop ratio")
+        XCTAssertEqual(canvas.value as? String, orientation)
+        XCTAssertFalse(app.descendants(matching: .any)["media-copy-saved"].exists)
+        retainScreenshot(app, as: "Synthetic video Crop: stopped but original draft remains")
+        app.buttons["cancel-media-copy"].tap()
+        XCTAssertFalse(ratio.exists)
+        XCTAssertEqual(canvas.value as? String, "Original orientation")
+
     }
 
     @MainActor
@@ -302,6 +331,13 @@ final class GalleryFlowTests: XCTestCase {
         #else
         throw XCTSkip("This fixture must never run on a real device")
         #endif
+    }
+
+    @MainActor
+    private func waitUntilEnabled(_ element: XCUIElement) {
+        XCTAssertTrue(element.waitForExistence(timeout: 10))
+        let ready = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in element.isEnabled }, object: element)
+        XCTAssertEqual(XCTWaiter.wait(for: [ready], timeout: 10), .completed)
     }
 
     @MainActor

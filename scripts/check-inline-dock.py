@@ -17,7 +17,10 @@ checks = {
     "review kept CTA uses shared completion style for both titles": kept_start in app and "action: openKeptReview" in kept_cta
         and ".borderedProminent" not in kept_cta and ".tint(" not in kept_cta,
     "return label is visible in the dock": 'title: "Return", identifier: "undo",\n' in app,
-    "inline rotation does not own job or navigation": "NavigationStack" not in rotate and "ReviewDockRow {" in rotate and "if startCopy" in rotate and "close()" in rotate,
+    "inline rotation does not own job or navigation": "NavigationStack" not in rotate
+        and "ReviewDockRow {" in rotate and "startCopy(asset, preparation, selection)" in rotate
+        and "close()" not in rotate.partition("private func apply()")[2]
+        and "if outcome == .close { closeInlineMode() }" in app,
     "photo crop framing control no longer overlays photo": "CropControl" not in crop and 'identifier: "crop-ratio"' in app and "cropActions(for: asset)" in app,
     "inline compare and explicit queue review": "ReviewDock {" in best and "NavigationStack" not in best and ".confirmationDialog" not in best and "review = selection.decision" in best and "commit(decision)" in best,
     "sample does not read or commit real assets": "guard case .library(let assets) = source" in best and "sampleFinished = true\n            return" in best,

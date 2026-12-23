@@ -60,6 +60,7 @@ native() {
   native experience SwipeGallery/ReviewExperience.swift SwipeGallery/ReviewLedger.swift SwipeGallery/ReviewSwipePolicy.swift scripts/check-review-experience.swift
   native drag SwipeGallery/GalleryDragSelection.swift scripts/check-gallery-drag-selection.swift
   native seek SwipeGallery/ReviewSwipePolicy.swift SwipeGallery/ReviewExperience.swift scripts/check-review-seek.swift
+  native crop-draft SwipeGallery/ReviewMediaTransform.swift scripts/check-video-crop-draft.swift
 } | tee "$output/native.log"
 
 uuid="$(xcrun simctl create "SwipeGallery QA ${branch_sha:0:8} $$" "$type" "$runtime")"

@@ -234,6 +234,7 @@ final class ReviewMediaCopyJob: ObservableObject {
     private var lease = UIBackgroundTaskIdentifier.invalid
     var isActive: Bool { task != nil }
     private(set) var preImportRetryAllowed = false
+    private(set) var didSubmitToPhotos = false
 
     func start(asset: PHAsset, source: ReviewCopySource, selection: ReviewMediaTransform,
                save: @escaping (PHAsset, URL) async throws -> Void, finished: @escaping (_ saved: Bool) -> Void = { _ in }) -> Bool {
@@ -246,6 +247,7 @@ final class ReviewMediaCopyJob: ObservableObject {
                finished: @escaping (_ saved: Bool) -> Void) -> Bool {
         guard task == nil, selection.hasChanges else { return false }
         preImportRetryAllowed = false
+        didSubmitToPhotos = false
         status = .rendering
         lease = UIApplication.shared.beginBackgroundTask(withName: "Save Gallery copy") { [weak self] in
             // UIKit runs expiry on the main thread. If PhotoKit already accepted a request,
@@ -301,6 +303,7 @@ final class ReviewMediaCopyJob: ObservableObject {
                 }
                 try Task.checkCancellation()
                 phase = .addingToPhotos
+                didSubmitToPhotos = true
                 status = .addingToPhotos
                 GalleryDiagnostics.record("copy.photos.started")
                 try await save(asset, url)

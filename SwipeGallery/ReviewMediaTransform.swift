@@ -75,3 +75,39 @@ struct ReviewMediaTransform: Equatable {
         return CGRect(x: floor((size.width - w) / 2), y: floor((size.height - h) / 2), width: w, height: h)
     }
 }
+
+/// Tracks one explicit inline-edit copy, never the independent quick-rotate lane.
+struct ReviewTransformDraftLifecycle {
+    struct Attempt: Equatable {
+        let session: UUID
+        let edit: ReviewMediaTransform
+    }
+
+    enum Outcome: Equatable { case stale, close, keep, uncertain }
+    private(set) var active: Attempt?
+    private var blocked: [Attempt] = []
+
+    func isBlocked(_ attempt: Attempt) -> Bool { blocked.contains(attempt) }
+
+    mutating func begin(_ attempt: Attempt) -> Bool {
+        guard active == nil, attempt.edit.hasChanges, !isBlocked(attempt) else { return false }
+        active = attempt
+        return true
+    }
+
+    mutating func complete(_ attempt: Attempt, currentSession: UUID?, saved: Bool, submitted: Bool) -> Outcome {
+        guard active == attempt else { return .stale }
+        active = nil
+        guard currentSession == attempt.session else { return .stale }
+        if saved { return .close }
+        if submitted {
+            blocked.append(attempt)
+            return .uncertain
+        }
+        return .keep
+    }
+
+    mutating func discard(session: UUID) {
+        blocked.removeAll { $0.session == session }
+    }
+}
