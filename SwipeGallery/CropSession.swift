@@ -25,7 +25,7 @@ enum CropFrameMode: CaseIterable {
 
     var label: String {
         switch self {
-        case .locked: "Locked"
+        case .locked: "Lock ratio"
         case .freeform: "Freeform"
         case .original: "Original"
         }
@@ -80,8 +80,13 @@ struct CropSession {
         aspect(for: placement)
     }
 
+    var presetLabel: String {
+        let sides = placement.ratio.sides(landscape: placement.landscape)
+        return "\(sides.width):\(sides.height)"
+    }
+
     var ratioLabel: String {
-        if let ratioSides { return "\(ratioSides.width):\(ratioSides.height)" }
+        if placement.mode == .locked { return presetLabel }
         return placement.mode == .freeform ? "Freeform" : "Original"
     }
 
@@ -99,7 +104,7 @@ struct CropSession {
     mutating func cycleTemplate() {
         let previous = placement
         let ratios = CropRatio.allCases
-        if placement.mode == .locked, let index = ratios.firstIndex(of: placement.ratio) {
+        if let index = ratios.firstIndex(of: placement.ratio) {
             let next = (index + 1) % ratios.count
             if next == 0 { placement.landscape.toggle() }
             placement.ratio = ratios[next]

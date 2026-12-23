@@ -14,6 +14,14 @@ rail = card.partition("private var toolRail")[2].partition("private func playbac
 checks = {
     "mode control cycles in the four-button dock without menu": "crop?.cycleFrameMode()" in dock
         and 'identifier: "crop-ratio"' in dock and "Menu {" not in dock and ".accessibilityHint(" in dock,
+    "photo numeric aspect is on top and lower switch is mode-only": 'ratioTool(draft.wrappedValue.presetLabel' in rail
+        and 'Text(verbatim: value)' in rail and '.accessibilityValue(Text(verbatim: value))' in rail
+        and 'title: LocalizedStringKey(mode.label)' in dock and '.accessibilityValue(mode.label)' in dock
+        and 'modeTitle' not in dock and 'case .locked: "Lock ratio"' in model
+        and 'if placement.mode == .locked, let index' not in model,
+    "video has the same top placement and keeps one save-copy owner": 'ratioTool(videoPresetLabel(for: transformEdit)' in rail
+        and 'id: "video-copy-ratio"' in rail and 'id: "rotate-media-copy"' in rail
+        and 'transformSelection.cycleFraming()' in app,
     "template and rotate are quiet retained circular tools": 'id: "crop-template"' in rail and 'id: "rotate-crop"' in rail
         and "draft.wrappedValue.cycleTemplate()" in rail and "draft.wrappedValue.rotateClockwise()" in rail,
     "end-to-end rotate stays in draft and renders before crop": "cropEdit?.session.wrappedValue.placement.quarterTurns" in card

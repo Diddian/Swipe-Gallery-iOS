@@ -13,7 +13,7 @@ checks={
     "crop and rotate are right-aligned in the rail above the unchanged dock": "Spacer(minLength: 0)" in rail and ".padding(.horizontal, 16)" in rail and "            toolRail" in card and "                card(for: asset)" in app and "                footer" in app,
     "the tool slot keeps its height during edit": ".frame(width: 44, height: 44)" in rail
         and 'id: "crop-template"' in rail and 'id: "rotate-crop"' in rail
-        and ".opacity(transformEdit != nil ? 0 : 1)" in rail and ".accessibilityHidden(transformEdit != nil)" in rail,
+        and ".opacity(transformEdit == nil || onCycleVideoTemplate != nil ? 1 : 0)" in rail and ".accessibilityHidden(transformEdit != nil && onCycleVideoTemplate == nil)" in rail,
     "flat, zero-gutter photo tiles": "GridItem(.flexible(minimum: 1), spacing: 0)" in grid and "LazyVGrid(columns: columns, spacing: 0)" in grid and ".strokeBorder(" not in grid and ".clipShape(RoundedRectangle" not in grid and "            .padding(5)" not in grid,
     "video duration is readable without a badge outline": bool(duration) and ".galleryPlate(" not in duration and "LinearGradient(" in duration,
     "photo selection remains visible and accessible": 'selected ? "checkmark.circle.fill" : "circle"' in grid and ".isSelected" in grid and 'Text("Toggle selection")' in grid,

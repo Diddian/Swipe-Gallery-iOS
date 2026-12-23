@@ -45,7 +45,7 @@ struct CropSessionChecks {
         var direct = CropSession(assetID: "rotated", sourceSize: extent.size)
         precondition(direct.placement.mode == .locked && direct.ratioLabel == "3:2")
         direct.cycleFrameMode()
-        precondition(direct.placement.mode == .freeform && direct.aspect == 1.5)
+        precondition(direct.placement.mode == .freeform && direct.aspect == 1.5 && direct.presetLabel == "3:2")
         let beforeReshape = direct.placement
         let canvas = CGSize(width: 350, height: 525)
         let fullGuide = CropGuideGeometry(session: direct, media: extent.size, in: canvas)
@@ -61,15 +61,13 @@ struct CropSessionChecks {
         precondition(direct.aspect > 1.5 && direct.ratioSides == nil)
         let custom = direct.aspect
         direct.cycleFrameMode()
-        precondition(direct.placement.mode == .original && direct.aspect == 4.0 / 3.0)
+        precondition(direct.placement.mode == .original && direct.aspect == 4.0 / 3.0 && direct.presetLabel == "3:2")
         direct.cycleFrameMode()
         precondition(direct.placement.mode == .locked && direct.ratioLabel == "3:2")
         direct.cycleFrameMode()
         precondition(direct.aspect == custom, "cycling does not throw away the user's freeform shape")
         direct.cycleTemplate()
-        precondition(direct.placement.mode == .locked && direct.ratioLabel == "3:2")
-        direct.cycleTemplate()
-        precondition(direct.ratioLabel == "5:4")
+        precondition(direct.placement.mode == .locked && direct.presetLabel == "5:4", "Top template always advances; selecting it locks the frame")
 
         let initialHeading = direct.placement
         direct.move(from: initialHeading, magnification: 2, translation: CGSize(width: 30, height: -30),

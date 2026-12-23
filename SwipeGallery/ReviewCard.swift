@@ -27,6 +27,9 @@ struct ReviewCard: View {
     let asset: PHAsset
     let cropEdit: ReviewCropBinding?
     let transformEdit: ReviewMediaTransform?
+    let onCycleVideoTemplate: (() -> Void)?
+    let onRotateVideoCrop: (() -> Void)?
+    let videoCropReady: Bool
     let quickRotationTurns: Int
     let onPreviewReady: (Bool) -> Void
     let disabled: Bool
@@ -310,12 +313,11 @@ struct ReviewCard: View {
             Spacer(minLength: 0)
             if let cropEdit {
                 let draft = cropEdit.session
-                tool("crop", title: "Next ratio template", id: "crop-template") {
+                ratioTool(draft.wrappedValue.presetLabel, title: "Next ratio template", id: "crop-template") {
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: GalleryMotion.quickFadeSeconds)) {
                         draft.wrappedValue.cycleTemplate()
                     }
                 }
-                .accessibilityValue(draft.wrappedValue.ratioLabel)
                 .accessibilityAction(named: Text("Flip template orientation")) {
                     if draft.wrappedValue.canFlipOrientation { draft.wrappedValue.flipOrientation() }
                 }
@@ -324,6 +326,14 @@ struct ReviewCard: View {
                         draft.wrappedValue.rotateClockwise()
                     }
                 }
+            } else if let transformEdit, let onCycleVideoTemplate, let onRotateVideoCrop {
+                ratioTool(videoPresetLabel(for: transformEdit), title: "Next video crop ratio",
+                          id: "video-copy-ratio", action: onCycleVideoTemplate)
+                    .accessibilityHint(transformEdit.framing == .original ? "Original framing" : "")
+                    .disabled(!videoCropReady)
+                tool("rotate.right", title: "Rotate video clockwise", id: "rotate-media-copy",
+                     action: onRotateVideoCrop)
+                    .disabled(!videoCropReady)
             } else {
                 if let bestShot {
                     tool("square.on.square", title: "Best Shot", id: "open-best-shot", action: bestShot)
@@ -339,10 +349,41 @@ struct ReviewCard: View {
             }
         }
         .padding(.horizontal, 16)
-        .opacity(transformEdit != nil ? 0 : 1)
-        .accessibilityHidden(transformEdit != nil)
-        .disabled(disabled || transformEdit != nil)
+        .opacity(transformEdit == nil || onCycleVideoTemplate != nil ? 1 : 0)
+        .accessibilityHidden(transformEdit != nil && onCycleVideoTemplate == nil)
+        .disabled(disabled || (transformEdit != nil && onCycleVideoTemplate == nil))
         .accessibilityIdentifier("review-tool-rail")
+    }
+
+    private func videoPresetLabel(for edit: ReviewMediaTransform) -> String {
+        guard edit.framing == .original else { return edit.framing.label }
+        let unturned = edit.quarterTurns.isMultiple(of: 2)
+        let width = unturned ? asset.pixelWidth : asset.pixelHeight
+        let height = unturned ? asset.pixelHeight : asset.pixelWidth
+        guard width > 0, height > 0 else { return edit.framing.label }
+        var a = width
+        var b = height
+        while b != 0 { (a, b) = (b, a % b) }
+        return "\(width / a):\(height / a)"
+    }
+
+    private func ratioTool(_ value: String, title: LocalizedStringKey, id: String,
+                           action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(verbatim: value)
+                .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                .lineLimit(1)
+                .minimumScaleFactor(0.65)
+                .padding(.horizontal, 3)
+                .frame(width: 44, height: 44)
+                .foregroundStyle(GalleryTheme.ink)
+                .contentShape(Circle())
+        }
+        .buttonStyle(GalleryPressStyle())
+        .galleryGlass(in: Circle(), interactive: true)
+        .accessibilityLabel(Text(title))
+        .accessibilityValue(Text(verbatim: value))
+        .accessibilityIdentifier(id)
     }
 
     private func tool(_ symbol: String, title: LocalizedStringKey, id: String,

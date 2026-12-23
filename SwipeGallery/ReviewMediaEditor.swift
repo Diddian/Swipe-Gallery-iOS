@@ -29,28 +29,19 @@ struct ReviewMediaEditor: View {
     private var controls: some View {
         ReviewDockRow {
             ReviewDockButton(symbol: "xmark", title: "Cancel", identifier: "cancel-media-copy", action: close)
-            ReviewDockButton(symbol: "rotate.right", title: "Rotate", identifier: "rotate-media-copy",
-                             accessibilityTitle: "Rotate clockwise") {
-                withAnimation(reduceMotion || asset.mediaType == .video ? nil : .easeInOut(duration: 0.18)) {
-                    selection.rotateClockwise()
+            if !(asset.mediaType == .video && request.enteringCrop) {
+                ReviewDockButton(symbol: "rotate.right", title: "Rotate", identifier: "rotate-media-copy",
+                                 accessibilityTitle: "Rotate clockwise") {
+                    withAnimation(reduceMotion || asset.mediaType == .video ? nil : .easeInOut(duration: 0.18)) {
+                        selection.rotateClockwise()
+                    }
                 }
-            }
-            .disabled(!previewReady)
-            if asset.mediaType == .video {
-                ReviewDockButton(symbol: "crop", title: LocalizedStringKey(selection.framing.label),
-                                 identifier: "video-copy-ratio", accessibilityTitle: "Next video crop ratio") {
-                    let choices = ReviewMediaTransform.Framing.allCases
-                    let current = choices.firstIndex(of: selection.framing) ?? 0
-                    selection.framing = choices[(current + 1) % choices.count]
-                }
-                .accessibilityValue(selection.framing.label)
                 .disabled(!previewReady)
-            } else {
-                ReviewDockButton(symbol: "arrow.counterclockwise", title: "Reset", identifier: "reset-media-copy") {
-                    selection = ReviewMediaTransform()
-                }
-                .disabled(!selection.hasChanges)
             }
+            ReviewDockButton(symbol: "arrow.counterclockwise", title: "Reset", identifier: "reset-media-copy") {
+                selection = ReviewMediaTransform()
+            }
+            .disabled(!selection.hasChanges || copyBusy)
             ReviewDockButton(symbol: error != nil ? "arrow.clockwise" : "checkmark",
                              title: copyBusy ? "Copy in progress" : error != nil ? "Retry" : preparation == nil ? "Preparing" : "Save copy",
                              identifier: "save-media-copy", style: .keep) {

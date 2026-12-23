@@ -338,6 +338,11 @@ struct GalleryView: View {
             .confirmQueueDeletion($deletionIntent) { ids in await store.emptyQueue(expectedIDs: ids) }
     }
 
+    private func videoCropEditing(_ asset: PHAsset) -> Bool {
+        guard let request = transformRequest else { return false }
+        return request.enteringCrop && asset.mediaType == .video && request.asset.fingerprint == asset.fingerprint
+    }
+
     private func card(for asset: PHAsset) -> some View {
         let photoCrop: ReviewCropBinding? = crop.flatMap { snapshot in
             guard snapshot.assetID == asset.localIdentifier else { return nil }
@@ -349,6 +354,9 @@ struct GalleryView: View {
         let canCompare = route == .review && comparison.count >= 2 && !coachActive
         return ReviewCard(asset: asset, cropEdit: photoCrop,
                           transformEdit: transformRequest == nil ? nil : transformSelection,
+                          onCycleVideoTemplate: videoCropEditing(asset) ? { transformSelection.cycleFraming() } : nil,
+                          onRotateVideoCrop: videoCropEditing(asset) ? { transformSelection.rotateClockwise() } : nil,
+                          videoCropReady: transformPreviewReady && !mediaCopyJob.isActive,
                           quickRotationTurns: quickRotation.previewTurns(for: asset.fingerprint),
                           onPreviewReady: { ready in
                               if transformRequest?.asset.fingerprint == asset.fingerprint {
@@ -686,14 +694,13 @@ struct GalleryView: View {
         }
         .disabled(crop?.canUndo != true)
         let mode = crop?.placement.mode ?? .locked
-        let modeTitle = mode == .locked ? "Locked \(crop?.ratioLabel ?? "")" : mode.label
         ReviewDockButton(symbol: mode == .locked ? "lock" : mode == .freeform ? "crop" : "aspectratio",
-                         title: LocalizedStringKey(modeTitle), identifier: "crop-ratio",
+                         title: LocalizedStringKey(mode.label), identifier: "crop-ratio",
                          accessibilityTitle: "Crop frame options") {
             animate { crop?.cycleFrameMode() }
             if let crop { GalleryDiagnostics.record("crop.frame \(crop.placement.mode.label)") }
         }
-        .accessibilityValue(mode == .locked ? "Locked, \(crop?.ratioLabel ?? "")" : mode.label)
+        .accessibilityValue(mode.label)
         .accessibilityHint("Switch to \(mode.next.label)")
         ReviewDockButton(symbol: "checkmark", title: store.working ? "Saving" : "Save", identifier: "save-crop", style: .keep) {
             guard let crop, let cropInput, !store.working else { return }
