@@ -19,6 +19,23 @@ class BrowseFeedback(unittest.TestCase):
         self.assertIn("reduceMotion ? .identity : .opacity", body)
         self.assertIn("quickFadeSeconds = 0.14", source("ReviewExperience"))
 
+    def test_only_successful_browse_moves_incoming_media(self):
+        app = source("SwipeGalleryApp")
+        card = source("ReviewCard")
+        browse = app.split("private func browse(", 1)[1].split("private func", 1)[0]
+        self.assertIn("browseArrival = (fingerprint, direction)", browse)
+        self.assertIn("guard moved, let fingerprint", browse)
+        self.assertIn("browseArrival?.fingerprint == asset.fingerprint", app)
+        self.assertIn("GalleryMotion.arrivalOffset(for: browseDirection, reduceMotion: reduceMotion)", card)
+        self.assertEqual(card.count("nudge + (hasVisibleMedia ? arrivalOffset : 0)"), 1)
+
+    def test_header_back_and_hold_share_the_focused_grid_anchor(self):
+        app = source("SwipeGalleryApp")
+        self.assertIn("private func openGrid() { openGrid(from: displayedAsset) }", app)
+        self.assertIn("showGrid: { openGrid(from: asset) }", app)
+        self.assertIn("if let matchedAssetID { scrollAnchor = matchedAssetID }", app)
+        self.assertIn("let asset = displayedAsset", app)
+
     def test_local_thumbnail_never_comes_from_previous_asset(self):
         load = source("ReviewCard").split("private func load() async", 1)[1]
         self.assertIn("PhotosMedia.image(asset, edge: 560, download: false, fast: true)", load)

@@ -35,6 +35,7 @@ struct ReviewCard: View {
     let crop: (() -> Void)?
     let transformCopy: (() -> Void)?
     let bestShot: (() -> Void)?
+    let browseDirection: ReviewBrowseDirection?
     let browse: (ReviewBrowseDirection) -> Bool
     let showGrid: () -> Void
     let motion: Namespace.ID?
@@ -45,6 +46,7 @@ struct ReviewCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @State private var offset: CGFloat = 0
+    @State private var browseArrived = false
     @State private var zoom = ReviewZoomViewport()
     @State private var photo: UIImage?
     @State private var loadingPreview: UIImage?
@@ -60,6 +62,10 @@ struct ReviewCard: View {
     @State private var reload = 0
 
     private var editing: Bool { cropEdit != nil || transformEdit != nil }
+    private var hasVisibleMedia: Bool { photo != nil || player != nil || loadingPreview != nil }
+    private var arrivalOffset: CGFloat {
+        browseArrived ? 0 : GalleryMotion.arrivalOffset(for: browseDirection, reduceMotion: reduceMotion)
+    }
 
     var body: some View {
         VStack(spacing: 4) {
@@ -71,6 +77,12 @@ struct ReviewCard: View {
             toolRail
         }
         .task(id: reload) { await load() }
+        .onChange(of: hasVisibleMedia, initial: true) { _, visible in
+            guard visible, !browseArrived else { return }
+            withAnimation(reduceMotion || browseDirection == nil ? nil : .easeOut(duration: GalleryMotion.quickFadeSeconds)) {
+                browseArrived = true
+            }
+        }
         .onChange(of: asset.fingerprint) { _, _ in resetZoom() }
         .task(id: transformEdit != nil) { await synchronizeTransformPreparation() }
         .onChange(of: transformEdit, initial: true) { _, edit in
@@ -109,7 +121,7 @@ struct ReviewCard: View {
                 }
                 mountedMedia(in: geometry.size, crop: cropGeometry)
                     .galleryMediaMotion(id: asset.localIdentifier, in: motion)
-                    .offset(x: editing ? 0 : nudge)
+                    .offset(x: editing ? 0 : nudge + (hasVisibleMedia ? arrivalOffset : 0))
                     .accessibilityHidden(true)
                 gestureSurface(geometry.size)
                     .allowsHitTesting(!editing)
@@ -142,7 +154,12 @@ struct ReviewCard: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("review-canvas")
-        .accessibilityValue(quickRotationTurns == 0 ? "Original orientation" : "\(quickRotationTurns * 90) degrees clockwise")
+        .accessibilityValue(orientationDescription)
+    }
+
+    private var orientationDescription: String {
+        let turns = cropEdit?.session.wrappedValue.placement.quarterTurns ?? transformEdit?.quarterTurns ?? quickRotationTurns
+        return turns == 0 ? "Original orientation" : "\(turns * 90) degrees clockwise"
     }
 
     private func gestureSurface(_ viewport: CGSize) -> some View {
@@ -224,7 +241,7 @@ struct ReviewCard: View {
                 .offset(zoom.offset)
         } else if let photo {
             let fit = ReviewZoomViewport.fittedContent(media: photo.size, in: viewport)
-            let turns = crop == nil ? (transformEdit?.quarterTurns ?? quickRotationTurns) : 0
+            let turns = cropEdit?.session.wrappedValue.placement.quarterTurns ?? transformEdit?.quarterTurns ?? quickRotationTurns
             let swapped = turns % 2 == 1
             let turned = swapped ? CGSize(width: photo.size.height, height: photo.size.width) : photo.size
             let orientedFit = ReviewZoomViewport.fittedContent(media: turned, in: viewport)
@@ -232,8 +249,8 @@ struct ReviewCard: View {
                 ? CGSize(width: orientedFit.height, height: orientedFit.width) : orientedFit
             Image(uiImage: photo)
                 .resizable()
-                .frame(width: crop?.imageSize.width ?? display.width * zoom.scale,
-                       height: crop?.imageSize.height ?? display.height * zoom.scale)
+                .frame(width: crop.map { swapped ? $0.imageSize.height : $0.imageSize.width } ?? display.width * zoom.scale,
+                       height: crop.map { swapped ? $0.imageSize.width : $0.imageSize.height } ?? display.height * zoom.scale)
                 .rotationEffect(.degrees(Double(turns) * 90))
                 .position(x: crop?.imageCenter.x ?? middle.x + zoom.offset.width,
                           y: crop?.imageCenter.y ?? middle.y + zoom.offset.height)
@@ -291,22 +308,40 @@ struct ReviewCard: View {
     private var toolRail: some View {
         HStack(spacing: 8) {
             Spacer(minLength: 0)
-            if let bestShot {
-                tool("square.on.square", title: "Best Shot", id: "open-best-shot", action: bestShot)
-            }
-            if zoom.isZoomed {
-                tool("arrow.down.right.and.arrow.up.left", title: "Reset zoom",
-                     id: "reset-review-zoom", action: resetZoom)
-            }
-            if let crop { tool("crop", title: "Crop", id: "crop", action: crop) }
-            if let transformCopy {
-                tool("rotate.right", title: "Rotate", id: "transform-media-copy", action: transformCopy)
+            if let cropEdit {
+                let draft = cropEdit.session
+                tool("crop", title: "Next ratio template", id: "crop-template") {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: GalleryMotion.quickFadeSeconds)) {
+                        draft.wrappedValue.cycleTemplate()
+                    }
+                }
+                .accessibilityValue(draft.wrappedValue.ratioLabel)
+                .accessibilityAction(named: Text("Flip template orientation")) {
+                    if draft.wrappedValue.canFlipOrientation { draft.wrappedValue.flipOrientation() }
+                }
+                tool("rotate.right", title: "Rotate crop clockwise", id: "rotate-crop") {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: GalleryMotion.quickFadeSeconds)) {
+                        draft.wrappedValue.rotateClockwise()
+                    }
+                }
+            } else {
+                if let bestShot {
+                    tool("square.on.square", title: "Best Shot", id: "open-best-shot", action: bestShot)
+                }
+                if zoom.isZoomed {
+                    tool("arrow.down.right.and.arrow.up.left", title: "Reset zoom",
+                         id: "reset-review-zoom", action: resetZoom)
+                }
+                if let crop { tool("crop", title: "Crop", id: "crop", action: crop) }
+                if let transformCopy {
+                    tool("rotate.right", title: "Rotate", id: "transform-media-copy", action: transformCopy)
+                }
             }
         }
         .padding(.horizontal, 16)
-        .opacity(editing ? 0 : 1)
-        .accessibilityHidden(editing)
-        .disabled(disabled || editing)
+        .opacity(transformEdit != nil ? 0 : 1)
+        .accessibilityHidden(transformEdit != nil)
+        .disabled(disabled || transformEdit != nil)
         .accessibilityIdentifier("review-tool-rail")
     }
 

@@ -100,6 +100,7 @@ struct GalleryView: View {
     @State private var sheet: GallerySheet?
     @State private var deletionIntent: QueueDeletionIntent?
     @State private var matchedAssetID: String?
+    @State private var browseArrival: (fingerprint: String, direction: ReviewBrowseDirection)?
     @Namespace private var mediaMotion
 
     private var displayedAsset: PHAsset? {
@@ -314,7 +315,8 @@ struct GalleryView: View {
                 scheduleQuickRotation()
             }
         }
-        .onChange(of: displayedAsset?.fingerprint, initial: true) { _, _ in
+        .onChange(of: displayedAsset?.fingerprint, initial: true) { _, fingerprint in
+            if browseArrival?.fingerprint != fingerprint { browseArrival = nil }
             comparison = []
             comparisonAnchor = route == .review ? displayedAsset : nil
             if let crop, crop.assetID != displayedAsset?.localIdentifier {
@@ -357,6 +359,7 @@ struct GalleryView: View {
                           panel: $panel, crop: canCrop ? { beginCrop(asset) } : nil,
                           transformCopy: asset.supportsTransformCopy ? { rotateImmediately(asset) } : nil,
                           bestShot: canCompare ? openBestShot : nil,
+                          browseDirection: browseArrival?.fingerprint == asset.fingerprint ? browseArrival?.direction : nil,
                           browse: { direction in browse(direction, from: asset) },
                           showGrid: { openGrid(from: asset) }, motion: reduceMotion ? nil : mediaMotion,
                           nudge: coachActive && !reduceMotion ? coachNudge : 0,
@@ -682,29 +685,16 @@ struct GalleryView: View {
             GalleryDiagnostics.record("crop.undo")
         }
         .disabled(crop?.canUndo != true)
-        Menu {
-            Button("Next ratio") {
-                crop?.cycleRatio()
-                if let crop { GalleryDiagnostics.record("crop.ratio \(crop.ratioLabel)") }
-            }
-            Button(crop?.placement.landscape == true ? "Switch to portrait" : "Switch to landscape") {
-                crop?.flipOrientation()
-                if let crop { GalleryDiagnostics.record("crop.orientation \(crop.orientationLabel) ratio=\(crop.ratioLabel)") }
-            }
-            .disabled(crop?.canFlipOrientation != true)
-        } label: {
-            VStack(spacing: 3) {
-                Image(systemName: "crop").font(.subheadline.weight(.bold)).accessibilityHidden(true)
-                Text(crop?.ratioLabel ?? "Frame").font(.caption.weight(.semibold)).monospacedDigit()
-            }
-            .frame(minWidth: 44, maxWidth: .infinity, minHeight: 50)
-            .contentShape(Rectangle())
-            .foregroundStyle(GalleryTheme.ink)
+        let mode = crop?.placement.mode ?? .locked
+        let modeTitle = mode == .locked ? "Locked \(crop?.ratioLabel ?? "")" : mode.label
+        ReviewDockButton(symbol: mode == .locked ? "lock" : mode == .freeform ? "crop" : "aspectratio",
+                         title: LocalizedStringKey(modeTitle), identifier: "crop-ratio",
+                         accessibilityTitle: "Crop frame options") {
+            animate { crop?.cycleFrameMode() }
+            if let crop { GalleryDiagnostics.record("crop.frame \(crop.placement.mode.label)") }
         }
-        .buttonStyle(GalleryPressStyle())
-        .accessibilityLabel("Crop frame options")
-        .accessibilityValue(crop?.ratioLabel ?? "")
-        .accessibilityIdentifier("crop-ratio")
+        .accessibilityValue(mode == .locked ? "Locked, \(crop?.ratioLabel ?? "")" : mode.label)
+        .accessibilityHint("Switch to \(mode.next.label)")
         ReviewDockButton(symbol: "checkmark", title: store.working ? "Saving" : "Save", identifier: "save-crop", style: .keep) {
             guard let crop, let cropInput, !store.working else { return }
             GalleryDiagnostics.record("crop.save.request ratio=\(crop.ratioLabel)")
@@ -930,12 +920,13 @@ struct GalleryView: View {
         }
     }
 
-    private func openGrid() { openGrid(from: nil) }
+    private func openGrid() { openGrid(from: displayedAsset) }
 
     private func openGrid(from asset: PHAsset?) {
         guard !store.working else { return }
         animate {
             if coachActive { finishCoach() }
+            browseArrival = nil
             matchedAssetID = asset?.localIdentifier
             if let matchedAssetID { scrollAnchor = matchedAssetID }
             route = .grid
@@ -950,21 +941,25 @@ struct GalleryView: View {
 
     private func browse(_ direction: ReviewBrowseDirection, from asset: PHAsset) -> Bool {
         guard !store.working, crop == nil, inlineMode == nil, displayedAsset?.localIdentifier == asset.localIdentifier else { return false }
-        // A single fixed stage crossfades only on a successful deliberate browse.
-        // Quick-rotate and Crop still operate on the same identity and are not remounted.
+        // A successful browse carries direction only to its incoming media.
+        // The surrounding dock, edit state, and scroll geometry are not shifted.
         return withAnimation(reduceMotion ? nil : .easeInOut(duration: GalleryMotion.quickFadeSeconds)) {
+            let moved: Bool
             switch route {
-            case .review: return store.browseReview(direction)
+            case .review: moved = store.browseReview(direction)
             case .grid: return false
             case .card:
                 guard let neighbor = store.libraryNeighbor(from: asset, direction: direction) else { return false }
                 inspectedAsset = neighbor
-                return true
+                moved = true
             case .kept:
                 guard keptPass?.browse(direction) == true else { return false }
                 refreshKeptCurrent()
-                return true
+                moved = true
             }
+            guard moved, let fingerprint = displayedAsset?.fingerprint, fingerprint != asset.fingerprint else { return moved }
+            browseArrival = (fingerprint, direction)
+            return true
         }
     }
 
@@ -1075,7 +1070,7 @@ struct GalleryView: View {
             } else if batch != nil {
                 advanceBatch()
             } else {
-                openGrid()
+                openGrid(from: nil)
             }
         }
     }

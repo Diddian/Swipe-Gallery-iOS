@@ -7,12 +7,14 @@ enum PhotoCropRenderer {
             throw RenderError.unreadablePhoto
         }
         let exifOrientation = (1...8).contains(orientation) ? orientation : 1
-        let oriented = original.oriented(forExifOrientation: exifOrientation)
+        let upright = original.oriented(forExifOrientation: exifOrientation)
+        var oriented = upright
+        for _ in 0..<crop.placement.quarterTurns { oriented = oriented.oriented(forExifOrientation: 6) }
         let bounds = oriented.extent.integral
         guard bounds.width > 0, bounds.height > 0, !bounds.isInfinite else { throw RenderError.unreadablePhoto }
 
         var fullSizeCrop = crop
-        fullSizeCrop.sourceSize = bounds.size
+        fullSizeCrop.sourceSize = upright.extent.integral.size
         let region = fullSizeCrop.pixelRect(in: bounds)
         guard !region.isEmpty, bounds.contains(region) else { throw RenderError.unreadablePhoto }
         let cropped = oriented.cropped(to: region)

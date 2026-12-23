@@ -17,6 +17,8 @@ struct CropEditor: View {
     @State private var preparationFailed = false
     @State private var reload = 0
     @State private var gestureOrigin: CropPlacement?
+    @State private var resizeOrigin: CropPlacement?
+    @State private var resizeStartSize: CGSize?
 
     var body: some View {
         let frame = geometry.guide.size
@@ -36,7 +38,7 @@ struct CropEditor: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Crop frame")
             .accessibilityIdentifier("crop-frame")
-            .accessibilityValue("\(Int((session.placement.zoom * 100).rounded())) percent zoom")
+            .accessibilityValue("\(Int((session.mediaZoom * 100).rounded())) percent zoom")
             .accessibilityAdjustableAction { direction in
                 let origin = session.placement
                 switch direction {
@@ -45,6 +47,20 @@ struct CropEditor: View {
                 @unknown default: return
                 }
                 session.finishStep(from: origin)
+            }
+            .overlay {
+                if session.placement.mode == .freeform {
+                    GeometryReader { proxy in
+                        freeformHandle(frame: frame)
+                            .position(x: max(22, min(proxy.size.width - 22, geometry.guide.maxX)),
+                                      y: max(22, min(proxy.size.height - 22, geometry.guide.maxY)))
+                    }
+                }
+            }
+            .coordinateSpace(name: "crop-canvas")
+            .onChange(of: session.placement.mode) { _, _ in
+                resizeOrigin = nil
+                resizeStartSize = nil
             }
             .overlay(alignment: .top) {
                 if preparationFailed {
@@ -70,6 +86,43 @@ struct CropEditor: View {
                     preparationFailed = true
                     GalleryDiagnostics.record("crop.input.unavailable")
                 }
+            }
+    }
+
+    private func freeformHandle(frame: CGSize) -> some View {
+        Image(systemName: "arrow.up.left.and.arrow.down.right")
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(GalleryTheme.ink)
+            .frame(width: 32, height: 32)
+            .galleryGlass(in: Circle(), interactive: true)
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("crop-canvas"))
+                .onChanged { value in
+                    let origin = resizeOrigin ?? session.placement
+                    let startingSize = resizeStartSize ?? frame
+                    resizeOrigin = origin
+                    resizeStartSize = startingSize
+                    session.reshapeFreeform(from: origin, translation: value.translation, frame: startingSize)
+                }
+                .onEnded { _ in
+                    if let origin = resizeOrigin { session.finishStep(from: origin) }
+                    resizeOrigin = nil
+                    resizeStartSize = nil
+                })
+            .accessibilityLabel("Resize freeform crop")
+            .accessibilityHint("Drag the corner to resize the frame")
+            .accessibilityIdentifier("crop-freeform-handle")
+            .accessibilityAdjustableAction { direction in
+                let origin = session.placement
+                let step: CGFloat
+                switch direction {
+                case .increment: step = 18
+                case .decrement: step = -18
+                @unknown default: return
+                }
+                session.reshapeFreeform(from: origin, translation: CGSize(width: step, height: 0), frame: frame)
+                session.finishStep(from: origin)
             }
     }
 

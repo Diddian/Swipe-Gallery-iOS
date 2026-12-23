@@ -194,6 +194,11 @@ struct BestShotDecision: Equatable {
 /// Common timing for ordinary review swaps and short interface fades.
 enum GalleryMotion {
     static let quickFadeSeconds = 0.14
+
+    static func arrivalOffset(for direction: ReviewBrowseDirection?, reduceMotion: Bool) -> CGFloat {
+        guard !reduceMotion, let direction else { return 0 }
+        return direction == .previous ? -12 : 12
+    }
 }
 
 enum ReviewReturnFeedback {

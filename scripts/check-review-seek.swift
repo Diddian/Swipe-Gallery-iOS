@@ -64,7 +64,12 @@ struct ReviewVideoSeekRegression {
         check(ReviewVideoSeekQueue.clampedTime(-2, duration: 7) == 0, "negative timeline label is clamped")
         check(ReviewVideoSeekQueue.clampedTime(9, duration: 7) == 7, "seek cannot exceed playback duration")
         check(ReviewVideoSeekQueue.clampedTime(2, duration: .nan) == 0, "invalid asset duration is harmless")
-        print("PASS: \(passed) review video seek fixtures")
+        check(GalleryMotion.arrivalOffset(for: .previous, reduceMotion: false) == -12, "previous raster arrives from left")
+        check(GalleryMotion.arrivalOffset(for: .next, reduceMotion: false) == 12, "next raster arrives from right")
+        check(GalleryMotion.arrivalOffset(for: .next, reduceMotion: true) == 0, "Reduce Motion does not translate media")
+        check(GalleryMotion.arrivalOffset(for: nil, reduceMotion: false) == 0, "initial loads and edits do not translate media")
+        check(GalleryMotion.quickFadeSeconds == 0.14, "side browse uses the shared short timing")
+        print("PASS: \(passed) native seek and directional media fixtures")
         print("Synthetic held-flight workload: 121 → \(dispatched) seek calls (60.5× fewer); not playback wall time.")
     }
 }

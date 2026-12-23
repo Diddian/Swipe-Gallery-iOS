@@ -2,12 +2,11 @@ import Foundation
 import CoreGraphics
 
 enum CropRatio: String, CaseIterable {
-    case original, twoThree, fourFive, threeFour, twoOne, sixteenNine, square, fiveSeven, threeFive
+    case twoThree, fourFive, threeFour, twoOne, sixteenNine, square, fiveSeven, threeFive
 
-    func sides(landscape: Bool) -> (width: Int, height: Int)? {
+    func sides(landscape: Bool) -> (width: Int, height: Int) {
         let portrait: (Int, Int)
         switch self {
-        case .original: return nil
         case .twoThree: portrait = (2, 3)
         case .fourFive: portrait = (4, 5)
         case .threeFour: portrait = (3, 4)
@@ -21,8 +20,32 @@ enum CropRatio: String, CaseIterable {
     }
 }
 
+enum CropFrameMode: CaseIterable {
+    case locked, freeform, original
+
+    var label: String {
+        switch self {
+        case .locked: "Locked"
+        case .freeform: "Freeform"
+        case .original: "Original"
+        }
+    }
+
+    var next: Self {
+        switch self {
+        case .locked: .freeform
+        case .freeform: .original
+        case .original: .locked
+        }
+    }
+}
+
 struct CropPlacement: Equatable {
     var ratio: CropRatio = .twoThree
+    var mode: CropFrameMode = .locked
+    var customAspect: CGFloat?
+    var freeformImageZoom: CGFloat?
+    var quarterTurns = 0
     var landscape = false
     var center = CGPoint(x: 0.5, y: 0.5)
     var zoom: CGFloat = 1
@@ -44,20 +67,22 @@ struct CropSession {
     }
 
     var canUndo: Bool { !undoStack.isEmpty }
-    var canFlipOrientation: Bool { placement.ratio != .original && placement.ratio != .square }
+    var canFlipOrientation: Bool { placement.mode == .locked && placement.ratio != .square }
     var orientationLabel: String { placement.landscape ? "Landscape" : "Portrait" }
     var ratioSides: (width: Int, height: Int)? {
-        placement.ratio.sides(landscape: placement.landscape)
+        guard placement.mode == .locked else { return nil }
+        return placement.ratio.sides(landscape: placement.landscape)
     }
 
+    var mediaZoom: CGFloat { placement.mode == .freeform ? placement.freeformImageZoom ?? placement.zoom : placement.zoom }
+
     var aspect: CGFloat {
-        if let ratioSides { return CGFloat(ratioSides.width) / CGFloat(ratioSides.height) }
-        return sourceSize.width / sourceSize.height
+        aspect(for: placement)
     }
 
     var ratioLabel: String {
         if let ratioSides { return "\(ratioSides.width):\(ratioSides.height)" }
-        return "Original"
+        return placement.mode == .freeform ? "Freeform" : "Original"
     }
 
     var selection: CGRect {
@@ -66,13 +91,70 @@ struct CropSession {
                       width: size.width, height: size.height)
     }
 
-    mutating func cycleRatio() {
-        let ratios = CropRatio.allCases
+    func orientedSize(_ original: CGSize) -> CGSize {
+        placement.quarterTurns.isMultiple(of: 2)
+            ? original : CGSize(width: original.height, height: original.width)
+    }
+
+    mutating func cycleTemplate() {
         let previous = placement
-        let index = ratios.firstIndex(of: placement.ratio) ?? 0
-        placement.ratio = ratios[(index + 1) % ratios.count]
+        let ratios = CropRatio.allCases
+        if placement.mode == .locked, let index = ratios.firstIndex(of: placement.ratio) {
+            let next = (index + 1) % ratios.count
+            if next == 0 { placement.landscape.toggle() }
+            placement.ratio = ratios[next]
+        }
+        placement.mode = .locked
         constrainCenter()
         finishStep(from: previous)
+    }
+
+    mutating func cycleFrameMode() {
+        let previous = placement
+        let next = placement.mode.next
+        if next == .freeform {
+            if placement.customAspect == nil { placement.customAspect = aspect }
+            placement.freeformImageZoom = placement.zoom
+        }
+        placement.mode = next
+        constrainCenter()
+        finishStep(from: previous)
+    }
+
+    mutating func reshapeFreeform(from origin: CropPlacement, translation: CGSize, frame: CGSize) {
+        guard placement.mode == .freeform, origin.mode == .freeform, origin.quarterTurns == placement.quarterTurns,
+              frame.width.isFinite, frame.height.isFinite, frame.width > 0, frame.height > 0,
+              translation.width.isFinite, translation.height.isFinite else { return }
+        let widthScale = max(32, frame.width + 2 * translation.width) / frame.width
+        let heightScale = max(32, frame.height + 2 * translation.height) / frame.height
+        let initialAspect = aspect(for: origin)
+        let initialSize = visibleSize(zoom: origin.zoom, aspect: initialAspect)
+        placement.customAspect = min(5, max(0.2, widthScale / heightScale * initialAspect))
+        let limit = visibleSize(zoom: 1)
+        let desiredWidth = initialSize.width * widthScale
+        let desiredHeight = initialSize.height * heightScale
+        placement.zoom = min(8, max(1, min(limit.width / desiredWidth, limit.height / desiredHeight)))
+        constrainCenter()
+    }
+
+    mutating func rotateClockwise() {
+        let previous = placement
+        placement.quarterTurns = (placement.quarterTurns + 1) % 4
+        placement.center = CGPoint(x: 1 - previous.center.y, y: previous.center.x)
+        placement.landscape.toggle()
+        if let custom = placement.customAspect { placement.customAspect = 1 / custom }
+        constrainCenter()
+        finishStep(from: previous)
+    }
+
+    private func aspect(for placement: CropPlacement) -> CGFloat {
+        if placement.mode == .freeform, let custom = placement.customAspect { return custom }
+        if placement.mode == .locked {
+            let sides = placement.ratio.sides(landscape: placement.landscape)
+            return CGFloat(sides.width) / CGFloat(sides.height)
+        }
+        let source = orientedSize(sourceSize)
+        return source.width > 0 && source.height > 0 ? source.width / source.height : 1
     }
 
     mutating func flipOrientation() {
@@ -86,6 +168,9 @@ struct CropSession {
     mutating func move(from origin: CropPlacement, magnification: CGFloat, translation: CGSize, frame: CGSize) {
         guard frame.width > 0, frame.height > 0 else { return }
         placement.zoom = min(8, max(1, origin.zoom * magnification))
+        if let sourceZoom = origin.freeformImageZoom, placement.mode == .freeform {
+            placement.freeformImageZoom = sourceZoom * placement.zoom / origin.zoom
+        }
         let visible = visibleSize(zoom: placement.zoom)
         placement.center = CGPoint(x: origin.center.x - translation.width * visible.width / frame.width,
                                    y: origin.center.y - translation.height * visible.height / frame.height)
@@ -126,8 +211,10 @@ struct CropSession {
         return CGRect(x: x, y: y, width: width, height: height)
     }
 
-    private func visibleSize(zoom: CGFloat) -> CGSize {
-        let source = sourceSize.width / sourceSize.height
+    private func visibleSize(zoom: CGFloat, aspect: CGFloat? = nil) -> CGSize {
+        let aspect = aspect ?? self.aspect
+        let physical = orientedSize(sourceSize)
+        let source = physical.width > 0 && physical.height > 0 ? physical.width / physical.height : 1
         return CGSize(width: min(1, aspect / source) / zoom, height: min(1, source / aspect) / zoom)
     }
 
@@ -146,9 +233,9 @@ struct CropGuideGeometry {
     let imageCenter: CGPoint
 
     init(session: CropSession, media: CGSize, in viewport: CGSize) {
-        let fit = ReviewZoomViewport.fittedContent(media: media, in: viewport)
+        let fit = ReviewZoomViewport.fittedContent(media: session.orientedSize(media), in: viewport)
         let selection = session.selection
-        let factor = session.placement.zoom
+        let factor = session.mediaZoom
         let size = CGSize(width: fit.width * selection.width * factor,
                           height: fit.height * selection.height * factor)
         let center = CGPoint(x: viewport.width / 2, y: viewport.height / 2)

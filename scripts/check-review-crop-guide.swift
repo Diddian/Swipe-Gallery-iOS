@@ -30,9 +30,9 @@ struct ReviewCropGuideRegression {
                 session.undo()
                 let restored = CropGuideGeometry(session: session, media: media, in: viewport)
                 precondition(restored.imageCenter == atEntry.imageCenter && restored.imageSize == fit)
-                session.cycleRatio()
+                session.cycleTemplate()
             }
         }
-        print("PASS 27 crop-guide combinations: fitted entry, guide stability and undo")
+        print("PASS \(cases.count * CropRatio.allCases.count) crop-guide combinations: fitted entry, guide stability and undo")
     }
 }

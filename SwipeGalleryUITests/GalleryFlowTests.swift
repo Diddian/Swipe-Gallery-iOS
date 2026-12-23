@@ -328,7 +328,7 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertTrue(ratio.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertFalse(app.sliders["rating"].exists)
         XCTAssertFalse(media.exists)
-        XCTAssertEqual(ratio.value as? String, "3:2")
+        XCTAssertEqual(ratio.value as? String, "Locked, 3:2")
         XCTAssertFalse(app.buttons["rate-crop"].exists)
         XCTAssertEqual(canvas.frame, normalCanvas, "Crop guide must not move the canvas")
         XCTAssertEqual(app.buttons["queue"].frame, headerNormal, "Crop must not replace the header")
@@ -336,25 +336,40 @@ final class GalleryFlowTests: XCTestCase {
         cropped.name = "Same review shell in Crop"
         cropped.lifetime = .keepAlways
         add(cropped)
-        ratio.tap()
-        app.buttons["Switch to portrait"].tap()
-        XCTAssertEqual(ratio.value as? String, "2:3")
+        let cropRotate = app.buttons["rotate-crop"]
+        let template = app.buttons["crop-template"]
+        XCTAssertTrue(cropRotate.exists)
+        XCTAssertTrue(template.exists)
+        XCTAssertEqual(cropRotate.frame.width, cropRotate.frame.height, accuracy: 1)
+        XCTAssertEqual(cropRotate.frame.height, template.frame.height, accuracy: 1)
+        cropRotate.tap()
+        XCTAssertEqual(ratio.value as? String, "Locked, 2:3")
+        XCTAssertEqual(canvas.value as? String, "90 degrees clockwise")
         app.buttons["undo-crop"].tap()
-        XCTAssertEqual(ratio.value as? String, "3:2")
+        XCTAssertEqual(canvas.value as? String, "Original orientation")
+        XCTAssertEqual(ratio.value as? String, "Locked, 3:2")
         app.buttons["cancel-crop"].tap()
         XCTAssertTrue(media.waitForExistence(timeout: 5))
         XCTAssertFalse(ratio.exists)
         crop.tap()
         XCTAssertTrue(ratio.waitForExistence(timeout: 5))
-        XCTAssertEqual(ratio.value as? String, "3:2")
+        XCTAssertEqual(ratio.value as? String, "Locked, 3:2")
         ratio.tap()
-        app.buttons["Next ratio"].tap()
-        XCTAssertEqual(ratio.value as? String, "5:4")
+        XCTAssertEqual(ratio.value as? String, "Freeform")
+        let resize = app.descendants(matching: .any)["crop-freeform-handle"].firstMatch
+        XCTAssertTrue(resize.exists)
+        ratio.tap()
+        XCTAssertEqual(ratio.value as? String, "Original")
+        XCTAssertFalse(resize.exists)
+        ratio.tap()
+        XCTAssertEqual(ratio.value as? String, "Locked, 3:2")
+        XCTAssertFalse(app.buttons["Next ratio"].exists, "Template is a direct tool, not a menu")
+        template.tap()
+        XCTAssertEqual(ratio.value as? String, "Locked, 5:4")
         let undoCrop = app.buttons["undo-crop"]
         undoCrop.tap()
-        XCTAssertEqual(ratio.value as? String, "3:2")
-        ratio.tap()
-        app.buttons["Next ratio"].tap()
+        XCTAssertEqual(ratio.value as? String, "Locked, 3:2")
+        template.tap()
 
         let frame = app.descendants(matching: .any)["crop-frame"]
         XCTAssertTrue(frame.waitForExistence(timeout: 5))
@@ -362,7 +377,7 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertNotEqual(frame.value as? String, "100 percent zoom")
         undoCrop.tap()
         XCTAssertEqual(frame.value as? String, "100 percent zoom")
-        XCTAssertEqual(ratio.value as? String, "5:4")
+        XCTAssertEqual(ratio.value as? String, "Locked, 5:4")
 
         let cropPreview = XCTAttachment(screenshot: app.screenshot())
         cropPreview.name = "Crop frame at 5 by 4"

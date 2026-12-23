@@ -17,7 +17,7 @@ checks = {
         and ".borderedProminent" not in kept_cta and ".tint(" not in kept_cta,
     "return label is visible in the dock": 'title: "Return", identifier: "undo",\n' in app,
     "inline rotation does not own job or navigation": "NavigationStack" not in rotate and "ReviewDockRow {" in rotate and "if startCopy" in rotate and "close()" in rotate,
-    "photo crop framing control no longer overlays photo": "CropControl" not in crop and 'accessibilityIdentifier("crop-ratio")' in app and "cropActions(for: asset)" in app,
+    "photo crop framing control no longer overlays photo": "CropControl" not in crop and 'identifier: "crop-ratio"' in app and "cropActions(for: asset)" in app,
     "inline compare and explicit queue review": "ReviewDock {" in best and "NavigationStack" not in best and ".confirmationDialog" not in best and "review = selection.decision" in best and "commit(decision)" in best,
     "sample does not read or commit real assets": "guard case .library(let assets) = source" in best and "sampleFinished = true\n            return" in best,
     "44+ point dock and quiet rail": "minWidth: 44, maxWidth: .infinity, minHeight: 50" in dock and "ReviewDock {" in app and "width: 44, height: 44" in card,
