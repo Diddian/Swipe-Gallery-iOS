@@ -4,6 +4,8 @@ struct ReviewLedger: Codable {
     enum Action: String, Codable {
         case kept, queued, deleted, unavailable, returned, cropped
 
+        var isReturnableDecision: Bool { self == .kept || self == .queued }
+
         var label: String {
             switch self {
             case .kept: "Kept"
@@ -50,8 +52,9 @@ struct ReviewLedger: Codable {
 
     var undoTarget: Entry? {
         history.reversed().first { entry in
-            entry.action == .deleted
-                || ((entry.action == .kept || entry.action == .queued) && decisions[entry.assetID] == entry.action)
+            // Photos import/deletion is not a local Return operation. A
+            // Recently Deleted entry must not shadow a still-live decision.
+            entry.action.isReturnableDecision && decisions[entry.assetID] == entry.action
         }
     }
 

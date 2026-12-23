@@ -366,6 +366,33 @@ final class GalleryFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testReturnAvailabilityMatchesReviewHistory() throws {
+        try requireDisposablePhotosFixture()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        let skip = app.buttons["skip-swipe-coach"]
+        if skip.waitForExistence(timeout: 3) { skip.tap() }
+        let undo = app.buttons["undo"]
+        XCTAssertTrue(undo.waitForExistence(timeout: 10))
+        XCTAssertFalse(undo.isEnabled, "An empty reversible history has a disabled dock action")
+        XCTAssertFalse(app.buttons["return-last-review"].exists)
+        app.buttons["keep"].tap()
+        waitUntilEnabled(undo)
+        XCTAssertEqual(undo.label, "Return last item")
+        undo.tap()
+        let returned = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !undo.isEnabled }, object: undo)
+        XCTAssertEqual(XCTWaiter.wait(for: [returned], timeout: 10), .completed,
+                       "Returning the only candidate must disable the dock again")
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+        app.buttons["Review history"].tap()
+        XCTAssertTrue(app.staticTexts["Returned to review"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Moved to Recently Deleted"].exists,
+                       "This synthetic local decision test must not ask Photos to delete anything")
+        retainScreenshot(app, as: "Kept then returned: synthetic local history")
+    }
+
+    @MainActor
     func testReviewTimelineSurvivesForegroundResume() throws {
         try requireDisposablePhotosFixture()
         continueAfterFailure = false

@@ -1,0 +1,8 @@
+# Build 30 — Return really targets a recoverable review decision
+Exact parent: a10392f72c9ab04e9e4956f242da6fa2fa6a9929.
+
+The old undo predicate returned a Photos deletion history event even though the next gate refused to return it. It showed a dead completion action and could bury an earlier live Keep/Queue decision. Return now targets the most recent still-live Keep or Queue only; the same availability decides the disabled dock and whether the completion CTA appears. Intact Best Shot groups still use the same all-or-nothing snapshot. History remains append-only and keeps “Moved to Recently Deleted”; restoring from there is done in Photos, not by this app. No silent PhotoKit recovery, no change to explicit delete confirmation, and no new popup. If no eligible action remains, Return is unavailable; a direct stale call still says “Nothing to return.”
+
+Exact portable parent 4/10 → 10/10; all prior app assertions retained. Ten executable Swift ledger cases include deletion-only, mixed events, preserved ratings/history, reload, empty eligibility, and intact Best Shot behind a deletion. The disposable simulator adds a seventh required case (Return disabled → one synthetic Keep → Return enabled → explicitly Return → disabled), with history screenshot only. It never requests deletion, and does not pretend to test iOS Recently Deleted recovery. Native execution and IPA still pending.
+
+On the intended device, verify both dock and caught-up state after a Keep, after a Queue, and after a Photos deletion using disposable media. Confirm there is never a Return CTA for only a Photos-deleted event; history and Photos recovery instructions remain separate. Verify cancellation of the explicit delete confirmation preserves existing queue and Return eligibility.

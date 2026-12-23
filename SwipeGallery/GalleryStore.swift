@@ -168,6 +168,8 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }
     }
 
+    var canReturnLastDecision: Bool { canRead && !working && ledger.undoTarget != nil }
+
     var canUndoBestShotGroup: Bool {
         guard let target = ledger.undoTarget else { return false }
         return ledger.intactBestShotUndoIDs(for: target) != nil
@@ -175,8 +177,8 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
 
     @discardableResult
     func undo() -> PHAsset? {
-        guard !working else { return nil }
-        guard let target = ledger.undoTarget, target.action != .deleted else {
+        guard canRead, !working else { return nil }
+        guard let target = ledger.undoTarget else {
             message = ReviewReturnFeedback.nothingToReturn
             return nil
         }

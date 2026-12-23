@@ -153,6 +153,38 @@ struct ReviewExperienceRegression {
               && !ReviewSelectionAccess.matches(requested: stable, accessible: ["B"]),
               "an async thumbnail result must be checked again against the captured IDs")
 
+        var returns = ReviewLedger()
+        returns.record(.queued, for: "deleted-only")
+        returns.record(.deleted, for: "deleted-only")
+        check(returns.undoTarget == nil, "only an OS deletion in history must not offer Return")
+        check(returns.history.last?.action.label == "Moved to Recently Deleted", "history keeps Photos recovery explanation")
+        returns.record(.kept, for: "past-keep")
+        returns.rate("past-keep", stars: 4)
+        returns.record(.queued, for: "older-queue")
+        returns.record(.queued, for: "second-deletion")
+        returns.record(.deleted, for: "second-deletion")
+        returns.record(.cropped, for: "past-keep")
+        returns.record(.unavailable, for: "gone")
+        check(returns.undoTarget?.assetID == "older-queue", "deletion, crop and unavailable records cannot hide a valid queue decision")
+        let pastDeletionIDs = returns.history.filter { $0.action == .deleted }.map(\.id)
+        returns.record(.returned, for: "older-queue")
+        check(returns.undoTarget?.assetID == "past-keep", "Return can still navigate earlier reversible Keep after a real deletion event")
+        check(returns.ratings["past-keep"] == 4, "return targeting does not change ratings")
+        check(returns.history.filter { $0.action == .deleted }.map(\.id) == pastDeletionIDs, "return doesn't rewrite prior Photos history")
+        returns.record(.returned, for: "past-keep")
+        check(returns.undoTarget == nil && returns.history.count > 0, "no remaining reversible actions stays empty with a real history")
+        let historyReloaded = try JSONDecoder().decode(ReviewLedger.self, from: encoder.encode(returns))
+        check(historyReloaded.undoTarget == nil && historyReloaded.history.filter { $0.action == .deleted }.map(\.id) == pastDeletionIDs,
+              "codec reload leaves deletion history but not a phantom target")
+
+        var groupChoice = BestShotSelection(ids: ["group-a", "group-b"])!
+        groupChoice.chooseCurrent()
+        var groupedReturn = ReviewLedger()
+        check(groupedReturn.recordBestShot(groupChoice.decision!, resolvedIDs: ["group-a", "group-b"], thumbnails: [:]), "build an exact synthetic Best Shot group")
+        groupedReturn.record(.deleted, for: "not-in-group")
+        check(groupedReturn.undoTarget.flatMap(groupedReturn.intactBestShotUndoIDs(for:)) == ["group-a", "group-b"],
+              "a Photos deletion outside Best Shot must not hide an intact reversible group")
+
         print("PASS: \(passed) review experience fixtures")
     }
 }

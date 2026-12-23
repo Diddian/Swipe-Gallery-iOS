@@ -19,7 +19,7 @@ The grid shows accessible library items, including kept items and items queued f
 - **Rate** applies the same local star rating to selected items.
 - **Crop** opens selected editable still photos one at a time; save each crop or skip it.
 
-At the end of the review, choose **Review kept** to revisit kept items, or **Delete queued items…** to review the deletion queue. **Continue kept review** returns to the last accessible kept item if you leave midway during the same app session. Items moved to the queue are removed from the kept pass immediately. Use the trash icon whenever you want to inspect or return individual queued items. Only the separate Photos confirmation moves eligible queued items to **Recently Deleted**. Choose Not now to leave them untouched.
+At the end of the review, choose **Review kept** to revisit kept items, or **Delete queued items…** to review the deletion queue. **Continue kept review** returns to the last accessible kept item if you leave midway during the same app session. Items moved to the queue are removed from the kept pass immediately. Use the trash icon whenever you want to inspect or return individual queued items. Only the separate Photos confirmation moves eligible queued items to **Recently Deleted**. Choose Not now to leave them untouched. **Return last item** reverses the most recent still-reversible Keep or Queue decision, or an intact Best Shot group. It does not recover media already moved to Recently Deleted; use Photos for that.
 
 ## Edit and save
 

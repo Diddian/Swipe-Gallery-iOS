@@ -613,9 +613,10 @@ struct GalleryView: View {
                                                     symbol: "photo.on.rectangle.angled", action: openKeptReview)
                                 .accessibilityIdentifier("review-kept")
                         }
-                        if store.ledger.undoTarget != nil {
+                        if store.canReturnLastDecision {
                             GalleryCompletionAction(title: store.canUndoBestShotGroup ? "Return Best Shot group" : "Return last item",
                                                     symbol: "arrow.uturn.backward") { store.undo() }
+                                .accessibilityIdentifier("return-last-review")
                         }
                     }
                     .frame(maxWidth: 246)
@@ -693,13 +694,13 @@ struct GalleryView: View {
 
     @ViewBuilder private func actions(for asset: PHAsset) -> some View {
         let practiceOnly = coachActive
-        let canUndo = practiceOnly ? coachProgress.hasKept || coachProgress.hasQueued : store.ledger.undoTarget != nil
+        let canUndo = practiceOnly ? coachProgress.hasKept || coachProgress.hasQueued : store.canReturnLastDecision
         ReviewDockButton(symbol: "xmark", title: "Delete", identifier: "delete", style: .delete,
                          accessibilityTitle: "Queue for deletion") {
             submit(.queued, asset: asset, practiceOnly: practiceOnly)
         }
         ReviewDockButton(symbol: "arrow.uturn.backward", title: "Return", identifier: "undo",
-                         accessibilityTitle: !practiceOnly && store.canUndoBestShotGroup ? "Return Best Shot group" : "Return") {
+                         accessibilityTitle: !practiceOnly && store.canUndoBestShotGroup ? "Return Best Shot group" : "Return last item") {
             if practiceOnly {
                 coachProgress.undoLast()
                 showPractice("Returned in practice", icon: "arrow.uturn.backward")
