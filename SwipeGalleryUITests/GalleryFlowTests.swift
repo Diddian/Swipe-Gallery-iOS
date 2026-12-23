@@ -393,6 +393,56 @@ final class GalleryFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testQueueCleanupKeepsEntriesWhenPhotosAreDenied() throws {
+        try requireDisposablePhotosFixture()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        let queue = app.buttons["queue"]
+        XCTAssertTrue(queue.waitForExistence(timeout: 10))
+        XCTAssertEqual(queue.value as? String, "1")
+        queue.tap()
+        let warning = app.staticTexts["hidden-queue-items"]
+        XCTAssertTrue(warning.waitForExistence(timeout: 5))
+        XCTAssertTrue(warning.label.contains("queue entries are kept"))
+        XCTAssertFalse(app.buttons["prepare-unavailable-cleanup"].exists)
+        XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", "Review deletion")).firstMatch.exists)
+        retainScreenshot(app, as: "No Photos access: queued metadata is preserved")
+        app.buttons["Done"].tap()
+        XCTAssertEqual(queue.value as? String, "1")
+    }
+
+    @MainActor
+    func testQueueCleanupFullAccessRequiresConfirmationAndOnlyClearsMetadata() throws {
+        try requireDisposablePhotosFixture()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        let skip = app.buttons["skip-swipe-coach"]
+        if skip.exists { skip.tap() }
+        let queue = app.buttons["queue"]
+        XCTAssertTrue(queue.waitForExistence(timeout: 10))
+        if skip.exists { skip.tap() }
+        XCTAssertEqual(queue.value as? String, "1")
+        queue.tap()
+        let prepare = app.buttons["prepare-unavailable-cleanup"]
+        XCTAssertTrue(prepare.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["hidden-queue-items"].exists)
+        prepare.tap()
+        let confirm = app.buttons["Clear 1 entry"]
+        XCTAssertTrue(confirm.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["This changes only Swipe Gallery’s queue. It does not delete media from Photos."].exists)
+        retainScreenshot(app, as: "Full Photos access: exact local-only cleanup confirmation")
+        confirm.tap()
+        XCTAssertTrue(app.staticTexts["Nothing queued"].waitForExistence(timeout: 5))
+        app.buttons["Done"].tap()
+        XCTAssertEqual(queue.value as? String, "0")
+        app.buttons["Review history"].tap()
+        XCTAssertTrue(app.staticTexts["No longer in the accessible library"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Moved to Recently Deleted"].exists)
+    }
+
+    @MainActor
     func testReviewTimelineSurvivesForegroundResume() throws {
         try requireDisposablePhotosFixture()
         continueAfterFailure = false

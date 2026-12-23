@@ -1274,7 +1274,7 @@ private struct GallerySheetView: View {
     let route: GallerySheet
     @ObservedObject var store: GalleryStore
     @Environment(\.dismiss) private var dismiss
-    @State private var confirmClear = false
+    @State private var unavailableCleanup: QueueUnavailableIntent?
     @State private var deletionIntent: QueueDeletionIntent?
     @State private var copiedLog = false
 
@@ -1334,10 +1334,21 @@ private struct GallerySheetView: View {
                 }
 
                 if unavailable > 0 {
-                    Section {
-                        Button("Clear unavailable entries") { confirmClear = true }
-                    } footer: {
-                        Text("\(unavailable) queued items are outside your accessible library. Clearing these entries only updates the queue.")
+                    if store.status == .authorized {
+                        Section {
+                            Button("Clear unavailable entries") {
+                                unavailableCleanup = store.unavailableQueueCleanupIntent()
+                            }
+                            .accessibilityIdentifier("prepare-unavailable-cleanup")
+                        } footer: {
+                            Text("\(unavailable) queued items can’t be found with full Photos access. Clearing these entries only updates the queue.")
+                        }
+                    } else {
+                        Section {
+                            Text("\(unavailable) queued items aren’t visible with your current Photos access. Their queue entries are kept.")
+                                .foregroundStyle(GalleryTheme.secondary)
+                                .accessibilityIdentifier("hidden-queue-items")
+                        }
                     }
                 }
             }
@@ -1355,8 +1366,17 @@ private struct GallerySheetView: View {
         }
         .disabled(store.working)
         .confirmQueueDeletion($deletionIntent) { ids in await store.emptyQueue(expectedIDs: ids) }
-        .confirmationDialog("Clear unavailable queue entries?", isPresented: $confirmClear, titleVisibility: .visible) {
-            Button("Clear entries", role: .destructive, action: store.clearUnavailable)
+        .confirmationDialog("Clear unavailable queue entries?", isPresented: Binding(
+            get: { unavailableCleanup != nil },
+            set: { if !$0 { unavailableCleanup = nil } }
+        ), titleVisibility: .visible, presenting: unavailableCleanup) { intent in
+            let count = intent.unavailableIDs.count
+            Button(count == 1 ? "Clear 1 entry" : "Clear \(count) entries", role: .destructive) {
+                unavailableCleanup = nil
+                store.clearUnavailable(expected: intent)
+            }
+        } message: { _ in
+            Text("This changes only Swipe Gallery’s queue. It does not delete media from Photos.")
         }
         .alert("Swipe Gallery", isPresented: Binding(get: { store.message != nil },
                                                        set: { if !$0 { store.message = nil } })) {

@@ -30,9 +30,18 @@ elif name == "xcrun":
         print(os.environ["MOCK_UDID"])
     elif args[:2] == ["simctl", "addmedia"]:
         assert len(args[3:]) == 73 and all(pathlib.Path(f).exists() for f in args[3:])
+    elif args[:2] == ["simctl", "get_app_container"]:
+        container = pathlib.Path(os.environ["TMPDIR"]) / "CoreSimulator/Devices" / os.environ["MOCK_UDID"] / "data/Containers/Data/Application/MockBundle"
+        container.mkdir(parents=True, exist_ok=True)
+        if os.environ.get("MOCK_WRONG_CONTAINER"):
+            print(pathlib.Path(os.environ["TMPDIR"]))
+        else:
+            print(container)
     elif args[:2] == ["xcresulttool", "get"]:
-        print(json.dumps({"passedTests": 6 if os.environ.get("MOCK_SKIP") else 7,
-                          "failedTests": 0, "skippedTests": 1 if os.environ.get("MOCK_SKIP") else 0}))
+        primary = pathlib.Path(after("--path")).name == "SwipeGallery.xcresult"
+        expected = 7 if primary else 1
+        skip = primary and bool(os.environ.get("MOCK_SKIP"))
+        print(json.dumps({"passedTests": expected - int(skip), "failedTests": 0, "skippedTests": int(skip)}))
     elif "swiftc" in args:
         output = pathlib.Path(after("-o"))
         fixture = "make-disposable-simulator-media.swift" in " ".join(args)
@@ -51,7 +60,8 @@ elif name == "xcodebuild":
         app.mkdir(parents=True)
     elif args[0] == "test-without-building":
         assert os.environ.get("TEST_RUNNER_SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS") == "1"
-        assert len([arg for arg in args if arg.startswith("-only-testing:")]) == 7
+        expected = 7 if pathlib.Path(after("-resultBundlePath")).name == "SwipeGallery.xcresult" else 1
+        assert len([arg for arg in args if arg.startswith("-only-testing:")]) == expected
         pathlib.Path(after("-resultBundlePath")).mkdir()
 '''
 
@@ -80,9 +90,10 @@ class HarnessContracts(unittest.TestCase):
         calls, receipt = self.invoke()
         self.assertEqual(calls[0][2], "create")
         ops = [call[2] for call in calls]
-        self.assertEqual(ops, ["create", "boot", "bootstatus", "addmedia", "install", "privacy", "shutdown", "delete"])
+        self.assertEqual(ops, ["create", "boot", "bootstatus", "addmedia", "install", "privacy",
+                               "terminate", "get_app_container", "privacy", "terminate", "privacy", "shutdown", "delete"])
         self.assertTrue(all(call[3] == UID for call in calls[1:]))
-        self.assertIn("fixture-ui=7 passed, 0 failed, 0 skipped", receipt)
+        self.assertIn("fixture-ui=9 passed, 0 failed, 0 skipped", receipt)
 
     def test_skip_is_nonpass_and_lifecycle_still_cleans_up(self):
         calls, receipt = self.invoke(status=1, MOCK_SKIP="1")
@@ -99,6 +110,13 @@ class HarnessContracts(unittest.TestCase):
         calls, receipt = self.invoke(status=64, MOCK_DIRTY="1")
         self.assertEqual(calls, [])
         self.assertEqual(receipt, "")
+
+    def test_unrelated_app_container_is_refused_before_permission_changes(self):
+        calls, receipt = self.invoke(status=1, MOCK_WRONG_CONTAINER="1")
+        self.assertIn("get_app_container", [call[2] for call in calls])
+        self.assertFalse(any("revoke" in call for call in calls))
+        self.assertEqual(calls[-1], ["xcrun", "simctl", "delete", UID])
+        self.assertNotIn("fixture-ui=", receipt)
 
     def test_seams_are_simulator_debug_only_and_fail_closed(self):
         card = (ROOT / "SwipeGallery/ReviewCard.swift").read_text()

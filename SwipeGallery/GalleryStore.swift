@@ -385,7 +385,9 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             return
         }
         guard !targets.isEmpty else {
-            message = "No queued items are accessible. Check your Photos access or clear the unavailable entries."
+            message = status == .authorized
+                ? "No queued items can be found with full Photos access. Review the unavailable queue entries."
+                : "No queued items are visible with your current Photos access. The queue is unchanged."
             return
         }
         working = true
@@ -411,11 +413,25 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }
     }
 
-    func clearUnavailable() {
+    func unavailableQueueCleanupIntent() -> QueueUnavailableIntent? {
+        // The published status drives the UI, but cannot authorize a write
+        // after a live permission change. Never derive absence under Limited.
+        guard PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized,
+              status == .authorized else { return nil }
+        let pending = ledger.pending
+        let visible = find(pending).map(\.localIdentifier)
+        return QueueUnavailableIntent(pendingIDs: pending, accessibleIDs: visible, fullAccess: true)
+    }
+
+    func clearUnavailable(expected: QueueUnavailableIntent) {
         guard !working, let archive else { return }
-        let visible = Set(pendingAssets().map(\.localIdentifier))
+        guard let current = unavailableQueueCleanupIntent(), expected.matches(current),
+              PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized else {
+            message = "Photos access or the queue changed. No entries were cleared."
+            return
+        }
         var update = ledger
-        for id in ledger.pending where !visible.contains(id) { update.record(.unavailable, for: id) }
+        for id in expected.unavailableIDs.sorted() { update.record(.unavailable, for: id) }
         _ = save(update, to: archive)
     }
 

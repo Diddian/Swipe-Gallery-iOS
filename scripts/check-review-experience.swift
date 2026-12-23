@@ -222,6 +222,31 @@ struct ReviewExperienceRegression {
         let completed = try JSONDecoder().decode(ReviewLedger.self, from: encoder.encode(restoredReview))
         check(completed.keptReviewResumeID == nil && completed.keptIDs == ["first"], "explicit completion remains cleared after restart without losing kept entries")
 
+        let cleanup = QueueUnavailableIntent(pendingIDs: ["keep-queued", "gone"], accessibleIDs: ["keep-queued"], fullAccess: true)
+        check(cleanup?.pendingIDs == ["keep-queued", "gone"] && cleanup?.unavailableIDs == ["gone"],
+              "full permission captures exactly the missing ID and full queue")
+        check(QueueUnavailableIntent(pendingIDs: ["keep-queued", "gone"], accessibleIDs: ["keep-queued"], fullAccess: false) == nil,
+              "limited or denied access cannot offer cleanup")
+        check(QueueUnavailableIntent(pendingIDs: ["keep-queued"], accessibleIDs: ["keep-queued"], fullAccess: true) == nil,
+              "no missing IDs cannot open a confirm action")
+        check(QueueUnavailableIntent(pendingIDs: ["same", "same"], accessibleIDs: [], fullAccess: true) == nil,
+              "a corrupt duplicated queue does not authorize clearing")
+        check(QueueUnavailableIntent(pendingIDs: ["gone"], accessibleIDs: ["new-foreign"], fullAccess: true) == nil,
+              "a foreign resolved ID cannot authorize cleaning the whole queue")
+        let sameSet = QueueUnavailableIntent(pendingIDs: ["gone", "keep-queued"], accessibleIDs: ["keep-queued"], fullAccess: true)!
+        check(cleanup?.matches(sameSet) == true, "same exact scope can be reordered without changing consent")
+        let formerMissingReturned = QueueUnavailableIntent(pendingIDs: ["keep-queued", "gone"], accessibleIDs: ["gone"], fullAccess: true)!
+        check(cleanup?.matches(formerMissingReturned) == false, "same count different missing photo is not consent")
+        let newlyQueued = QueueUnavailableIntent(pendingIDs: ["keep-queued", "gone", "new"], accessibleIDs: ["keep-queued", "new"], fullAccess: true)!
+        check(cleanup?.matches(newlyQueued) == false, "even an accessible new queue entry needs a fresh review")
+        var safeCleanupLedger = ReviewLedger()
+        safeCleanupLedger.record(.queued, for: "keep-queued")
+        safeCleanupLedger.record(.queued, for: "gone")
+        for id in cleanup!.unavailableIDs { safeCleanupLedger.record(.unavailable, for: id) }
+        check(safeCleanupLedger.pending == ["keep-queued"], "local cleanup leaves other queued IDs untouched")
+        check(safeCleanupLedger.history.map(\.action) == [.queued, .queued, .unavailable],
+              "cleanup adds one distinct history entry and never a Photos-deleted event")
+
         print("PASS: \(passed) review experience fixtures")
     }
 }

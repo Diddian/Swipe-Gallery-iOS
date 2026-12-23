@@ -87,14 +87,60 @@ xcodebuild test-without-building -project "$project/SwipeGallery.xcodeproj" -sch
   -only-testing:SwipeGalleryUITests/GalleryFlowTests/testStoppingVideoCopyDoesNotChangeOriginal \
   -only-testing:SwipeGalleryUITests/GalleryFlowTests/testReturnAvailabilityMatchesReviewHistory \
   -only-testing:SwipeGalleryUITests/GalleryFlowTests/testReviewTimelineSurvivesForegroundResume | tee "$output/xctest.log"
-xcrun xcresulttool get test-results summary --path "$output/SwipeGallery.xcresult" > "$output/xctest-summary.json"
-python3 - "$output/xctest-summary.json" <<'PYQA'
+expect_ui_count() {
+  local name="$1" expected="$2"
+  xcrun xcresulttool get test-results summary --path "$output/$name.xcresult" > "$output/$name-summary.json"
+  python3 - "$output/$name-summary.json" "$expected" <<'PYQA'
 import json
 import sys
 with open(sys.argv[1]) as file:
     summary = json.load(file)
-if (summary.get("passedTests"), summary.get("failedTests"), summary.get("skippedTests")) != (7, 0, 0):
-    raise SystemExit("Required seven fixture tests did not all execute and pass; inspect the xcresult.")
+if (summary.get("passedTests"), summary.get("failedTests"), summary.get("skippedTests")) != (int(sys.argv[2]), 0, 0):
+    raise SystemExit("Required fixture tests did not all execute and pass; inspect the xcresult.")
 PYQA
-printf 'fixture-ui=7 passed, 0 failed, 0 skipped\n' >> "$output/receipt.txt"
+}
+expect_ui_count SwipeGallery 7
+
+# Seed only this newly created simulator's app container. Faker IDs do not
+# point to Photos files. Verify it really belongs to the owned simulator UUID
+# before moving a fixture over its generated app-local reviews.json.
+xcrun simctl terminate "$uuid" com.diddian.swipegallery >/dev/null 2>&1 || true
+container="$(xcrun simctl get_app_container "$uuid" com.diddian.swipegallery data)"
+python3 - "$container" "$uuid" <<'PYQUEUE'
+import json
+import os
+from pathlib import Path
+import sys
+container = Path(sys.argv[1]).resolve(strict=True)
+parts = container.parts
+indices = [i for i, part in enumerate(parts) if part.upper() == sys.argv[2].upper()]
+if len(indices) != 1 or parts[indices[0]+1:-1] != ("data", "Containers", "Data", "Application"):
+    raise SystemExit("Refusing to seed a container not owned by the disposable simulator.")
+folder = container / "Library/Application Support/Swipe Gallery"
+if not folder.resolve().is_relative_to(container):
+    raise SystemExit("Unexpected link outside disposable app container.")
+folder.mkdir(parents=True, exist_ok=True)
+target = folder / "reviews.json"
+staged = folder / ("queue-fixture-" + str(os.getpid()))
+with staged.open("x", encoding="utf-8") as file:
+    json.dump({"decisions": {"disposable-queue-unavailable": "queued"}, "ratings": {}, "history": []}, file)
+staged.replace(target)
+PYQUEUE
+
+queue_test() {
+  local name="$1" method="$2"
+  xcodebuild test-without-building -project "$project/SwipeGallery.xcodeproj" -scheme SwipeGallery \
+    -configuration Debug -destination "$destination" -derivedDataPath "$scratch/DerivedData" \
+    -parallel-testing-enabled NO -test-timeouts-enabled YES -default-test-execution-time-allowance 120 \
+    -resultBundlePath "$output/$name.xcresult" \
+    "-only-testing:SwipeGalleryUITests/GalleryFlowTests/$method" | tee "$output/$name.log"
+  expect_ui_count "$name" 1
+}
+xcrun simctl privacy "$uuid" revoke photos com.diddian.swipegallery
+queue_test QueueDenied testQueueCleanupKeepsEntriesWhenPhotosAreDenied
+xcrun simctl terminate "$uuid" com.diddian.swipegallery >/dev/null 2>&1 || true
+xcrun simctl privacy "$uuid" grant photos com.diddian.swipegallery
+queue_test QueueFullAccess testQueueCleanupFullAccessRequiresConfirmationAndOnlyClearsMetadata
+
+printf 'fixture-ui=9 passed, 0 failed, 0 skipped\n' >> "$output/receipt.txt"
 printf '%s\n' "QA completed on a disposable simulator; fixture Photos, data and simulator are being removed. Results: $output"

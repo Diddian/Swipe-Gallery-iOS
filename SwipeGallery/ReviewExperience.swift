@@ -216,6 +216,29 @@ struct QueueDeletionIntent: Identifiable {
     }
 }
 
+/// Local queue cleanup is not PhotoKit deletion. Limited access cannot
+/// identify absent photos; capture and recheck the full confirmation scope.
+struct QueueUnavailableIntent: Identifiable {
+    let id = UUID()
+    let pendingIDs: Set<String>
+    let unavailableIDs: Set<String>
+
+    init?(pendingIDs: [String], accessibleIDs: [String], fullAccess: Bool) {
+        let queued = Set(pendingIDs)
+        let visible = Set(accessibleIDs)
+        guard fullAccess, !queued.isEmpty, queued.count == pendingIDs.count,
+              visible.count == accessibleIDs.count, visible.isSubset(of: queued) else { return nil }
+        let missing = queued.subtracting(visible)
+        guard !missing.isEmpty else { return nil }
+        self.pendingIDs = queued
+        unavailableIDs = missing
+    }
+
+    func matches(_ current: Self) -> Bool {
+        pendingIDs == current.pendingIDs && unavailableIDs == current.unavailableIDs
+    }
+}
+
 /// Only the inspected suggestion group can be compared or entered into a decision.
 struct BestShotSelection {
     let ids: [String]
