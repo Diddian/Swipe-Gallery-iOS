@@ -54,6 +54,7 @@ struct ReviewCard: View {
     @State private var muted = true
     @State private var playing = true
     @State private var scrubTime: Double?
+    @State private var seekQueue = ReviewVideoSeekQueue()
     @State private var loadingFailed = false
     @State private var details: [String] = []
     @State private var reload = 0
@@ -83,15 +84,19 @@ struct ReviewCard: View {
             if transformEdit != nil, asset.mediaType != .video { onPreviewReady(photo != nil) }
         }
         .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { notice in
-            guard let player, let ended = notice.object as? AVPlayerItem, ended === player.currentItem else { return }
-            player.seek(to: .zero)
-            if playing && scenePhase == .active && scrubTime == nil { player.play() }
+            guard let player, let ended = notice.object as? AVPlayerItem, ended === player.currentItem,
+                  scrubTime == nil, !seekQueue.isSeeking else { return }
+            requestSeek(0, precision: .exact, player: player)
         }
-        .onChange(of: scenePhase) { _, phase in
-            if phase == .active && playing && scrubTime == nil { player?.play() }
-            else { player?.pause() }
+        .onChange(of: scenePhase) { _, _ in
+            if let player { updatePlayback(player) }
         }
-        .onDisappear { player?.pause() }
+        .onDisappear {
+            seekQueue.reset()
+            scrubTime = nil
+            player?.currentItem?.cancelPendingSeeks()
+            player?.pause()
+        }
     }
 
     private var stage: some View {
@@ -195,7 +200,7 @@ struct ReviewCard: View {
     private func navigate(_ direction: ReviewBrowseDirection) {
         guard !disabled, !editing else { return }
         player?.pause()
-        if !browse(direction), playing && scenePhase == .active && scrubTime == nil { player?.play() }
+        if !browse(direction), let player { updatePlayback(player) }
     }
 
     private func presentGrid() {
@@ -325,7 +330,7 @@ struct ReviewCard: View {
             transportButton(playing ? "pause.fill" : "play.fill", title: playing ? "Pause video" : "Play video",
                             id: "video-playback") {
                 playing.toggle()
-                if playing && scenePhase == .active && scrubTime == nil { player.play() } else { player.pause() }
+                updatePlayback(player)
             }
             videoTimeline(player).frame(maxWidth: .infinity)
             transportButton(muted ? "speaker.slash.fill" : "speaker.wave.2.fill",
@@ -355,25 +360,27 @@ struct ReviewCard: View {
             let itemDuration = player.currentItem?.duration.seconds ?? 0
             let duration = itemDuration.isFinite && itemDuration > 0 ? itemDuration : asset.duration
             if duration.isFinite && duration > 0 {
-                let value = clampedVideoTime(scrubTime ?? player.currentTime().seconds, duration: duration)
+                let value = videoSliderValue(player, duration: duration)
                 VStack(spacing: -7) {
                     Slider(value: Binding(get: {
-                        clampedVideoTime(scrubTime ?? player.currentTime().seconds, duration: duration)
+                        videoSliderValue(player, duration: duration)
                     }, set: { seconds in
-                        let target = clampedVideoTime(seconds, duration: duration)
-                        if scrubTime != nil { scrubTime = target }
-                        player.seek(to: CMTime(seconds: target, preferredTimescale: 600))
+                        guard seconds.isFinite else { return }
+                        let target = ReviewVideoSeekQueue.clampedTime(seconds, duration: duration)
+                        if scrubTime != nil {
+                            scrubTime = target
+                            requestSeek(target, precision: .preview, player: player)
+                        } else {
+                            // Native accessibility adjustment may not begin a touch drag.
+                            requestSeek(target, precision: .exact, player: player)
+                        }
                     }), in: 0...duration, onEditingChanged: { editing in
                         if editing {
-                            scrubTime = clampedVideoTime(player.currentTime().seconds, duration: duration)
-                            player.pause()
-                        } else {
-                            if let target = scrubTime {
-                                player.seek(to: CMTime(seconds: target, preferredTimescale: 600),
-                                            toleranceBefore: .zero, toleranceAfter: .zero)
-                            }
+                            scrubTime = videoSliderValue(player, duration: duration)
+                            updatePlayback(player)
+                        } else if let target = scrubTime {
                             scrubTime = nil
-                            if playing && scenePhase == .active { player.play() }
+                            requestSeek(target, precision: .exact, player: player)
                         }
                     })
                     .tint(GalleryTheme.ink)
@@ -395,8 +402,38 @@ struct ReviewCard: View {
         }
     }
 
-    private func clampedVideoTime(_ seconds: Double, duration: Double) -> Double {
-        seconds.isFinite ? min(duration, max(0, seconds)) : 0
+    private func videoSliderValue(_ player: AVPlayer, duration: Double) -> Double {
+        ReviewVideoSeekQueue.clampedTime(scrubTime ?? seekQueue.targetSeconds ?? player.currentTime().seconds,
+                                         duration: duration)
+    }
+
+    private func updatePlayback(_ player: AVPlayer) {
+        if playing && scenePhase == .active && scrubTime == nil && !seekQueue.isSeeking { player.play() }
+        else { player.pause() }
+    }
+
+    private func requestSeek(_ seconds: Double, precision: ReviewVideoSeekQueue.Precision, player: AVPlayer) {
+        guard self.player === player else { return }
+        if let dispatch = seekQueue.request(seconds, precision: precision) {
+            updatePlayback(player)
+            dispatchSeek(dispatch, player: player)
+        }
+    }
+
+    private func dispatchSeek(_ dispatch: ReviewVideoSeekQueue.Dispatch, player: AVPlayer) {
+        let time = CMTime(seconds: dispatch.target.seconds, preferredTimescale: 600)
+        let tolerance = dispatch.target.precision == .exact ? CMTime.zero
+            : CMTime(seconds: 0.1, preferredTimescale: 600)
+        player.seek(to: time, toleranceBefore: tolerance, toleranceAfter: tolerance) { [weak player] _ in
+            Task { @MainActor in
+                guard let player, self.player === player, seekQueue.acceptsCompletion(dispatch) else { return }
+                if let following = seekQueue.finish(dispatch) {
+                    dispatchSeek(following, player: player)
+                } else {
+                    updatePlayback(player)
+                }
+            }
+        }
     }
 
     private func videoTimeLabel(_ seconds: Double) -> String {
@@ -461,7 +498,7 @@ struct ReviewCard: View {
             video.isMuted = muted
             player = video
             loadingPreview = nil
-            if scenePhase == .active && playing { video.play() }
+            updatePlayback(video)
         } else {
             let image = await PhotosMedia.image(asset, edge: 2048, download: true)
             guard !Task.isCancelled else { return }

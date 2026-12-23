@@ -2,7 +2,7 @@ name: Build Swipe Gallery IPA
 
 on:
   push:
-    branches: [build/swipe-gallery-ios]
+    branches: [build/swipe-gallery-ios, fix/swipe-gallery-scrub-coalescing-20261223]
   workflow_dispatch:
     inputs:
       simulator:
@@ -36,6 +36,11 @@ jobs:
           python3 scripts/check-gallery-drag-contract.py
           xcrun swiftc SwipeGallery/GalleryDragSelection.swift scripts/check-gallery-drag-selection.swift -o "$RUNNER_TEMP/drag-check"
           "$RUNNER_TEMP/drag-check"
+      - name: Native seek queue and video transport contracts
+        run: |
+          python3 scripts/check-review-seek-contract.py
+          xcrun swiftc SwipeGallery/ReviewSwipePolicy.swift SwipeGallery/ReviewExperience.swift scripts/check-review-seek.swift -o "$RUNNER_TEMP/seek-check"
+          "$RUNNER_TEMP/seek-check"
       - run: scripts/build-ipa.sh "${{ runner.temp }}/swipe-gallery"
       - uses: actions/upload-artifact@v4
         with:

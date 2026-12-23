@@ -87,6 +87,62 @@ enum ReviewBrowseDirection {
     }
 }
 
+/// Serializes decoder work, but keeps only the newest target while a seek is running.
+struct ReviewVideoSeekQueue {
+    enum Precision: Equatable { case preview, exact }
+
+    struct Target: Equatable {
+        let seconds: Double
+        let precision: Precision
+    }
+
+    struct Dispatch: Equatable {
+        let target: Target
+        fileprivate let token = UUID()
+    }
+
+    private var inFlight: Dispatch?
+    private var latest: Target?
+
+    var isSeeking: Bool { inFlight != nil }
+    var targetSeconds: Double? { latest?.seconds ?? inFlight?.target.seconds }
+
+    static func clampedTime(_ seconds: Double, duration: Double) -> Double {
+        guard seconds.isFinite, duration.isFinite, duration > 0 else { return 0 }
+        return min(duration, max(0, seconds))
+    }
+
+    mutating func request(_ seconds: Double, precision: Precision) -> Dispatch? {
+        guard seconds.isFinite, seconds >= 0 else { return nil }
+        let target = Target(seconds: seconds, precision: precision)
+        if let current = inFlight?.target {
+            // Moving back to the current target obsoletes any queued target.
+            // An exact seek also satisfies a preview request for the same time.
+            latest = current == target || (current.seconds == seconds && current.precision == .exact)
+                ? nil : target
+            return nil
+        }
+        let dispatch = Dispatch(target: target)
+        inFlight = dispatch
+        return dispatch
+    }
+
+    func acceptsCompletion(_ dispatch: Dispatch) -> Bool { dispatch == inFlight }
+
+    mutating func finish(_ dispatch: Dispatch) -> Dispatch? {
+        guard acceptsCompletion(dispatch) else { return nil }
+        let next = latest.map { Dispatch(target: $0) }
+        inFlight = next
+        latest = nil
+        return next
+    }
+
+    mutating func reset() {
+        inFlight = nil
+        latest = nil
+    }
+}
+
 struct QueueDeletionIntent: Identifiable {
     let id = UUID()
     let ids: Set<String>
