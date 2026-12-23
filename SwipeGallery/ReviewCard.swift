@@ -64,6 +64,8 @@ struct ReviewCard: View {
     @State private var details: [String] = []
     @State private var reload = 0
 
+    private static let transportHeight: CGFloat = 44
+
     private var editing: Bool { cropEdit != nil || transformEdit != nil }
     private var hasVisibleMedia: Bool { photo != nil || player != nil || loadingPreview != nil }
     private var arrivalOffset: CGFloat {
@@ -74,7 +76,7 @@ struct ReviewCard: View {
         VStack(spacing: 4) {
             stage
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            if let player { playbackBar(player) }
+            if asset.mediaType == .video { videoTransportSlot }
             if panel == .rating { rating.transition(panelTransition) }
             if panel == .details { metadata.transition(panelTransition) }
             toolRail
@@ -408,6 +410,26 @@ struct ReviewCard: View {
         .accessibilityIdentifier(id)
     }
 
+    /// Reserve the same row while the incoming video's thumbnail is visible,
+    /// while PhotoKit loads/retries, and after the AVPlayer is mounted. A late
+    /// transport must not resize the canvas halfway through its entry motion.
+    private var videoTransportSlot: some View {
+        ZStack {
+            if let player {
+                playbackBar(player)
+            } else if !loadingFailed {
+                Capsule()
+                    .fill(GalleryTheme.secondary.opacity(0.20))
+                    .frame(height: 3)
+                    .padding(.horizontal, Self.transportHeight + 4)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: Self.transportHeight)
+    }
+
     private func playbackBar(_ player: AVPlayer) -> some View {
         HStack(spacing: 0) {
             transportButton(playing ? "pause.fill" : "play.fill", title: playing ? "Pause video" : "Play video",
@@ -431,7 +453,7 @@ struct ReviewCard: View {
                                  action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Image(systemName: symbol).font(.system(size: 17, weight: .semibold))
-                .frame(width: 44, height: 44).contentShape(Rectangle())
+                .frame(width: 44, height: Self.transportHeight).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(Text(title))
@@ -480,7 +502,7 @@ struct ReviewCard: View {
                     .accessibilityHidden(true)
                 }
             } else {
-                Color.clear.frame(height: 44)
+                Color.clear
             }
         }
     }
