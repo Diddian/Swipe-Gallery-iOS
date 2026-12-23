@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Verify the exact crop dispatch/receipt boundary; optional baseline tree."""
 from pathlib import Path
+import re
 import sys
 root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[1]
 def read(n): return (root / "SwipeGallery" / (n+".swift")).read_text()
 store, app, card, model, copy = map(read, ["GalleryStore", "SwipeGalleryApp", "ReviewCard", "CropSession", "ReviewMediaCopyJob"])
 save = store.partition("func saveCrop(")[2].partition("func verifyTransformSource(")[0]
+# Product assertions describe the normal Release path, never a simulator fault seam.
+save = re.sub(r"(?m)^ *#if DEBUG && targetEnvironment\(simulator\)\n.*?^ *#endif\n", "", save, flags=re.DOTALL)
 before, _, after = save.partition("try await PHPhotoLibrary.shared().performChanges")
 confirmed, _, catch = after.partition("} catch {")
 restart = store.partition("func open()")[2].partition("func authorize()")[0]

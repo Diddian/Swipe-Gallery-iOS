@@ -272,6 +272,99 @@ final class GalleryFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testStillCropReceiptSurvivesRelaunchWithoutPhotosWrite() throws {
+        try requireDisposablePhotosFixture()
+        continueAfterFailure = false
+
+        let key = "SWIPE_GALLERY_TEST_STILL_CROP_RECEIPT"
+        let app = XCUIApplication()
+        app.launchEnvironment["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] = "1"
+        app.launchEnvironment[key] = "preflight-rejected"
+        app.launch()
+        let initialHistory = countCropHistory(in: app)
+        let identity = try openSyntheticStillAndCrop(in: app)
+        let canvas = app.descendants(matching: .any)["review-canvas"]
+        app.buttons["rotate-crop"].tap()
+        let save = app.buttons["save-crop"]
+        waitUntilEnabled(save)
+        save.tap()
+
+        let refused = app.staticTexts["photo-crop-preflight-feedback"]
+        XCTAssertTrue(refused.waitForExistence(timeout: 20), "A rejected local reservation never reaches Photos")
+        XCTAssertTrue(refused.label.contains("wasn’t sent to Photos"))
+        XCTAssertTrue(save.isEnabled, "An actual pre-dispatch failure is explicitly retryable")
+        XCTAssertFalse(app.buttons["check-photo-crop-receipt"].exists)
+        XCTAssertEqual(canvas.value as? String, "90 degrees clockwise")
+        XCTAssertFalse(app.alerts.firstMatch.exists)
+        retainScreenshot(app, as: "Still Crop: local preflight rejected, same draft ready to retry")
+        app.terminate()
+
+        let interrupted = XCUIApplication()
+        interrupted.launchEnvironment["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] = "1"
+        interrupted.launchEnvironment[key] = "interrupt-before-dispatch"
+        interrupted.launch()
+        XCTAssertEqual(try openSyntheticStillAndCrop(in: interrupted), identity)
+        interrupted.buttons["rotate-crop"].tap()
+        let submit = interrupted.buttons["save-crop"]
+        waitUntilEnabled(submit)
+        submit.tap()
+        let unconfirmed = interrupted.staticTexts["photo-crop-receipt-unconfirmed"]
+        XCTAssertTrue(unconfirmed.waitForExistence(timeout: 20), "The real local reservation must become visible")
+        XCTAssertTrue(interrupted.buttons["check-photo-crop-receipt"].exists)
+        XCTAssertFalse(submit.exists, "An unknown outcome cannot dispatch twice")
+        XCTAssertEqual(interrupted.descendants(matching: .any)["review-canvas"].value as? String, "90 degrees clockwise")
+        XCTAssertFalse(interrupted.alerts.firstMatch.exists)
+        retainScreenshot(interrupted, as: "Still Crop: pending receipt, same visible 90° draft")
+        interrupted.terminate()
+
+        // No fault flag in this process. Blocking comes only from the file.
+        let relaunched = XCUIApplication()
+        relaunched.launch()
+        XCTAssertEqual(try openSyntheticStillAndCrop(in: relaunched), identity)
+        let checkAgain = relaunched.buttons["check-photo-crop-receipt"]
+        XCTAssertTrue(checkAgain.waitForExistence(timeout: 10))
+        checkAgain.tap()
+        XCTAssertTrue(relaunched.staticTexts["photo-crop-receipt-unconfirmed"].exists)
+        XCTAssertFalse(relaunched.buttons["save-crop"].exists)
+        XCTAssertFalse(relaunched.buttons["reload-crop-source"].exists, "A read-only check cannot manufacture a new revision")
+        XCTAssertFalse(relaunched.alerts.firstMatch.exists)
+        retainScreenshot(relaunched, as: "Still Crop: same revision blocked after relaunch without injection")
+        relaunched.buttons["cancel-crop"].tap()
+        XCTAssertEqual(try currentSyntheticMedia(in: relaunched), identity)
+        XCTAssertEqual(countCropHistory(in: relaunched), initialHistory, "No unconfirmed operation may add a Crop entry")
+    }
+
+    @MainActor
+    private func openSyntheticStillAndCrop(in app: XCUIApplication) throws -> [String] {
+        let skip = app.buttons["skip-swipe-coach"]
+        if skip.exists { skip.tap() }
+        let open = app.buttons["open-grid"]
+        XCTAssertTrue(open.waitForExistence(timeout: 10) && open.isEnabled)
+        open.tap()
+        let still = app.descendants(matching: .any).matching(identifier: "grid-item")
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Photo,")).firstMatch
+        XCTAssertTrue(still.waitForExistence(timeout: 10))
+        still.tap()
+        let identity = try currentSyntheticMedia(in: app)
+        let crop = app.buttons["crop"]
+        XCTAssertTrue(crop.waitForExistence(timeout: 10))
+        crop.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["crop-frame"].waitForExistence(timeout: 10))
+        return identity
+    }
+
+    @MainActor
+    private func countCropHistory(in app: XCUIApplication) -> Int {
+        let history = app.buttons["Review history"]
+        XCTAssertTrue(history.waitForExistence(timeout: 10))
+        history.tap()
+        XCTAssertTrue(app.navigationBars["Review history"].waitForExistence(timeout: 5))
+        let count = app.staticTexts.matching(NSPredicate(format: "label == %@", "Cropped")).count
+        app.buttons["Done"].tap()
+        return count
+    }
+
+    @MainActor
     func testVideoTransportDoesNotResizeHeldCanvas() throws {
         try requireDisposablePhotosFixture()
         continueAfterFailure = false

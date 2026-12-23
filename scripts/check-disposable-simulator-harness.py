@@ -40,7 +40,9 @@ elif name == "xcrun":
     elif args[:2] == ["xcresulttool", "get"]:
         primary = pathlib.Path(after("--path")).name == "SwipeGallery.xcresult"
         expected = 7 if primary else 1
-        skip = primary and bool(os.environ.get("MOCK_SKIP"))
+        is_crop_receipt = pathlib.Path(after("--path")).name == "StillCropReceipt.xcresult"
+        skip = (primary and bool(os.environ.get("MOCK_SKIP"))) or (
+            is_crop_receipt and bool(os.environ.get("MOCK_CROP_RECEIPT_SKIP")))
         print(json.dumps({"passedTests": expected - int(skip), "failedTests": 0, "skippedTests": int(skip)}))
     elif "swiftc" in args:
         output = pathlib.Path(after("-o"))
@@ -62,6 +64,8 @@ elif name == "xcodebuild":
         assert os.environ.get("TEST_RUNNER_SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS") == "1"
         expected = 7 if pathlib.Path(after("-resultBundlePath")).name == "SwipeGallery.xcresult" else 1
         assert len([arg for arg in args if arg.startswith("-only-testing:")]) == expected
+        if pathlib.Path(after("-resultBundlePath")).name == "StillCropReceipt.xcresult":
+            assert "-only-testing:SwipeGalleryUITests/GalleryFlowTests/testStillCropReceiptSurvivesRelaunchWithoutPhotosWrite" in args
         pathlib.Path(after("-resultBundlePath")).mkdir()
 '''
 
@@ -93,10 +97,15 @@ class HarnessContracts(unittest.TestCase):
         self.assertEqual(ops, ["create", "boot", "bootstatus", "addmedia", "install", "privacy",
                                "terminate", "get_app_container", "privacy", "terminate", "privacy", "shutdown", "delete"])
         self.assertTrue(all(call[3] == UID for call in calls[1:]))
-        self.assertIn("fixture-ui=9 passed, 0 failed, 0 skipped", receipt)
+        self.assertIn("fixture-ui=10 passed, 0 failed, 0 skipped", receipt)
 
     def test_skip_is_nonpass_and_lifecycle_still_cleans_up(self):
         calls, receipt = self.invoke(status=1, MOCK_SKIP="1")
+        self.assertEqual(calls[-1], ["xcrun", "simctl", "delete", UID])
+        self.assertNotIn("fixture-ui=", receipt)
+
+    def test_skipped_receipt_fixture_does_not_get_a_success_receipt(self):
+        calls, receipt = self.invoke(status=1, MOCK_CROP_RECEIPT_SKIP="1")
         self.assertEqual(calls[-1], ["xcrun", "simctl", "delete", UID])
         self.assertNotIn("fixture-ui=", receipt)
 
@@ -129,6 +138,13 @@ class HarnessContracts(unittest.TestCase):
         self.assertIn('throw ReviewMediaRenderError.unavailable', copy.partition("SWIPE_GALLERY_TEST_HOLD_COPY")[2].partition("#endif")[0])
         self.assertIn('This fixture must never run on a real device', test)
         self.assertIn('XCTAssertEqual(final.height, initial.height, accuracy: 1)', test)
+        store = (ROOT / "SwipeGallery/GalleryStore.swift").read_text()
+        self.assertEqual(store.count('fixture["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] == "1"'), 2)
+        for token in ("preflight-rejected", "interrupt-before-dispatch"):
+            self.assertTrue(store.split(token, 1)[0].rsplit("#if", 1)[1].lstrip()
+                            .startswith("DEBUG && targetEnvironment(simulator)"))
+        self.assertIn("fixture_test StillCropReceipt testStillCropReceiptSurvivesRelaunchWithoutPhotosWrite",
+                      RUNNER.read_text())
 
 if __name__ == "__main__":
     unittest.main()

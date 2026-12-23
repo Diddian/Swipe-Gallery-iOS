@@ -302,7 +302,22 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             stage = "receipt"
             var pending = photoCropReceipts ?? receipts
             guard pending.reserve(crop.sourceFingerprint) else { return false }
+            #if DEBUG && targetEnvironment(simulator)
+            let fixture = ProcessInfo.processInfo.environment
+            if fixture["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] == "1",
+               fixture["SWIPE_GALLERY_TEST_STILL_CROP_RECEIPT"] == "preflight-rejected" {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            #endif
             try persistPhotoCropReceipts(pending)
+            #if DEBUG && targetEnvironment(simulator)
+            if fixture["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] == "1",
+               fixture["SWIPE_GALLERY_TEST_STILL_CROP_RECEIPT"] == "interrupt-before-dispatch" {
+                // Model a relaunch with a durable reservation and no result.
+                // No PhotoKit write, review entry or automatic retry.
+                return false
+            }
+            #endif
             if Task.isCancelled {
                 clearPhotoCropReceipt(crop.sourceFingerprint)
                 return false

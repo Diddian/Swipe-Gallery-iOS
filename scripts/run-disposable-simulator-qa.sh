@@ -127,7 +127,7 @@ with staged.open("x", encoding="utf-8") as file:
 staged.replace(target)
 PYQUEUE
 
-queue_test() {
+fixture_test() {
   local name="$1" method="$2"
   xcodebuild test-without-building -project "$project/SwipeGallery.xcodeproj" -scheme SwipeGallery \
     -configuration Debug -destination "$destination" -derivedDataPath "$scratch/DerivedData" \
@@ -137,10 +137,14 @@ queue_test() {
   expect_ui_count "$name" 1
 }
 xcrun simctl privacy "$uuid" revoke photos com.diddian.swipegallery
-queue_test QueueDenied testQueueCleanupKeepsEntriesWhenPhotosAreDenied
+fixture_test QueueDenied testQueueCleanupKeepsEntriesWhenPhotosAreDenied
 xcrun simctl terminate "$uuid" com.diddian.swipegallery >/dev/null 2>&1 || true
 xcrun simctl privacy "$uuid" grant photos com.diddian.swipegallery
-queue_test QueueFullAccess testQueueCleanupFullAccessRequiresConfirmationAndOnlyClearsMetadata
+fixture_test QueueFullAccess testQueueCleanupFullAccessRequiresConfirmationAndOnlyClearsMetadata
 
-printf 'fixture-ui=9 passed, 0 failed, 0 skipped\n' >> "$output/receipt.txt"
+# Keep the persistent interrupted-receipt fixture last; it purposely remains
+# blocked until the disposable simulator is destroyed.
+fixture_test StillCropReceipt testStillCropReceiptSurvivesRelaunchWithoutPhotosWrite
+
+printf 'fixture-ui=10 passed, 0 failed, 0 skipped\n' >> "$output/receipt.txt"
 printf '%s\n' "QA completed on a disposable simulator; fixture Photos, data and simulator are being removed. Results: $output"
