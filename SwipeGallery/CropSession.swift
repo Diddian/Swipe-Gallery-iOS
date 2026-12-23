@@ -51,6 +51,24 @@ struct CropPlacement: Equatable {
     var zoom: CGFloat = 1
 }
 
+/// Durable dispatch guards, independent of review decisions and thumbnails.
+struct PhotoCropReceipts: Codable {
+    private var pending: Set<String> = []
+
+    func blocks(_ exactSource: String) -> Bool { pending.contains(exactSource) }
+
+    @discardableResult
+    mutating func reserve(_ exactSource: String) -> Bool {
+        guard !exactSource.isEmpty else { return false }
+        return pending.insert(exactSource).inserted
+    }
+
+    @discardableResult
+    mutating func clear(_ exactSource: String) -> Bool {
+        pending.remove(exactSource) != nil
+    }
+}
+
 struct CropSession {
     let assetID: String
     let sourceFingerprint: String

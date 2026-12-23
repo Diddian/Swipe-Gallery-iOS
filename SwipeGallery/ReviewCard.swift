@@ -27,6 +27,8 @@ struct ReviewCard: View {
     let asset: PHAsset
     let cropEdit: ReviewCropBinding?
     let photoCropWaitingToReload: Bool
+    let photoCropReceiptUnconfirmed: Bool
+    let photoCropFeedback: String?
     let transformEdit: ReviewMediaTransform?
     let transformSessionID: UUID?
     let onCycleVideoTemplate: (() -> Void)?
@@ -164,18 +166,17 @@ struct ReviewCard: View {
                     CropEditor(asset: asset, session: cropEdit.session, prepared: cropEdit.prepared,
                                photoSize: photo?.size, geometry: cropGeometry)
                         .id(cropEdit.session.wrappedValue.sessionID)
-                        .disabled(disabled)
-                        .allowsHitTesting(!disabled)
+                        .disabled(disabled || photoCropReceiptUnconfirmed)
+                        .allowsHitTesting(!disabled && !photoCropReceiptUnconfirmed)
                 }
-                if photoCropWaitingToReload {
-                    Text("This photo changed in Photos. Reload it to start a new crop.")
+                if let feedback = photoCropStageFeedback, !disabled {
+                    Text(feedback)
                         .font(.footnote.weight(.medium))
                         .multilineTextAlignment(.center)
                         .padding(12)
                         .galleryPlate(in: RoundedRectangle(cornerRadius: 8), fill: GalleryTheme.surface)
-                        .accessibilityIdentifier("photo-crop-source-changed")
-                }
-                if loadingFailed {
+                        .accessibilityIdentifier(photoCropStageFeedbackID)
+                } else if loadingFailed {
                     Button("Media unavailable · Retry") { loadingFailed = false; reload += 1 }
                         .buttonStyle(.bordered)
                 }
@@ -204,6 +205,21 @@ struct ReviewCard: View {
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("review-canvas")
         .accessibilityValue(orientationDescription)
+    }
+
+    private var photoCropStageFeedback: String? {
+        if photoCropReceiptUnconfirmed {
+            return photoCropWaitingToReload
+                ? "Photos didn’t confirm the earlier crop. Check the photo in Photos. Reload starts a new crop on its current version."
+                : "Photos didn’t confirm the crop. Check the photo in Photos. This version won’t be submitted again."
+        }
+        if photoCropWaitingToReload { return "This photo changed in Photos. Reload it to start a new crop." }
+        return photoCropFeedback
+    }
+
+    private var photoCropStageFeedbackID: String {
+        if photoCropReceiptUnconfirmed { return "photo-crop-receipt-unconfirmed" }
+        return photoCropWaitingToReload ? "photo-crop-source-changed" : "photo-crop-preflight-feedback"
     }
 
     private var orientationDescription: String {
@@ -390,7 +406,7 @@ struct ReviewCard: View {
     private var toolRail: some View {
         HStack(spacing: 8) {
             Spacer(minLength: 0)
-            if let cropEdit {
+            if let cropEdit, !photoCropReceiptUnconfirmed {
                 let draft = cropEdit.session
                 let canFlip = draft.wrappedValue.canFlipOrientation
                 tool(draft.wrappedValue.placement.landscape ? "rectangle.portrait" : "rectangle",
@@ -427,7 +443,7 @@ struct ReviewCard: View {
                 tool("rotate.right", title: "Rotate video clockwise", id: "rotate-media-copy",
                      action: onRotateVideoCrop)
                     .disabled(!videoCropReady)
-            } else if !photoCropWaitingToReload {
+            } else if !photoCropWaitingToReload && !photoCropReceiptUnconfirmed {
                 if let bestShot {
                     tool("square.on.square", title: "Best Shot", id: "open-best-shot", action: bestShot)
                 }

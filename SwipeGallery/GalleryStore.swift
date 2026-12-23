@@ -14,10 +14,13 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     @Published private(set) var loaded = false
     @Published private(set) var deletionReceipt: QueueDeletionReceipt?
     @Published var message: String?
+    @Published private(set) var photoCropReceipts: PhotoCropReceipts?
+    @Published private(set) var photoCropIssue: (sessionID: UUID, text: String)?
 
     @Published private(set) var library: PHFetchResult<PHAsset>?
     private var window = ReviewLibraryWindow()
     private var archive: URL?
+    private var photoCropReceiptFile: URL?
     private let similarity = PhotoSimilarity()
     private var observing = false
     private enum KeptCheckpoint { case write(String?) }
@@ -44,6 +47,20 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                 archive = file
             } catch {
                 message = "Swipe Gallery could not read its review history. Decisions are paused to protect it."
+            }
+        }
+        if photoCropReceiptFile == nil, let archive {
+            let file = archive.deletingLastPathComponent().appendingPathComponent("photo-crop-receipts.json")
+            do {
+                photoCropReceipts = try JSONDecoder().decode(PhotoCropReceipts.self, from: Data(contentsOf: file))
+                photoCropReceiptFile = file
+            } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+                // A truly new installation has no receipts yet. Never treat
+                // denied, corrupt or temporarily protected data as missing.
+                photoCropReceipts = PhotoCropReceipts()
+                photoCropReceiptFile = file
+            } catch {
+                photoCropReceipts = nil
             }
         }
         refresh()
@@ -228,9 +245,12 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     func saveCrop(_ crop: CropSession, for asset: PHAsset, preparation: CropPreparation) async -> Bool {
-        guard !working, asset.localIdentifier == crop.assetID else { return false }
+        guard !working, !Task.isCancelled, asset.localIdentifier == crop.assetID,
+              let receipts = photoCropReceipts,
+              !receipts.blocks(crop.sourceFingerprint) else { return false }
+        photoCropIssue = nil
         guard asset.supportsCrop else {
-            message = "Photos does not allow editing this item."
+            photoCropIssue = (crop.sessionID, "Photos does not allow editing this item.")
             return false
         }
         guard let archive else {
@@ -249,11 +269,12 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         defer { working = false }
         let input = preparation.input
         guard let source = input.fullSizeImageURL else {
-            message = "Photos could not load the full-size image. Try again when it’s available."
+            photoCropIssue = (crop.sessionID, "Photos couldn’t load the full-size image. You can try again.")
             return false
         }
 
-        var stage = "prepare JPEG"
+        var stage = "prepare"
+        var didSubmit = false
         do {
             let output = PHContentEditingOutput(contentEditingInput: input)
             let orientation = input.fullSizeImageOrientation
@@ -263,7 +284,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             } else {
                 destination = output.renderedContentURL
             }
-            stage = "render crop"
+            stage = "render"
             let preview = try await Task.detached(priority: .userInitiated) {
                 try PhotoCropRenderer.render(source: source, orientation: orientation, crop: crop, output: destination)
             }.value
@@ -276,9 +297,26 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                 refresh()
                 return false
             }
-            stage = "save to Photos"
+            // Reserve this exact revision on disk before asking Photos to modify it.
+            // App termination or an uncertain callback must not re-enable Save.
+            stage = "receipt"
+            var pending = photoCropReceipts ?? receipts
+            guard pending.reserve(crop.sourceFingerprint) else { return false }
+            try persistPhotoCropReceipts(pending)
+            if Task.isCancelled {
+                clearPhotoCropReceipt(crop.sourceFingerprint)
+                return false
+            }
+            guard canRead, let dispatchTarget = find([crop.assetID]).first,
+                  crop.acceptsSource(assetID: dispatchTarget.localIdentifier, fingerprint: dispatchTarget.fingerprint) else {
+                clearPhotoCropReceipt(crop.sourceFingerprint)
+                refresh()
+                return false
+            }
+            stage = "photos"
+            didSubmit = true
             try await PHPhotoLibrary.shared().performChanges {
-                PHAssetChangeRequest(for: current).contentEditingOutput = output
+                PHAssetChangeRequest(for: dispatchTarget).contentEditingOutput = output
             }
             var update = ledger
             update.record(.cropped, for: crop.assetID,
@@ -286,16 +324,39 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             if !save(update, to: archive) {
                 message = "Photos saved the crop. Swipe Gallery could not save its review history."
             }
+            clearPhotoCropReceipt(crop.sourceFingerprint)
             refresh()
             return true
         } catch {
             let failure = error as NSError
             GalleryDiagnostics.record("crop.save.error stage=\(stage) code=\(failure.code)")
-            if failure.code != NSUserCancelledError {
-                message = "Could not \(stage) (\(failure.domain) \(failure.code)). Your crop is still open; you can retry."
+            if didSubmit {
+                // The durable receipt stays blocked. Re-read Photos, but never
+                // record a Crop or infer success from a date change alone.
+                refresh()
+            } else if !Task.isCancelled {
+                photoCropIssue = (crop.sessionID, "The crop wasn’t sent to Photos. You can try again.")
             }
             return false
         }
+    }
+
+    private func persistPhotoCropReceipts(_ entry: PhotoCropReceipts) throws {
+        guard let photoCropReceiptFile else { throw CocoaError(.fileWriteUnknown) }
+        try JSONEncoder().encode(entry).write(to: photoCropReceiptFile,
+                                               options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        photoCropReceipts = entry
+    }
+
+    private func clearPhotoCropReceipt(_ exactSource: String) {
+        guard var receipts = photoCropReceipts, receipts.clear(exactSource) else { return }
+        // If clearing fails, keep the old block in memory and on disk.
+        try? persistPhotoCropReceipts(receipts)
+    }
+
+    func checkPhotoCropInPhotos() {
+        refreshAuthorization()
+        refresh()
     }
 
     func verifyTransformSource(_ asset: PHAsset) throws {

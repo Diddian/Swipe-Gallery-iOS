@@ -48,7 +48,9 @@ enum ReviewCopyFailure {
 
     static func message(stage: Stage, error: NSError, backgroundExpired: Bool,
                         verifiedLocalDescription: String? = nil) -> String {
-        if stage != .addingToPhotos, backgroundExpired {
+        let unconfirmed = "Photos didn’t confirm the copy. Check Photos before trying again. Your original is unchanged."
+        if stage == .addingToPhotos { return unconfirmed }
+        if backgroundExpired {
             return "The copy stopped when background time ran out. Your original is unchanged."
         }
         if isOutOfSpace(error) {
@@ -62,7 +64,7 @@ enum ReviewCopyFailure {
         case .preparing: return "The copy couldn’t be started. Your original is unchanged."
         case .exporting: return "The copy couldn’t be prepared. Your original is unchanged."
         case .checkingBeforePhotos: return "The copy did not pass its final check and was not sent to Photos."
-        case .addingToPhotos: return "The copy couldn’t be added to Photos. Your original is unchanged."
+        case .addingToPhotos: return unconfirmed
         }
     }
 

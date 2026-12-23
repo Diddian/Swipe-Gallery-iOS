@@ -400,6 +400,8 @@ struct GalleryView: View {
         let previewSession = transformRequest?.sessionID
         return ReviewCard(asset: asset, cropEdit: photoCrop,
                           photoCropWaitingToReload: crop?.assetID == asset.localIdentifier && photoCrop == nil,
+                          photoCropReceiptUnconfirmed: !store.working && (crop.map { store.photoCropReceipts?.blocks($0.sourceFingerprint) == true } ?? false),
+                          photoCropFeedback: crop.flatMap { cropFeedback(for: $0) },
                           transformEdit: previewSession == nil ? nil : transformSelection,
                           transformSessionID: previewSession,
                           onCycleVideoTemplate: videoCropEditing(asset) ? { transformSelection.cycleFraming() } : nil,
@@ -430,6 +432,12 @@ struct GalleryView: View {
             .padding(.horizontal, 6)
     }
 
+    private func cropFeedback(for crop: CropSession) -> String? {
+        if store.photoCropReceipts == nil { return "Crop saves are unavailable because their Photos receipts couldn’t be read." }
+        if let issue = store.photoCropIssue, issue.sessionID == crop.sessionID { return issue.text }
+        return nil
+    }
+
     // An unwrapped optional Binding can read nil during view teardown. Keep
     // a safe snapshot for the retiring view and reject all stale writes.
     private func cropBinding(for snapshot: CropSession) -> Binding<CropSession> {
@@ -438,6 +446,7 @@ struct GalleryView: View {
             return snapshot
         }, set: { updated in
             guard !store.working, crop?.sessionID == snapshot.sessionID,
+                  store.photoCropReceipts?.blocks(snapshot.sourceFingerprint) != true,
                   updated.sessionID == snapshot.sessionID, let asset = displayedAsset,
                   snapshot.acceptsSource(assetID: asset.localIdentifier, fingerprint: asset.fingerprint) else { return }
             crop = updated
@@ -754,6 +763,12 @@ struct GalleryView: View {
             }
             .accessibilityHint("Starts a new crop on the current photo. The previous crop will not be applied.")
             .disabled(!asset.supportsCrop || asset.pixelWidth <= 0 || asset.pixelHeight <= 0)
+        } else if !store.working, let crop, store.photoCropReceipts?.blocks(crop.sourceFingerprint) == true {
+            ReviewDockButton(symbol: "photo.on.rectangle", title: "Check again", identifier: "check-photo-crop-receipt") {
+                store.checkPhotoCropInPhotos()
+                reconcileLibrary()
+            }
+            .accessibilityHint("Rechecks the Photos version without saving or changing anything.")
         } else {
             currentCropActions(for: asset)
         }
@@ -776,6 +791,7 @@ struct GalleryView: View {
         .accessibilityHint("Switch to \(mode.next.label)")
         ReviewDockButton(symbol: "checkmark", title: store.working ? "Saving" : "Save", identifier: "save-crop", style: .keep) {
             guard let crop, let cropInput, !store.working,
+                  store.photoCropReceipts?.blocks(crop.sourceFingerprint) == false,
                   crop.acceptsSource(assetID: asset.localIdentifier, fingerprint: asset.fingerprint),
                   crop.acceptsSource(assetID: asset.localIdentifier, fingerprint: cropInput.fingerprint) else { return }
             GalleryDiagnostics.record("crop.save.request ratio=\(crop.ratioLabel)")
@@ -796,7 +812,7 @@ struct GalleryView: View {
                 }
             }
         }
-        .disabled(cropInput == nil)
+        .disabled(cropInput == nil || store.photoCropReceipts == nil)
     }
 
     private var rotationNow: Duration { rotationClockOrigin.duration(to: ContinuousClock().now) }

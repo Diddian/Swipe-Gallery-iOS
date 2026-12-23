@@ -34,7 +34,7 @@ struct CheckReviewCopyFailure {
         precondition(ReviewCopyFailure.message(stage: .exporting, error: av, backgroundExpired: false)
             == "The copy couldn’t be prepared. Your original is unchanged.")
         precondition(ReviewCopyFailure.message(stage: .addingToPhotos, error: photos, backgroundExpired: true)
-            == "The copy couldn’t be added to Photos. Your original is unchanged.")
+            == "Photos didn’t confirm the copy. Check Photos before trying again. Your original is unchanged.")
         precondition(ReviewCopyFailure.diagnostic(stage: .exporting, error: av, backgroundExpired: false)
             == "copy.failed stage=export domain=avfoundation code=-11800")
         precondition(ReviewCopyFailure.diagnostic(stage: .addingToPhotos, error: photos, backgroundExpired: false)

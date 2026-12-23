@@ -1,0 +1,13 @@
+# Swipe Gallery 36 — Don't repeat an unconfirmed still crop
+
+The still crop edits a real photo in place. Previously every error ended with “you can retry,” including one returned by Photos after submission. That could apply a crop twice or tell a person their earlier crop failed when the receipt was simply unknown.
+
+This build reserves the photo's exact source fingerprint in a separate, atomically written, protected receipt file immediately before dispatch. A rejected render, a source revision mismatch, or a failed receipt write cannot fall through to Photos. Cancellation or changed source after a reservation but before submission clears only that reservation; a failed clear remains conservatively blocked. Only a confirmed Photos save records a Crop, clears that reservation and advances an active batch. Missing-on-first-use is distinct from an unreadable or corrupt receipt file; unreadable state blocks still-crop writes only and does not alter reviews, queue or existing history. Ordinary app close/reopen and relaunch do not clear pending receipts.
+
+Unconfirmed Photos submissions keep the inline crop visible without Save and say to inspect the photo in Photos. **Check again** only re-reads the current Photos revision. **Reload photo** starts a fresh draft only if the underlying revision really changed; it never re-applies the old crop. If it did not change, the original revision stays blocked and Cancel/Skip remains available. Do not rely on an older app build to enforce the receipt barrier. Video/copy receipts now also say “Photos didn’t confirm the copy” instead of claiming no copy arrived. No atomic guarantee against another Photos writer after the final revision read or against disk/power loss is asserted.
+
+## Verification
+
+- Run `python3 scripts/check-still-crop-photos-receipt.py` against #35 and #36. Also run `scripts/check-photo-crop-source.py` and `scripts/check-copy-photo-handoff.py` to cover the existing source and copy policies.
+- Twelve native crop fixture assertions test empty/duplicate receipts, exact revision isolation, an independent photo, codec round trip and exact clear. All existing clone simulator fixtures stay enabled; these native assertions have not been run on this cloud.
+- On a disposable native simulator, reject/interrupt receipt writes and verify zero Photos calls; inject a failed in-place submission, relaunch, and verify exact old-source Save cannot be repeated. Compare unchanged and externally changed synthetic photo revisions through Check again / Reload. Exercise cancel-before-submit, successful single/batch crop, failed receipt clear, unrelated album item and all video copy paths. Do not use the person's Photos library. Source checks are not device or Photos execution.
