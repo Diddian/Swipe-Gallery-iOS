@@ -26,6 +26,7 @@ enum CardPanel {
 struct ReviewCard: View {
     let asset: PHAsset
     let cropEdit: ReviewCropBinding?
+    let photoCropWaitingToReload: Bool
     let transformEdit: ReviewMediaTransform?
     let transformSessionID: UUID?
     let onCycleVideoTemplate: (() -> Void)?
@@ -78,7 +79,7 @@ struct ReviewCard: View {
 
     private static let transportHeight: CGFloat = 44
 
-    private var editing: Bool { cropEdit != nil || transformEdit != nil }
+    private var editing: Bool { cropEdit != nil || photoCropWaitingToReload || transformEdit != nil }
     private var hasVisibleMedia: Bool { photo != nil || player != nil || loadingPreview != nil }
     private var arrivalOffset: CGFloat {
         browseArrived ? 0 : GalleryMotion.arrivalOffset(for: browseDirection, reduceMotion: reduceMotion)
@@ -163,6 +164,16 @@ struct ReviewCard: View {
                     CropEditor(asset: asset, session: cropEdit.session, prepared: cropEdit.prepared,
                                photoSize: photo?.size, geometry: cropGeometry)
                         .id(cropEdit.session.wrappedValue.sessionID)
+                        .disabled(disabled)
+                        .allowsHitTesting(!disabled)
+                }
+                if photoCropWaitingToReload {
+                    Text("This photo changed in Photos. Reload it to start a new crop.")
+                        .font(.footnote.weight(.medium))
+                        .multilineTextAlignment(.center)
+                        .padding(12)
+                        .galleryPlate(in: RoundedRectangle(cornerRadius: 8), fill: GalleryTheme.surface)
+                        .accessibilityIdentifier("photo-crop-source-changed")
                 }
                 if loadingFailed {
                     Button("Media unavailable · Retry") { loadingFailed = false; reload += 1 }
@@ -416,7 +427,7 @@ struct ReviewCard: View {
                 tool("rotate.right", title: "Rotate video clockwise", id: "rotate-media-copy",
                      action: onRotateVideoCrop)
                     .disabled(!videoCropReady)
-            } else {
+            } else if !photoCropWaitingToReload {
                 if let bestShot {
                     tool("square.on.square", title: "Best Shot", id: "open-best-shot", action: bestShot)
                 }

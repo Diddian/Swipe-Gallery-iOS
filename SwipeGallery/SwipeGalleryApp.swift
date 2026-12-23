@@ -390,7 +390,7 @@ struct GalleryView: View {
 
     private func card(for asset: PHAsset) -> some View {
         let photoCrop: ReviewCropBinding? = crop.flatMap { snapshot in
-            guard snapshot.assetID == asset.localIdentifier else { return nil }
+            guard snapshot.acceptsSource(assetID: asset.localIdentifier, fingerprint: asset.fingerprint) else { return nil }
             return ReviewCropBinding(session: cropBinding(for: snapshot),
                                      prepared: cropPreparationBinding(for: snapshot.sessionID))
         }
@@ -399,6 +399,7 @@ struct GalleryView: View {
         let canCompare = route == .review && comparison.count >= 2 && !coachActive
         let previewSession = transformRequest?.sessionID
         return ReviewCard(asset: asset, cropEdit: photoCrop,
+                          photoCropWaitingToReload: crop?.assetID == asset.localIdentifier && photoCrop == nil,
                           transformEdit: previewSession == nil ? nil : transformSelection,
                           transformSessionID: previewSession,
                           onCycleVideoTemplate: videoCropEditing(asset) ? { transformSelection.cycleFraming() } : nil,
@@ -436,8 +437,9 @@ struct GalleryView: View {
             if let current = crop, current.sessionID == snapshot.sessionID { return current }
             return snapshot
         }, set: { updated in
-            guard crop?.sessionID == snapshot.sessionID,
-                  updated.sessionID == snapshot.sessionID else { return }
+            guard !store.working, crop?.sessionID == snapshot.sessionID,
+                  updated.sessionID == snapshot.sessionID, let asset = displayedAsset,
+                  snapshot.acceptsSource(assetID: asset.localIdentifier, fingerprint: asset.fingerprint) else { return }
             crop = updated
         })
     }
@@ -446,7 +448,9 @@ struct GalleryView: View {
         Binding(get: {
             crop?.sessionID == id ? cropInput : nil
         }, set: { updated in
-            guard crop?.sessionID == id else { return }
+            guard let crop, crop.sessionID == id, let asset = displayedAsset,
+                  crop.acceptsSource(assetID: asset.localIdentifier, fingerprint: asset.fingerprint),
+                  updated == nil || updated?.fingerprint == crop.sourceFingerprint else { return }
             cropInput = updated
         })
     }
@@ -742,6 +746,20 @@ struct GalleryView: View {
                 endCrop("cancel")
             }
         }
+        if let crop, !crop.acceptsSource(assetID: asset.localIdentifier, fingerprint: asset.fingerprint) {
+            ReviewDockButton(symbol: "arrow.clockwise", title: "Reload photo", identifier: "reload-crop-source") {
+                guard !store.working, self.crop?.sessionID == crop.sessionID,
+                      displayedAsset?.fingerprint == asset.fingerprint else { return }
+                beginCrop(asset)
+            }
+            .accessibilityHint("Starts a new crop on the current photo. The previous crop will not be applied.")
+            .disabled(!asset.supportsCrop || asset.pixelWidth <= 0 || asset.pixelHeight <= 0)
+        } else {
+            currentCropActions(for: asset)
+        }
+    }
+
+    @ViewBuilder private func currentCropActions(for asset: PHAsset) -> some View {
         ReviewDockButton(symbol: "arrow.uturn.backward", title: "Return", identifier: "undo-crop") {
             crop?.undo()
             GalleryDiagnostics.record("crop.undo")
@@ -757,13 +775,19 @@ struct GalleryView: View {
         .accessibilityValue(mode.label)
         .accessibilityHint("Switch to \(mode.next.label)")
         ReviewDockButton(symbol: "checkmark", title: store.working ? "Saving" : "Save", identifier: "save-crop", style: .keep) {
-            guard let crop, let cropInput, !store.working else { return }
+            guard let crop, let cropInput, !store.working,
+                  crop.acceptsSource(assetID: asset.localIdentifier, fingerprint: asset.fingerprint),
+                  crop.acceptsSource(assetID: asset.localIdentifier, fingerprint: cropInput.fingerprint) else { return }
             GalleryDiagnostics.record("crop.save.request ratio=\(crop.ratioLabel)")
             Task {
                 guard self.crop?.sessionID == crop.sessionID else { return }
                 let saved = await store.saveCrop(crop, for: asset, preparation: cropInput)
                 GalleryDiagnostics.record(saved ? "crop.save.success" : "crop.save.failed")
-                guard saved, self.crop?.sessionID == crop.sessionID else { return }
+                guard self.crop?.sessionID == crop.sessionID else { return }
+                guard saved else {
+                    reconcileLibrary()
+                    return
+                }
                 endCrop("saved")
                 if batch != nil {
                     advanceBatch()
@@ -903,7 +927,8 @@ struct GalleryView: View {
         cropInput = nil
         animate {
             crop = CropSession(assetID: asset.localIdentifier,
-                               sourceSize: CGSize(width: asset.pixelWidth, height: asset.pixelHeight))
+                               sourceSize: CGSize(width: asset.pixelWidth, height: asset.pixelHeight),
+                               sourceFingerprint: asset.fingerprint)
         }
         scheduleQuickRotation()
         GalleryDiagnostics.record("crop.open \(batch == nil ? "single" : "batch")")

@@ -53,6 +53,7 @@ struct CropPlacement: Equatable {
 
 struct CropSession {
     let assetID: String
+    let sourceFingerprint: String
     let sessionID = UUID()
     var sourceSize: CGSize {
         didSet { constrainCenter() }
@@ -60,10 +61,16 @@ struct CropSession {
     private(set) var placement = CropPlacement()
     private var undoStack: [CropPlacement] = []
 
-    init(assetID: String, sourceSize: CGSize) {
+    init(assetID: String, sourceSize: CGSize, sourceFingerprint: String = "") {
         self.assetID = assetID
+        self.sourceFingerprint = sourceFingerprint
         self.sourceSize = sourceSize
         placement.landscape = sourceSize.width >= sourceSize.height
+    }
+
+    /// A Photos item can retain its identifier while its rendered source changes.
+    func acceptsSource(assetID: String, fingerprint: String) -> Bool {
+        self.assetID == assetID && !sourceFingerprint.isEmpty && sourceFingerprint == fingerprint
     }
 
     var canUndo: Bool { !undoStack.isEmpty }

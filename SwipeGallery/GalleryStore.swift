@@ -237,9 +237,11 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             openStorageError()
             return false
         }
-        guard let latest = find([crop.assetID]).first, latest.fingerprint == preparation.fingerprint,
-              latest.fingerprint == asset.fingerprint else {
-            message = "This photo changed in Photos. Reopen the crop editor to load the latest version."
+        guard crop.acceptsSource(assetID: asset.localIdentifier, fingerprint: asset.fingerprint),
+              crop.acceptsSource(assetID: asset.localIdentifier, fingerprint: preparation.fingerprint),
+              let latest = find([crop.assetID]).first,
+              crop.acceptsSource(assetID: latest.localIdentifier, fingerprint: latest.fingerprint) else {
+            refresh()
             return false
         }
 
@@ -269,13 +271,14 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                                                       formatVersion: "1",
                                                       data: try JSONEncoder().encode(crop.selection))
             guard !Task.isCancelled else { return false }
-            guard find([crop.assetID]).first?.fingerprint == preparation.fingerprint else {
-                message = "This photo changed while rendering. Reopen the crop editor to load the latest version."
+            guard canRead, let current = find([crop.assetID]).first,
+                  crop.acceptsSource(assetID: current.localIdentifier, fingerprint: current.fingerprint) else {
+                refresh()
                 return false
             }
             stage = "save to Photos"
             try await PHPhotoLibrary.shared().performChanges {
-                PHAssetChangeRequest(for: latest).contentEditingOutput = output
+                PHAssetChangeRequest(for: current).contentEditingOutput = output
             }
             var update = ledger
             update.record(.cropped, for: crop.assetID,
