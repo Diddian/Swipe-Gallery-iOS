@@ -10,8 +10,15 @@ checks = {
     "one tap rotates without assigning route or opening a dock": "quickRotation.tap" in action and "inlineMode =" not in action.replace("inlineMode == nil", ""),
     "native player identity and swipe stage retained": card.count("NativeVideo(player: player)") == 1 and "quickRotationTurns" in card and "disabled: disabled || editing" in card,
     "segue uses snapshotted asset, not current card": "let original = intent.snapshot" in app and "ReviewCopySource.prepare(original)" in app and "== original.fingerprint" in app,
-    "defer to explicit crop, resume on shared worker completion": "crop == nil, transformRequest == nil" in app and "finished: scheduleQuickRotation" in app and ".disabled(copyBusy" in crop,
+    "defer to explicit crop, resume on shared worker completion": "crop == nil, transformRequest == nil" in app and "finished: { saved in" in app and "quickRotation.complete(intent, saved: saved)" in app and ".disabled(copyBusy" in crop,
     "existing copy background owner prepares within lease": 'beginBackgroundTask(withName: "Save Gallery copy")' in job and "let source = try await prepare()" in job,
+    "claims become saved only after confirmed Photos completion": "var lastSavedTurns = 0" in job
+        and "entry.inFlight = Claim" in job and "entry.inFlight?.id == intent.claim" in job
+        and "entry.lastSavedTurns = intent.turns" in job
+        and job.index("try await save(asset, url)") < job.index("saved = true")
+        and "finished(saved)" in job,
+    "failed preview recovers without overwriting a newer pending angle": "entry.deadline == nil && entry.turns == intent.turns" in job
+        and "entry.turns = entry.lastSavedTurns" in job and "if !started" in app,
     "copy feedback cannot reflow the review screen": ".overlay(alignment: .top) { copyStatus.padding" in app,
     "copy path uses existing Photos creation, queue confirmation unaltered": "PHAssetCreationRequest.forAsset()" in store and ".confirmQueueDeletion($deletionIntent)" in app,
 }

@@ -69,19 +69,27 @@ enum ReviewCopyScratch {
     }
 }
 
-/// A short-lived record of the preview angle and the last batch claimed for each immutable source.
+/// Short-lived preview and confirmed save state for each immutable source.
 struct ReviewQuickRotation<Snapshot> {
     static var delay: Duration { .milliseconds(1500) }
 
     struct Intent {
         let snapshot: Snapshot
         let turns: Int
+        fileprivate let fingerprint: String
+        fileprivate let claim: UInt64
+    }
+
+    private struct Claim {
+        let id: UInt64
+        let turns: Int
     }
 
     private struct Entry {
         let snapshot: Snapshot
         var turns = 0
-        var lastClaimedTurns = 0
+        var lastSavedTurns = 0
+        var inFlight: Claim?
         var deadline: Duration?
         var order: UInt64 = 0
     }
@@ -97,25 +105,42 @@ struct ReviewQuickRotation<Snapshot> {
         order &+= 1
         entry.order = order
         entry.turns = (entry.turns + 1) % 4
-        entry.deadline = entry.turns == 0 || entry.turns == entry.lastClaimedTurns ? nil : now + Self.delay
+        let alreadyHandled = entry.turns == 0 || entry.turns == entry.lastSavedTurns
+        entry.deadline = alreadyHandled ? nil : now + Self.delay
         entries[fingerprint] = entry
         // Retain every pending source. An older settled preview can fall back to its original.
-        let settled = entries.filter { $0.value.deadline == nil }.sorted { $0.value.order > $1.value.order }
+        let settled = entries.filter { $0.value.deadline == nil && $0.value.inFlight == nil }
+            .sorted { $0.value.order > $1.value.order }
         for (fingerprint, _) in settled.dropFirst(32) { entries.removeValue(forKey: fingerprint) }
     }
 
     mutating func takeDue(at now: Duration) -> Intent? {
         let due = entries.compactMap { key, entry -> (String, Duration, UInt64)? in
-            guard let deadline = entry.deadline, deadline <= now else { return nil }
+            guard entry.inFlight == nil, let deadline = entry.deadline, deadline <= now else { return nil }
             return (key, deadline, entry.order)
         }.min { left, right in
             left.1 == right.1 ? left.2 < right.2 : left.1 < right.1
         }
         guard let (key, _, _) = due, var entry = entries[key] else { return nil }
         entry.deadline = nil
-        entry.lastClaimedTurns = entry.turns
+        entry.inFlight = Claim(id: entry.order, turns: entry.turns)
         entries[key] = entry
-        return Intent(snapshot: entry.snapshot, turns: entry.turns)
+        return Intent(snapshot: entry.snapshot, turns: entry.turns, fingerprint: key, claim: entry.order)
+    }
+
+    mutating func complete(_ intent: Intent, saved: Bool) {
+        guard var entry = entries[intent.fingerprint], entry.inFlight?.id == intent.claim else { return }
+        entry.inFlight = nil
+        if saved {
+            entry.lastSavedTurns = intent.turns
+            // A newer burst landing on the angle that just succeeded needs no second copy.
+            if entry.turns == intent.turns { entry.deadline = nil }
+        } else if entry.deadline == nil && entry.turns == intent.turns {
+            // The preview was never copied. Restore the last confirmed state so
+            // another deliberate tap can retry without rotating to a different angle.
+            entry.turns = entry.lastSavedTurns
+        }
+        entries[intent.fingerprint] = entry
     }
 }
 
@@ -151,14 +176,14 @@ final class ReviewMediaCopyJob: ObservableObject {
     var isActive: Bool { task != nil }
 
     func start(asset: PHAsset, source: ReviewCopySource, selection: ReviewMediaTransform,
-               save: @escaping (PHAsset, URL) async throws -> Void, finished: @escaping () -> Void = {}) -> Bool {
+               save: @escaping (PHAsset, URL) async throws -> Void, finished: @escaping (_ saved: Bool) -> Void = { _ in }) -> Bool {
         start(asset: asset, selection: selection, prepare: { source }, save: save, finished: finished)
     }
 
     func start(asset: PHAsset, selection: ReviewMediaTransform,
                prepare: @escaping () async throws -> ReviewCopySource,
                save: @escaping (PHAsset, URL) async throws -> Void,
-               finished: @escaping () -> Void) -> Bool {
+               finished: @escaping (_ saved: Bool) -> Void) -> Bool {
         guard task == nil, selection.hasChanges else { return false }
         status = .rendering
         lease = UIApplication.shared.beginBackgroundTask(withName: "Save Gallery copy") { [weak self] in
@@ -170,11 +195,12 @@ final class ReviewMediaCopyJob: ObservableObject {
         task = Task {
             let scratch = FileManager.default.temporaryDirectory
                 .appendingPathComponent("swipe-copy-" + UUID().uuidString, isDirectory: true)
+            var saved = false
             defer {
                 try? FileManager.default.removeItem(at: scratch)
                 endLease()
                 task = nil
-                finished()
+                finished(saved)
             }
             var phase = ReviewCopyFailure.Stage.preparing
             GalleryDiagnostics.record("copy.started")
@@ -204,6 +230,7 @@ final class ReviewMediaCopyJob: ObservableObject {
                 status = .addingToPhotos
                 GalleryDiagnostics.record("copy.photos.started")
                 try await save(asset, url)
+                saved = true
                 status = .saved
                 GalleryDiagnostics.record("copy.photos.saved")
                 UIAccessibility.post(notification: .announcement, argument: String(localized: "Copy saved to Photos"))

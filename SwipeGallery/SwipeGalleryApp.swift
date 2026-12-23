@@ -614,7 +614,7 @@ struct GalleryView: View {
                     ReviewMediaEditor(request: request, close: closeInlineMode, previewReady: transformPreviewReady,
                                       copyBusy: mediaCopyJob.isActive, selection: $transformSelection) { asset, source, edit in
                         mediaCopyJob.start(asset: asset, source: source, selection: edit,
-                                           save: saveAssetCopy, finished: scheduleQuickRotation)
+                                           save: saveAssetCopy, finished: { _ in scheduleQuickRotation() })
                     }
                     .transition(dockTransition)
                 } else {
@@ -754,13 +754,20 @@ struct GalleryView: View {
             let original = intent.snapshot
             var edit = ReviewMediaTransform()
             for _ in 0..<intent.turns { edit.rotateClockwise() }
-            _ = mediaCopyJob.start(asset: original, selection: edit, prepare: {
+            let started = mediaCopyJob.start(asset: original, selection: edit, prepare: {
                 // Capture and recheck the tapped source, never the currently displayed card.
                 guard store.assets(for: [original.localIdentifier]).first?.fingerprint == original.fingerprint else {
                     throw ReviewMediaRenderError.unavailable
                 }
                 return try await ReviewCopySource.prepare(original)
-            }, save: saveAssetCopy, finished: scheduleQuickRotation)
+            }, save: saveAssetCopy, finished: { saved in
+                quickRotation.complete(intent, saved: saved)
+                scheduleQuickRotation()
+            })
+            if !started {
+                quickRotation.complete(intent, saved: false)
+                scheduleQuickRotation()
+            }
         }
     }
 

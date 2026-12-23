@@ -28,19 +28,22 @@ struct QuickRotationRegression {
         let first = q.takeDue(at: .milliseconds(2700))
         check(first?.snapshot == a && first?.turns == 2, "A's source survives browsing B until settle")
         check(q.takeDue(at: .milliseconds(2700)) == nil, "a claimed intent is not claimed twice")
+        if let first { q.complete(first, saved: true) }
         let second = q.takeDue(at: .milliseconds(2800))
         check(second?.snapshot == b && second?.turns == 1, "B remains separately queued and intact")
         check(q.nextDeadline == nil, "drained queue has no hidden timer")
+        if let second { q.complete(second, saved: true) }
 
         q.tap("A:1", snapshot: a, at: .seconds(7))
         let repeatIntent = q.takeDue(at: .milliseconds(8500))
         check(repeatIntent?.turns == 3 && repeatIntent?.snapshot == a, "a later burst uses the existing preview angle, not a duplicate")
+        if let repeatIntent { q.complete(repeatIntent, saved: true) }
         q.tap("A:1", snapshot: a, at: .seconds(9))
         check(q.previewTurns(for: "A:1") == 0 && q.nextDeadline == nil, "original orientation needs no copy")
         q.tap("A:1", snapshot: a, at: .milliseconds(9100))
         q.tap("A:1", snapshot: a, at: .milliseconds(9200))
         q.tap("A:1", snapshot: a, at: .milliseconds(9300))
-        check(q.nextDeadline == nil, "returning all the way to an already claimed angle doesn't duplicate it")
+        check(q.nextDeadline == nil, "returning all the way to an already saved angle doesn't duplicate it")
 
         var full = ReviewQuickRotation<Source>()
         for time in [0, 40, 100, 160] { full.tap("A:1", snapshot: a, at: .milliseconds(time)) }
@@ -65,6 +68,43 @@ struct QuickRotationRegression {
         check(waiting.takeDue(at: .seconds(60)) == nil, "worker release does not bypass B's restarted settle")
         check(waiting.takeDue(at: .milliseconds(60500))?.turns == 2, "waiting burst submits latest angle exactly once")
         check(waiting.takeDue(at: .seconds(61)) == nil, "repeat wake has no duplicate side effect")
+        var failure = ReviewQuickRotation<Source>()
+        failure.tap("A:1", snapshot: a, at: .zero)
+        let failedCopy = failure.takeDue(at: .seconds(2))!
+        failure.complete(failedCopy, saved: false)
+        check(failure.previewTurns(for: "A:1") == 0, "failed 90 degree copy restores the original preview")
+        check(failure.takeDue(at: .seconds(8)) == nil, "failed copy does not retry in the background without a tap")
+        failure.tap("A:1", snapshot: a, at: .seconds(9))
+        let retry = failure.takeDue(at: .seconds(11))!
+        check(retry.turns == 1, "same 90 degree copy can be explicitly retried")
+        failure.complete(failedCopy, saved: false)
+        check(failure.previewTurns(for: "A:1") == 1, "stale failure cannot end a newer claim")
+        failure.complete(retry, saved: true)
+        failure.tap("A:1", snapshot: a, at: .seconds(12))
+        let inFlight = failure.takeDue(at: .seconds(14))!
+        failure.tap("A:1", snapshot: a, at: .seconds(15))
+        check(failure.takeDue(at: .seconds(17)) == nil, "same asset cannot take another claim while the export is active")
+        failure.complete(inFlight, saved: false)
+        let newer = failure.takeDue(at: .seconds(18))!
+        check(failure.previewTurns(for: "A:1") == 3 && newer.turns == 3, "newer angle survives an earlier failed copy")
+        failure.complete(newer, saved: false)
+        check(failure.previewTurns(for: "A:1") == 1, "repeated copy failure restores the last confirmed angle")
+        failure.tap("A:1", snapshot: a, at: .seconds(20))
+        let restored = failure.takeDue(at: .seconds(22))!
+        check(restored.turns == 2, "next tap starts from the actual confirmed orientation")
+        failure.complete(restored, saved: true)
+        var again = ReviewQuickRotation<Source>()
+        again.tap("A:1", snapshot: a, at: .zero)
+        let firstNinety = again.takeDue(at: .seconds(2))!
+        for ms in [2100, 2200, 2300, 2400] { again.tap("A:1", snapshot: a, at: .milliseconds(ms)) }
+        again.complete(firstNinety, saved: false)
+        check(again.previewTurns(for: "A:1") == 1, "an explicit newer burst ending at the same angle is preserved")
+        let sameAngle = again.takeDue(at: .seconds(4))!
+        check(sameAngle.turns == 1, "a repeated user burst retries only after its own settle deadline")
+        for ms in [4100, 4200, 4300, 4400] { again.tap("A:1", snapshot: a, at: .milliseconds(ms)) }
+        again.complete(sameAngle, saved: true)
+        check(again.nextDeadline == nil, "successful completion drops a duplicate angle from the newer burst")
+
         print("PASS \(passed) deterministic quick-rotation ledger cases")
     }
 }
