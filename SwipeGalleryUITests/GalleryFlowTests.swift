@@ -20,7 +20,12 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertFalse(app.navigationBars["Sample burst"].exists, "Best Shot is inline")
         let review = app.buttons["best-shot-review"]
         XCTAssertFalse(review.isEnabled)
+        let previous = app.buttons["best-shot-previous"]
+        XCTAssertTrue(previous.exists)
+        XCTAssertEqual(previous.label, "Previous")
+        XCTAssertFalse(previous.isEnabled)
         app.buttons["best-shot-frame-2"].tap()
+        XCTAssertTrue(previous.isEnabled)
         let keep = app.buttons["best-shot-keeper"]
         XCTAssertTrue(keep.isEnabled)
         keep.tap()
@@ -46,6 +51,34 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertFalse(XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow Full Access"].exists)
     }
 
+
+    @MainActor
+    func testQuickRotateKeepsReviewDockAndCanvasOnDisposableMedia() throws {
+        guard ProcessInfo.processInfo.environment["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] == "1" else {
+            throw XCTSkip("Use a disposable Photos library; this test saves a rotated copy")
+        }
+        let app = XCUIApplication()
+        app.launch()
+        let media = app.descendants(matching: .any)["media"]
+        guard media.waitForExistence(timeout: 5) else { throw XCTSkip("No seeded review photo or video") }
+        let coach = app.buttons["skip-swipe-coach"]
+        if coach.exists { coach.tap() }
+        let rotate = app.buttons["transform-media-copy"]
+        guard rotate.waitForExistence(timeout: 5) else { throw XCTSkip("No rotatable fixture") }
+        let canvas = app.descendants(matching: .any)["review-canvas"]
+        let queue = app.buttons["queue"]
+        let dockIDs = ["delete", "undo", "rate", "keep"]
+        let dockBefore = dockIDs.map { app.buttons[$0].frame }
+        let canvasBefore = canvas.frame
+        let queueBefore = queue.value as? String
+        rotate.tap()
+        XCTAssertEqual(canvas.value as? String, "90 degrees clockwise")
+        XCTAssertEqual(canvas.frame, canvasBefore)
+        XCTAssertEqual(dockIDs.map { app.buttons[$0].frame }, dockBefore)
+        XCTAssertFalse(app.buttons["save-media-copy"].exists, "Quick rotate does not enter the crop dock")
+        media.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
+        XCTAssertEqual(queue.value as? String, queueBefore, "Navigation during settlement has no queue effect")
+    }
 
     @MainActor
     func testReviewAndReturn() {
@@ -160,40 +193,11 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Returned to review"].exists)
 
         app.buttons["Done"].tap()
-        let transform = app.buttons["transform-media-copy"]
-        XCTAssertTrue(transform.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["transform-media-copy"].exists)
         let canvas = app.descendants(matching: .any)["review-canvas"]
         XCTAssertTrue(canvas.exists)
         let normalCanvas = canvas.frame
         let headerNormal = app.buttons["queue"].frame
-        let baseline = XCTAttachment(screenshot: app.screenshot())
-        baseline.name = "Review shell before edit"
-        baseline.lifetime = .keepAlways
-        add(baseline)
-        let reviewSlots = ["delete", "undo", "rate", "keep"].map { app.buttons[$0].frame.midX }
-        transform.tap()
-        XCTAssertTrue(app.buttons["rotate-media-copy"].waitForExistence(timeout: 5))
-        XCTAssertFalse(app.staticTexts["inline-review-title"].exists)
-        XCTAssertEqual(app.buttons["queue"].frame, headerNormal)
-        XCTAssertEqual(canvas.frame, normalCanvas)
-        let edited = XCTAttachment(screenshot: app.screenshot())
-        edited.name = "Same review shell in Rotate"
-        edited.lifetime = .keepAlways
-        add(edited)
-        let rotate = app.buttons["rotate-media-copy"]
-        XCTAssertTrue(rotate.waitForExistence(timeout: 10))
-        let saveCopy = app.buttons["save-media-copy"]
-        XCTAssertFalse(saveCopy.isEnabled, "An unchanged preview cannot create a copy")
-        for (index, id) in ["cancel-media-copy", "rotate-media-copy", "reset-media-copy", "save-media-copy"].enumerated() {
-            XCTAssertEqual(app.buttons[id].frame.midX, reviewSlots[index], accuracy: 3, "Dock position must not move")
-        }
-        let enabledRotation = NSPredicate(format: "enabled == true")
-        expectation(for: enabledRotation, evaluatedWith: rotate)
-        waitForExpectations(timeout: 10)
-        rotate.tap()
-        XCTAssertTrue(saveCopy.isEnabled)
-        app.buttons["cancel-media-copy"].tap()
-        XCTAssertTrue(media.waitForExistence(timeout: 5), "Rotation cancel returns without saving")
 
         let crop = app.buttons["crop"]
         let editCircle = app.buttons["transform-media-copy"]

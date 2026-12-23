@@ -69,11 +69,74 @@ enum ReviewCopyScratch {
     }
 }
 
+/// A short-lived record of the preview angle and the last batch claimed for each immutable source.
+struct ReviewQuickRotation<Snapshot> {
+    static var delay: Duration { .milliseconds(1500) }
+
+    struct Intent {
+        let snapshot: Snapshot
+        let turns: Int
+    }
+
+    private struct Entry {
+        let snapshot: Snapshot
+        var turns = 0
+        var lastClaimedTurns = 0
+        var deadline: Duration?
+        var order: UInt64 = 0
+    }
+
+    private var entries: [String: Entry] = [:]
+    private var order: UInt64 = 0
+
+    func previewTurns(for fingerprint: String) -> Int { entries[fingerprint]?.turns ?? 0 }
+    var nextDeadline: Duration? { entries.values.compactMap(\.deadline).min() }
+
+    mutating func tap(_ fingerprint: String, snapshot: Snapshot, at now: Duration) {
+        var entry = entries[fingerprint] ?? Entry(snapshot: snapshot)
+        order &+= 1
+        entry.order = order
+        entry.turns = (entry.turns + 1) % 4
+        entry.deadline = entry.turns == 0 || entry.turns == entry.lastClaimedTurns ? nil : now + Self.delay
+        entries[fingerprint] = entry
+        // Retain every pending source. An older settled preview can fall back to its original.
+        let settled = entries.filter { $0.value.deadline == nil }.sorted { $0.value.order > $1.value.order }
+        for (fingerprint, _) in settled.dropFirst(32) { entries.removeValue(forKey: fingerprint) }
+    }
+
+    mutating func takeDue(at now: Duration) -> Intent? {
+        let due = entries.compactMap { key, entry -> (String, Duration, UInt64)? in
+            guard let deadline = entry.deadline, deadline <= now else { return nil }
+            return (key, deadline, entry.order)
+        }.min { left, right in
+            left.1 == right.1 ? left.2 < right.2 : left.1 < right.1
+        }
+        guard let (key, _, _) = due, var entry = entries[key] else { return nil }
+        entry.deadline = nil
+        entry.lastClaimedTurns = entry.turns
+        entries[key] = entry
+        return Intent(snapshot: entry.snapshot, turns: entry.turns)
+    }
+}
+
 #if canImport(UIKit)
 
 enum ReviewCopySource {
     case still(CropPreparation)
     case video(ReviewVideoPreview)
+
+    @MainActor static func prepare(_ asset: PHAsset) async throws -> Self {
+        let prepared: Self
+        if asset.mediaType == .video {
+            guard let source = await PhotosMedia.videoSource(asset) else { throw ReviewMediaRenderError.unavailable }
+            prepared = .video(try await ReviewVideoPreview.prepare(source.asset, audioMix: source.audioMix))
+        } else {
+            guard let source = await PhotosMedia.prepareCrop(asset) else { throw ReviewMediaRenderError.unavailable }
+            prepared = .still(source)
+        }
+        try Task.checkCancellation()
+        return prepared
+    }
 }
 
 @MainActor
@@ -88,7 +151,14 @@ final class ReviewMediaCopyJob: ObservableObject {
     var isActive: Bool { task != nil }
 
     func start(asset: PHAsset, source: ReviewCopySource, selection: ReviewMediaTransform,
-               save: @escaping (PHAsset, URL) async throws -> Void) -> Bool {
+               save: @escaping (PHAsset, URL) async throws -> Void, finished: @escaping () -> Void = {}) -> Bool {
+        start(asset: asset, selection: selection, prepare: { source }, save: save, finished: finished)
+    }
+
+    func start(asset: PHAsset, selection: ReviewMediaTransform,
+               prepare: @escaping () async throws -> ReviewCopySource,
+               save: @escaping (PHAsset, URL) async throws -> Void,
+               finished: @escaping () -> Void) -> Bool {
         guard task == nil, selection.hasChanges else { return false }
         status = .rendering
         lease = UIApplication.shared.beginBackgroundTask(withName: "Save Gallery copy") { [weak self] in
@@ -104,11 +174,14 @@ final class ReviewMediaCopyJob: ObservableObject {
                 try? FileManager.default.removeItem(at: scratch)
                 endLease()
                 task = nil
+                finished()
             }
             var phase = ReviewCopyFailure.Stage.preparing
             GalleryDiagnostics.record("copy.started")
             do {
                 try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
+                let source = try await prepare()
+                try Task.checkCancellation()
                 phase = .exporting
                 let url: URL
                 switch source {

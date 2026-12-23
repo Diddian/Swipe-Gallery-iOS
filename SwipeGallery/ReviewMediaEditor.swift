@@ -12,6 +12,7 @@ struct ReviewMediaEditor: View {
     let request: ReviewMediaEditRequest
     let close: () -> Void
     let previewReady: Bool
+    let copyBusy: Bool
     @Binding var selection: ReviewMediaTransform
     let startCopy: (PHAsset, ReviewCopySource, ReviewMediaTransform) -> Bool
     private var asset: PHAsset { request.asset }
@@ -51,29 +52,20 @@ struct ReviewMediaEditor: View {
                 .disabled(!selection.hasChanges)
             }
             ReviewDockButton(symbol: error != nil ? "arrow.clockwise" : "checkmark",
-                             title: error != nil ? "Retry" : preparation == nil ? "Preparing" : "Save copy",
+                             title: copyBusy ? "Copy in progress" : error != nil ? "Retry" : preparation == nil ? "Preparing" : "Save copy",
                              identifier: "save-media-copy", style: .keep) {
                 if error != nil { generation += 1 }
                 else { apply() }
             }
             .accessibilityHint(error ?? "")
-            .disabled(error == nil && (preparation == nil || !previewReady || !selection.hasChanges))
+            .disabled(copyBusy || (error == nil && (preparation == nil || !previewReady || !selection.hasChanges)))
         }
     }
 
     private func prepare() async {
         error = nil
         do {
-            if asset.mediaType == .video {
-                guard let source = await PhotosMedia.videoSource(asset) else { throw ReviewMediaRenderError.unavailable }
-                let video = try await ReviewVideoPreview.prepare(source.asset, audioMix: source.audioMix)
-                try Task.checkCancellation()
-                preparation = .video(video)
-            } else {
-                guard let source = await PhotosMedia.prepareCrop(asset) else { throw ReviewMediaRenderError.unavailable }
-                try Task.checkCancellation()
-                preparation = .still(source)
-            }
+            preparation = try await ReviewCopySource.prepare(asset)
         } catch {
             if !Task.isCancelled {
                 self.error = (error as? LocalizedError)?.errorDescription ?? "The original couldn’t be loaded."

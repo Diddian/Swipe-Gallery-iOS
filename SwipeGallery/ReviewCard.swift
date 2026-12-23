@@ -27,6 +27,7 @@ struct ReviewCard: View {
     let asset: PHAsset
     let cropEdit: ReviewCropBinding?
     let transformEdit: ReviewMediaTransform?
+    let quickRotationTurns: Int
     let onPreviewReady: (Bool) -> Void
     let disabled: Bool
     let stars: Int
@@ -135,6 +136,7 @@ struct ReviewCard: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("review-canvas")
+        .accessibilityValue(quickRotationTurns == 0 ? "Original orientation" : "\(quickRotationTurns * 90) degrees clockwise")
     }
 
     private func gestureSurface(_ viewport: CGSize) -> some View {
@@ -155,6 +157,7 @@ struct ReviewCard: View {
         let level = Double(zoom.scale).formatted(.percent.precision(.fractionLength(0)))
         let described = surface
             .onChange(of: viewport) { _, size in zoom = zoom.clamped(in: size, media: zoomMediaSize) }
+            .onChange(of: quickRotationTurns) { _, _ in zoom = zoom.clamped(in: viewport, media: zoomMediaSize) }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Review media")
             .accessibilityValue(level)
@@ -172,8 +175,12 @@ struct ReviewCard: View {
     }
 
     private var zoomMediaSize: CGSize {
-        if let size = player?.currentItem?.presentationSize, size.width > 0 && size.height > 0 { return size }
-        return photo?.size ?? CGSize(width: asset.pixelWidth, height: asset.pixelHeight)
+        let media: CGSize
+        if let size = player?.currentItem?.presentationSize, size.width > 0 && size.height > 0 { media = size }
+        else { media = photo?.size ?? CGSize(width: asset.pixelWidth, height: asset.pixelHeight) }
+        let turns = cropEdit != nil || (player != nil && transformEdit != nil)
+            ? 0 : (transformEdit?.quarterTurns ?? quickRotationTurns)
+        return turns % 2 == 0 ? media : CGSize(width: media.height, height: media.width)
     }
 
     private func changeZoom(by factor: CGFloat, viewport: CGSize) {
@@ -199,13 +206,19 @@ struct ReviewCard: View {
     @ViewBuilder private func mountedMedia(in viewport: CGSize, crop: CropGuideGeometry?) -> some View {
         let middle = CGPoint(x: viewport.width / 2, y: viewport.height / 2)
         if let player {
+            // The same native player remains mounted; quick rotate only changes display geometry.
+            let turns = transformEdit == nil ? quickRotationTurns : 0
+            let swapped = turns % 2 == 1
             NativeVideo(player: player).allowsHitTesting(false)
+                .frame(width: swapped ? viewport.height : viewport.width,
+                       height: swapped ? viewport.width : viewport.height)
+                .rotationEffect(.degrees(Double(turns) * 90))
                 .frame(width: viewport.width, height: viewport.height)
                 .scaleEffect(zoom.scale)
                 .offset(zoom.offset)
         } else if let photo {
             let fit = ReviewZoomViewport.fittedContent(media: photo.size, in: viewport)
-            let turns = transformEdit?.quarterTurns ?? 0
+            let turns = crop == nil ? (transformEdit?.quarterTurns ?? quickRotationTurns) : 0
             let swapped = turns % 2 == 1
             let turned = swapped ? CGSize(width: photo.size.height, height: photo.size.width) : photo.size
             let orientedFit = ReviewZoomViewport.fittedContent(media: turned, in: viewport)

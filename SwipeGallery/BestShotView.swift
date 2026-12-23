@@ -122,7 +122,7 @@ struct BestShotView: View {
         let isKeeper = selection.currentID == selection.keeperID
         return ReviewDock { ReviewDockRow {
             ReviewDockButton(symbol: "xmark", title: "Cancel", identifier: "best-shot-close", action: onClose)
-            ReviewDockButton(symbol: "chevron.left", title: "Previous", identifier: "best-shot-previous", iconOnly: true) {
+            ReviewDockButton(symbol: "chevron.left", title: "Previous", identifier: "best-shot-previous") {
                 guard let current = selection.ids.firstIndex(of: selection.currentID), current > 0 else { return }
                 selection.browse(to: selection.ids[current - 1])
             }

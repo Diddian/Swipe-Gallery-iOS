@@ -93,6 +93,9 @@ struct GalleryView: View {
     @State private var comparisonAnchor: PHAsset?
     @State private var inlineMode: InlineMode?
     @State private var transformSelection = ReviewMediaTransform()
+    @State private var quickRotation = ReviewQuickRotation<PHAsset>()
+    @State private var rotationWake: Task<Void, Never>?
+    @State private var rotationClockOrigin = ContinuousClock().now
     @State private var transformPreviewReady = false
     @State private var sheet: GallerySheet?
     @State private var deletionIntent: QueueDeletionIntent?
@@ -186,7 +189,6 @@ struct GalleryView: View {
     private var galleryLayout: some View {
         VStack(spacing: 8) {
             header.disabled(store.working || crop != nil || inlineMode != nil)
-            copyStatus
             if coachActive {
                 HStack(spacing: 8) {
                     Text("Practice here. Left queues, right keeps.")
@@ -231,6 +233,8 @@ struct GalleryView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(GalleryTheme.canvas.ignoresSafeArea())
         .foregroundStyle(GalleryTheme.ink)
+        // Saving feedback is not part of the layout: it must not move the canvas or dock.
+        .overlay(alignment: .top) { copyStatus.padding(.top, 52) }
     }
 
     @ViewBuilder private func inlineBestShot(_ source: BestShotSource) -> some View {
@@ -244,7 +248,10 @@ struct GalleryView: View {
         }
     }
 
-    private func closeInlineMode() { animate { inlineMode = nil } }
+    private func closeInlineMode() {
+        animate { inlineMode = nil }
+        scheduleQuickRotation()
+    }
     private func openSample() { inlineMode = .bestShot(.sample) }
 
     @ViewBuilder private var copyStatus: some View {
@@ -261,11 +268,13 @@ struct GalleryView: View {
             .galleryPlate(in: RoundedRectangle(cornerRadius: 8), fill: GalleryTheme.surface)
             .padding(.horizontal, 16)
             .accessibilityIdentifier("media-copy-in-progress")
+            .allowsHitTesting(false)
         case .saved:
             Label("Copy saved to Photos", systemImage: "checkmark.circle.fill")
                 .font(.footnote.weight(.medium))
                 .foregroundStyle(GalleryTheme.keep)
                 .accessibilityIdentifier("media-copy-saved")
+                .allowsHitTesting(false)
                 .task {
                     try? await Task.sleep(for: .seconds(4))
                     if !Task.isCancelled && mediaCopyJob.status == .saved { mediaCopyJob.dismissStatus() }
@@ -292,7 +301,10 @@ struct GalleryView: View {
             animate { comparison = group }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active && store.loaded { store.open() }
+            if phase == .active && store.loaded {
+                store.open()
+                scheduleQuickRotation()
+            }
         }
         .onChange(of: displayedAsset?.fingerprint, initial: true) { _, _ in
             comparison = []
@@ -327,6 +339,7 @@ struct GalleryView: View {
         let canCompare = route == .review && comparison.count >= 2 && !coachActive
         return ReviewCard(asset: asset, cropEdit: photoCrop,
                           transformEdit: transformRequest == nil ? nil : transformSelection,
+                          quickRotationTurns: quickRotation.previewTurns(for: asset.fingerprint),
                           onPreviewReady: { ready in
                               if transformRequest?.asset.fingerprint == asset.fingerprint {
                                   transformPreviewReady = ready
@@ -334,7 +347,7 @@ struct GalleryView: View {
                           }, disabled: store.working,
                           stars: practiceOnly ? practiceRating : store.ledger.ratings[asset.localIdentifier, default: 0],
                           panel: $panel, crop: canCrop ? { beginCrop(asset) } : nil,
-                          transformCopy: asset.supportsTransformCopy ? { beginTransformCopy(asset) } : nil,
+                          transformCopy: asset.supportsTransformCopy ? { rotateImmediately(asset) } : nil,
                           bestShot: canCompare ? openBestShot : nil,
                           browse: { direction in browse(direction, from: asset) },
                           showGrid: { openGrid(from: asset) }, motion: reduceMotion ? nil : mediaMotion,
@@ -585,10 +598,9 @@ struct GalleryView: View {
             ZStack {
                 if let request = transformRequest {
                     ReviewMediaEditor(request: request, close: closeInlineMode, previewReady: transformPreviewReady,
-                                      selection: $transformSelection) { asset, source, edit in
-                        mediaCopyJob.start(asset: asset, source: source, selection: edit) { asset, file in
-                            try await store.saveTransformCopy(for: asset, file: file)
-                        }
+                                      copyBusy: mediaCopyJob.isActive, selection: $transformSelection) { asset, source, edit in
+                        mediaCopyJob.start(asset: asset, source: source, selection: edit,
+                                           save: saveAssetCopy, finished: scheduleQuickRotation)
                     }
                     .transition(dockTransition)
                 } else {
@@ -709,19 +721,63 @@ struct GalleryView: View {
         .disabled(cropInput == nil)
     }
 
+    private var rotationNow: Duration { rotationClockOrigin.duration(to: ContinuousClock().now) }
+
+    private func rotateImmediately(_ asset: PHAsset) {
+        if coachActive {
+            showPractice("Skip practice to rotate", icon: "rotate.right")
+            return
+        }
+        guard !store.working, crop == nil, inlineMode == nil, asset.supportsTransformCopy,
+              displayedAsset?.fingerprint == asset.fingerprint else { return }
+        // Only the rendered angle changes now. No route or dock state is mutated.
+        quickRotation.tap(asset.fingerprint, snapshot: asset, at: rotationNow)
+        scheduleQuickRotation()
+    }
+
+    private func scheduleQuickRotation() {
+        rotationWake?.cancel()
+        rotationWake = nil
+        guard !mediaCopyJob.isActive, crop == nil, transformRequest == nil,
+              let deadline = quickRotation.nextDeadline else { return }
+        rotationWake = Task { @MainActor in
+            let wait = deadline - rotationNow
+            if wait > .zero {
+                do { try await Task.sleep(for: wait) }
+                catch { return }
+            }
+            guard !Task.isCancelled, !mediaCopyJob.isActive, crop == nil, transformRequest == nil else { return }
+            guard let intent = quickRotation.takeDue(at: rotationNow) else {
+                scheduleQuickRotation()
+                return
+            }
+            let original = intent.snapshot
+            var edit = ReviewMediaTransform()
+            for _ in 0..<intent.turns { edit.rotateClockwise() }
+            _ = mediaCopyJob.start(asset: original, selection: edit, prepare: {
+                // Capture and recheck the tapped source, never the currently displayed card.
+                guard store.assets(for: [original.localIdentifier]).first?.fingerprint == original.fingerprint else {
+                    throw ReviewMediaRenderError.unavailable
+                }
+                return try await ReviewCopySource.prepare(original)
+            }, save: saveAssetCopy, finished: scheduleQuickRotation)
+        }
+    }
+
+    private func saveAssetCopy(_ asset: PHAsset, _ file: URL) async throws {
+        try await store.saveTransformCopy(for: asset, file: file)
+    }
+
     private func beginTransformCopy(_ asset: PHAsset, enteringCrop: Bool = false) {
         if coachActive {
             showPractice("Skip practice to edit", icon: "rotate.right")
             return
         }
         guard !store.working, asset.supportsTransformCopy else { return }
-        if mediaCopyJob.isActive {
-            showPractice("One copy at a time", icon: "clock")
-            return
-        }
         transformSelection = ReviewMediaTransform()
         transformPreviewReady = false
         animate { inlineMode = .transform(ReviewMediaEditRequest(asset: asset, enteringCrop: enteringCrop)) }
+        scheduleQuickRotation()
     }
 
     private func beginCrop(_ asset: PHAsset) {
@@ -742,6 +798,7 @@ struct GalleryView: View {
             crop = CropSession(assetID: asset.localIdentifier,
                                sourceSize: CGSize(width: asset.pixelWidth, height: asset.pixelHeight))
         }
+        scheduleQuickRotation()
         GalleryDiagnostics.record("crop.open \(batch == nil ? "single" : "batch")")
     }
 
@@ -751,6 +808,7 @@ struct GalleryView: View {
         animate { crop = nil }
         cropInput = nil
         GalleryDiagnostics.record("crop.close.end \(reason)")
+        scheduleQuickRotation()
     }
 
     private func actionButton(_ symbol: String, text: String, id: String,
