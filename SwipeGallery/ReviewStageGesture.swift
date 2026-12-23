@@ -32,6 +32,12 @@ struct ReviewZoomViewport: Equatable {
         isEditing ? Self() : self
     }
 
+    /// An actual local poster may be interactive before its high-quality
+    /// photo/player arrives. Never leak this viewing aid into crop mode.
+    func previewPresentation(isEditing: Bool, media: CGSize, in viewport: CGSize) -> Self {
+        return isEditing ? Self() : clamped(in: viewport, media: media)
+    }
+
     static func fittedContent(media: CGSize, in viewport: CGSize) -> CGSize {
         guard media.width > 0, media.height > 0, viewport.width > 0, viewport.height > 0 else { return viewport }
         let ratio = min(viewport.width / media.width, viewport.height / media.height)

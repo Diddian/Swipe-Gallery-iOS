@@ -287,9 +287,16 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertGreaterThan(initial.height, 200)
         let slider = app.sliders["video-scrubber"]
         XCTAssertFalse(slider.exists, "The native transport must still be held for the first measurement")
+        let media = app.descendants(matching: .any)["media"]
+        let originalScale = try XCTUnwrap(media.value as? String)
+        media.pinch(withScale: 2, velocity: 1)
+        let posterScale = try XCTUnwrap(media.value as? String)
+        XCTAssertNotEqual(posterScale, originalScale, "A loaded synthetic poster must already respond to pinch")
+        XCTAssertTrue(release.exists, "Pinch must not change cards while the same video is held")
         retainScreenshot(app, as: "Synthetic video: thumbnail phase")
         release.tap()
         XCTAssertTrue(slider.waitForExistence(timeout: 15))
+        XCTAssertEqual(media.value as? String, posterScale, "Mounting the AVPlayer must preserve poster zoom")
         let final = canvas.frame
         XCTAssertEqual(final.minX, initial.minX, accuracy: 1)
         XCTAssertEqual(final.minY, initial.minY, accuracy: 1)

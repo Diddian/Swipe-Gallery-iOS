@@ -190,7 +190,7 @@ struct ReviewCard: View {
         let surface = ReviewStageGesture(disabled: disabled || editing, zoomed: zoom.isZoomed, tap: { location in
             if let direction = ReviewBrowseDirection.at(x: location.x, width: viewport.width) { navigate(direction) }
         }, hold: presentGrid, pinch: { factor, location in
-            guard photo != nil || player != nil else { return }
+            guard hasVisibleMedia else { return }
             zoom = zoom.magnified(by: factor, around: location, in: viewport, media: zoomMediaSize)
         }, pan: { delta in
             zoom = zoom.panned(by: delta, in: viewport, media: zoomMediaSize)
@@ -207,9 +207,9 @@ struct ReviewCard: View {
                 guard !editing else { return }
                 zoom = zoom.clamped(in: size, media: zoomMediaSize)
             }
-            .onChange(of: quickRotationTurns) { _, _ in
+            .onChange(of: zoomMediaSize) { _, size in
                 guard !editing else { return }
-                zoom = zoom.clamped(in: viewport, media: zoomMediaSize)
+                zoom = zoom.clamped(in: viewport, media: size)
             }
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Review media")
@@ -230,14 +230,14 @@ struct ReviewCard: View {
     private var zoomMediaSize: CGSize {
         let media: CGSize
         if let size = player?.currentItem?.presentationSize, size.width > 0 && size.height > 0 { media = size }
-        else { media = photo?.size ?? CGSize(width: asset.pixelWidth, height: asset.pixelHeight) }
+        else { media = photo?.size ?? loadingPreview?.size ?? CGSize(width: asset.pixelWidth, height: asset.pixelHeight) }
         let turns = cropEdit != nil || (player != nil && transformEdit != nil)
             ? 0 : (transformEdit?.quarterTurns ?? quickRotationTurns)
         return turns % 2 == 0 ? media : CGSize(width: media.height, height: media.width)
     }
 
     private func changeZoom(by factor: CGFloat, viewport: CGSize) {
-        guard !disabled, photo != nil || player != nil else { return }
+        guard !disabled, !editing, hasVisibleMedia else { return }
         zoom = zoom.magnified(by: factor, around: CGPoint(x: viewport.width / 2, y: viewport.height / 2),
                               in: viewport, media: zoomMediaSize)
     }
@@ -286,6 +286,7 @@ struct ReviewCard: View {
                 .position(x: crop?.imageCenter.x ?? middle.x + zoom.offset.width,
                           y: crop?.imageCenter.y ?? middle.y + zoom.offset.height)
         } else if let poster = loadingPreview {
+            let posterZoom = zoom.previewPresentation(isEditing: editing, media: zoomMediaSize, in: viewport)
             let turns = transformEdit?.quarterTurns ?? quickRotationTurns
             let swapped = turns % 2 == 1
             Image(uiImage: poster)
@@ -293,6 +294,8 @@ struct ReviewCard: View {
                 .frame(width: swapped ? viewport.height : viewport.width,
                        height: swapped ? viewport.width : viewport.height)
                 .rotationEffect(.degrees(Double(turns) * 90))
+                .scaleEffect(posterZoom.scale)
+                .offset(posterZoom.offset)
                 .position(x: middle.x, y: middle.y)
                 .accessibilityHidden(true)
         } else if !loadingFailed {

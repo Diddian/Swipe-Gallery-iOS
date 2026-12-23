@@ -32,6 +32,17 @@ struct ReviewZoomRegression {
                 == CGSize(width: -200, height: -300), "portrait photo pans on both overfilled axes")
         check(ReviewZoomViewport.fittedContent(media: landscapeVideo, in: area) == CGSize(width: 400, height: 225),
               "video geometry respects aspect fit, not the entire stage")
+        let smallPoster = CGSize(width: 320, height: 180)
+        let posterRequest = base.magnified(by: 2, around: CGPoint(x: 160, y: 300), in: area, media: smallPoster)
+        let beforePlayer = posterRequest.previewPresentation(isEditing: false, media: smallPoster, in: area)
+        check(beforePlayer.isZoomed && beforePlayer.offset.width == 40, "a real cached poster already supports anchored viewing zoom")
+        check(beforePlayer.clamped(in: area, media: landscapeVideo) == beforePlayer, "native dimensions with same display aspect preserve the exact viewport")
+        let tallPoster = beforePlayer.previewPresentation(isEditing: false, media: portrait, in: area)
+        check(tallPoster.scale == beforePlayer.scale, "media handoff only clamps offsets and never snaps scale to 1x")
+        check(beforePlayer.previewPresentation(isEditing: true, media: smallPoster, in: area) == base,
+              "an editing fallback poster never inherits review zoom")
+        check(beforePlayer.previewPresentation(isEditing: false, media: smallPoster, in: area) == beforePlayer,
+              "leaving edit returns to the restored poster viewing zoom")
         var touches = ReviewTouchRun()
         touches.begin(activeContacts: 0, newContacts: 1)
         check(touches.acceptsSingleFingerAction(zoomed: false), "real one finger can browse, hold, or review")
