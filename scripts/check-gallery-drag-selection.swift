@@ -80,6 +80,14 @@ struct GalleryDragSelectionChecks {
         precondition(GalleryDragGrid.yieldsToScroll(translation: p(-5, 5)))
         precondition(!GalleryDragGrid.yieldsToScroll(translation: p(0, -4.9)), "Do not classify touch-down jitter")
         precondition(!GalleryDragGrid.yieldsToScroll(translation: p(6, 5)), "An initially lateral drag may develop")
+        for (x, y) in [(11.0, -10.0), (-11.0, -10.0), (-9.0, 8.0)] {
+            let ambivalent = p(x, y)
+            precondition(GalleryDragGrid.yieldsToScroll(translation: ambivalent),
+                         "An established near-diagonal never selects and must stop delaying scrolling")
+            precondition(!GalleryDragGrid.startsSelection(translation: ambivalent, velocity: p(200, 0)))
+        }
+        precondition(!GalleryDragGrid.yieldsToScroll(translation: p(-10, -8)),
+                     "Preserve the exact 1.25:1 select boundary in either direction")
         precondition(!GalleryDragGrid.yieldsToScroll(translation: p(.nan, 8)))
         for verticalTravel in [-10.0, -6.0, 6.0, 10.0] {
             for lateralDrift in [-5.0, 0.0, 5.0] {

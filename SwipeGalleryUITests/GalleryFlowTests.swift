@@ -190,6 +190,21 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["1 selected"].exists, "A second flick from an unselected tile must also scroll")
         let after = tiles.allElementsBoundByIndex.filter { $0.isHittable && grid.frame.contains($0.frame) }
         XCTAssertFalse(Set(after.map(\.label)).isSubset(of: currentLabels), "Back-to-back flicks must keep scrolling")
+        let afterLabels = Set(after.map(\.label))
+        let leftTile = try XCTUnwrap(after.last {
+            !$0.isSelected && $0.frame.midX < grid.frame.minX + grid.frame.width / 3
+                && $0.frame.midY > grid.frame.midY
+        })
+        let thumb = leftTile.frame
+        let up = thumb.height * 1.35
+        let right = up * 1.12 // Slightly lateral, but nowhere near the 1.25:1 selection cutoff.
+        origin.withOffset(CGVector(dx: thumb.midX, dy: thumb.midY)).press(
+            forDuration: 0.03,
+            thenDragTo: origin.withOffset(CGVector(dx: thumb.midX + right, dy: thumb.midY - up))
+        )
+        XCTAssertTrue(app.staticTexts["1 selected"].exists, "A thumb-angle scroll must not add selection")
+        let final = tiles.allElementsBoundByIndex.filter { $0.isHittable && grid.frame.contains($0.frame) }
+        XCTAssertFalse(Set(final.map(\.label)).isSubset(of: afterLabels), "The thumb-angle drag must keep scrolling")
         app.buttons["Cancel"].tap()
         XCTAssertTrue(app.buttons["Select"].exists)
     }

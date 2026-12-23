@@ -64,17 +64,22 @@ struct GalleryDragGrid {
     static func yieldsToScroll(translation: CGPoint) -> Bool {
         let horizontal = abs(translation.x)
         let vertical = abs(translation.y)
-        // Reject recognizable vertical travel before UIKit recognizes the pan,
-        // but ignore a resting finger's small initial jitter.
-        return horizontal.isFinite && vertical.isFinite && vertical >= 5 && vertical >= horizontal
+        let travel = hypot(horizontal, vertical)
+        let lateral = acceptsSelectionDirection(horizontal: horizontal, vertical: vertical)
+        // Release vertical intent immediately at five points. Slightly lateral
+        // travel that cannot become selection also hands off at eight points,
+        // instead of making the dependent scroll pan wait for UIKit's own slop.
+        return horizontal.isFinite && vertical.isFinite && vertical >= 5 && (vertical >= horizontal || (travel >= 8 && !lateral))
     }
 
     static func startsSelection(translation: CGPoint, velocity: CGPoint) -> Bool {
         // Only a clearly horizontal start takes ownership. Once active, any
         // angle is valid, including vertical movement and edge auto-scroll.
         let direction = hypot(translation.x, translation.y) > 1 ? translation : velocity
-        let horizontal = abs(direction.x)
-        let vertical = abs(direction.y)
+        return acceptsSelectionDirection(horizontal: abs(direction.x), vertical: abs(direction.y))
+    }
+
+    private static func acceptsSelectionDirection(horizontal: CGFloat, vertical: CGFloat) -> Bool {
         return horizontal.isFinite && vertical.isFinite && horizontal > 0 && horizontal >= vertical * 1.25
     }
 }
