@@ -114,6 +114,22 @@ struct ReviewExperienceRegression {
         let completeAgain = KeptReviewPass(["a", "c"])
         check(completeAgain.current == "a", "a fresh pass starts at the beginning")
 
+        var deepWindow = ReviewLibraryWindow(anchor: 671, count: 1000)
+        check(deepWindow.take(.next) == 671, "refresh includes the exact focus rather than item zero")
+        check(deepWindow.take(.previous) == 670, "previous yields the actual adjacent newer media")
+        check(deepWindow.take(.next) == 672, "next yields older neighbor after refresh")
+        check(deepWindow.take(.previous) == 669, "continued backward paging remains monotonic")
+        check(deepWindow.take(.next) == 673, "alternating requests do not consume the opposite boundary")
+        var endpoints = ReviewLibraryWindow(anchor: 0, count: 2)
+        check(endpoints.take(.previous) == nil && endpoints.take(.next) == 0, "newest has no backward wrap")
+        check(endpoints.take(.next) == 1 && endpoints.take(.next) == nil, "oldest has no forward wrap")
+        var empty = ReviewLibraryWindow(anchor: 100, count: 0)
+        check(empty.take(.next) == nil && empty.take(.previous) == nil, "no read attempted in empty library")
+        var all = ReviewLibraryWindow(anchor: 2, count: 5)
+        let left = [all.take(.previous), all.take(.previous), all.take(.previous)]
+        let right = [all.take(.next), all.take(.next), all.take(.next), all.take(.next)]
+        check(left == [1, 0, nil] && right == [2, 3, 4, nil], "two independent pages cover every source once")
+
         print("PASS: \(passed) review experience fixtures")
     }
 }

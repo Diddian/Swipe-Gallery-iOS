@@ -87,6 +87,35 @@ struct KeptReviewPass<Item> {
     }
 }
 
+/// Two adjacent scan boundaries in a newest-first live Photos snapshot.
+struct ReviewLibraryWindow {
+    private let count: Int
+    private var nextEarlier: Int
+    private var nextLater: Int
+
+    init(anchor: Int = 0, count: Int = 0) {
+        self.count = max(0, count)
+        let start = min(max(0, anchor), max(0, count))
+        nextEarlier = start - 1
+        nextLater = start
+    }
+
+    mutating func take(_ direction: ReviewBrowseDirection) -> Int? {
+        switch direction {
+        case .previous:
+            guard nextEarlier >= 0 else { return nil }
+            let value = nextEarlier
+            nextEarlier -= 1
+            return value
+        case .next:
+            guard nextLater < count else { return nil }
+            let value = nextLater
+            nextLater += 1
+            return value
+        }
+    }
+}
+
 enum ReviewBrowseDirection {
     case previous, next
 

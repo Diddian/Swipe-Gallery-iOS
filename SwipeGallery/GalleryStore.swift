@@ -14,7 +14,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     @Published var message: String?
 
     @Published private(set) var library: PHFetchResult<PHAsset>?
-    private var cursor = 0
+    private var window = ReviewLibraryWindow()
     private var archive: URL?
     private let similarity = PhotoSimilarity()
     private var observing = false
@@ -66,7 +66,9 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     func browseReview(_ direction: ReviewBrowseDirection) -> Bool {
         guard !working, let current, let index = deck.firstIndex(where: { $0.localIdentifier == current.localIdentifier }) else { return false }
         if direction == .next && index + 1 == deck.count { refill(minimum: deck.count + 1) }
-        guard let destination = direction.destination(from: index, count: deck.count) else { return false }
+        if direction == .previous && index == 0 { prependEarlier(minimum: 1) }
+        guard let position = deck.firstIndex(where: { $0.localIdentifier == current.localIdentifier }),
+              let destination = direction.destination(from: position, count: deck.count) else { return false }
         self.current = deck[destination]
         return true
     }
@@ -141,9 +143,20 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     private func removeFromReview(_ decidedIDs: Set<String>) {
+        let priorIndex = current.flatMap { item in deck.firstIndex { $0.localIdentifier == item.localIdentifier } }
+        let currentWasDecided = current.map { decidedIDs.contains($0.localIdentifier) } == true
+        let following = currentWasDecided ? priorIndex.map { index in
+            deck[..<index].filter { !decidedIDs.contains($0.localIdentifier) }.count
+        } : nil
         deck.removeAll { decidedIDs.contains($0.localIdentifier) }
-        refill()
-        if current == nil || current.map({ decidedIDs.contains($0.localIdentifier) }) == true {
+        refill(minimum: max(24, (following ?? -1) + 1))
+        if let following {
+            if deck.indices.contains(following) { current = deck[following] }
+            else {
+                if deck.isEmpty { prependEarlier(minimum: 1) }
+                current = deck.last
+            }
+        } else if current == nil || currentWasDecided {
             current = deck.first
         }
     }
@@ -171,10 +184,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         var update = ledger
         for id in ids { update.record(.returned, for: id) }
         guard save(update, to: archive) else { return nil }
-        let restoredIDs = Set(ids)
-        deck.removeAll { restoredIDs.contains($0.localIdentifier) }
-        deck.insert(contentsOf: restored, at: 0)
-        current = first
+        refresh(preferredID: first.localIdentifier)
         return first
     }
 
@@ -369,34 +379,57 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         return matches.isEmpty ? [] : [anchor] + matches
     }
 
-    private func refresh() {
+    private func refresh(preferredID: String? = nil) {
         guard canRead else { library = nil; deck = []; current = nil; return }
-        let preferredID = current?.localIdentifier
+        let preserve = preferredID ?? current?.localIdentifier
         let options = PHFetchOptions()
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
         options.includeAllBurstAssets = true
         options.predicate = NSPredicate(format: "mediaType == %d OR mediaType == %d",
                                         PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
-        library = PHAsset.fetchAssets(with: options)
-        cursor = 0
-        deck = []
-        if let preferredID, let existing = find([preferredID]).first, ledger.decisions[preferredID] == nil {
-            deck.append(existing)
+        let result = PHAsset.fetchAssets(with: options)
+        library = result
+        // Anchor at the asset's true index: a refresh must not temporarily move
+        // a photo from deep in the review to the top of the date-ordered queue.
+        let focusIndex = preserve.flatMap { id -> Int? in
+            guard ledger.decisions[id] == nil, let focus = find([id]).first else { return nil }
+            let index = result.index(of: focus)
+            return index == NSNotFound ? nil : index
         }
+        let focus = focusIndex.map { result.object(at: $0) }
+        window = ReviewLibraryWindow(anchor: focusIndex ?? 0, count: result.count)
+        deck = []
         refill()
-        current = deck.first
+        if focus != nil { prependEarlier(minimum: 6, scanLimit: 24) }
+        current = focus ?? deck.first
     }
 
     private func refill(minimum: Int = 24) {
         guard let library else { return }
         var included = Set(deck.map(\.localIdentifier))
-        while deck.count < minimum && cursor < library.count {
-            let asset = library.object(at: cursor)
-            cursor += 1
+        var accepted: [PHAsset] = []
+        while deck.count + accepted.count < minimum, let index = window.take(.next) {
+            let asset = library.object(at: index)
             if ledger.decisions[asset.localIdentifier] == nil, included.insert(asset.localIdentifier).inserted {
-                deck.append(asset)
+                accepted.append(asset)
             }
         }
+        if !accepted.isEmpty { deck.append(contentsOf: accepted) }
+    }
+
+    private func prependEarlier(minimum: Int, scanLimit: Int = .max) {
+        guard let library else { return }
+        var included = Set(deck.map(\.localIdentifier))
+        var accepted: [PHAsset] = []
+        var scanned = 0
+        while accepted.count < minimum, scanned < scanLimit, let index = window.take(.previous) {
+            scanned += 1
+            let asset = library.object(at: index)
+            if ledger.decisions[asset.localIdentifier] == nil, included.insert(asset.localIdentifier).inserted {
+                accepted.append(asset)
+            }
+        }
+        if !accepted.isEmpty { deck.insert(contentsOf: accepted.reversed(), at: 0) }
     }
 
     private func find(_ ids: [String]) -> [PHAsset] {
