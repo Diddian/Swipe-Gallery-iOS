@@ -147,6 +147,54 @@ final class GalleryFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testVerticalFlicksScrollWithoutChangingSelection() throws {
+        guard ProcessInfo.processInfo.environment["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] == "1" else {
+            throw XCTSkip("Use a disposable Photos library with at least 60 uniquely dated tiles")
+        }
+        let app = XCUIApplication()
+        app.launch()
+        let open = app.buttons["open-grid"]
+        guard open.waitForExistence(timeout: 5), open.isEnabled else { throw XCTSkip("No seeded media") }
+        open.tap()
+        let grid = app.scrollViews["photo-grid"]
+        XCTAssertTrue(grid.waitForExistence(timeout: 5))
+        let tiles = grid.descendants(matching: .any).matching(identifier: "grid-item")
+        app.buttons["Select"].tap()
+        let before = tiles.allElementsBoundByIndex.filter { $0.isHittable && grid.frame.contains($0.frame) }
+        guard let tile = before.last,
+              before.count >= 6, Set(before.map(\.label)).count == before.count else {
+            throw XCTSkip("Seed at least 60 uniquely dated tiles")
+        }
+        let initialLabels = Set(before.map(\.label))
+        let origin = app.coordinate(withNormalizedOffset: .zero)
+        let selected = tiles.matching(NSPredicate(format: "label == %@", tile.label)).firstMatch
+        selected.tap()
+        XCTAssertTrue(selected.isSelected)
+        XCTAssertTrue(app.staticTexts["1 selected"].exists)
+        let first = selected.frame
+        let diagonal = CGVector(dx: min(45, first.width * 0.3), dy: -first.height * 1.65)
+        origin.withOffset(CGVector(dx: first.midX, dy: first.midY)).press(
+            forDuration: 0.03,
+            thenDragTo: origin.withOffset(CGVector(dx: first.midX + diagonal.dx, dy: first.midY + diagonal.dy))
+        )
+        XCTAssertTrue(app.staticTexts["1 selected"].exists, "Starting on a selected tile must not grow the rectangle")
+        let current = tiles.allElementsBoundByIndex.filter { $0.isHittable && grid.frame.contains($0.frame) }
+        let currentLabels = Set(current.map(\.label))
+        XCTAssertFalse(currentLabels.isSubset(of: initialLabels), "The selected-tile drag must reveal new rows")
+        let unselected = try XCTUnwrap(current.last(where: { !$0.isSelected }))
+        let start = unselected.frame
+        origin.withOffset(CGVector(dx: start.midX, dy: start.midY)).press(
+            forDuration: 0.03,
+            thenDragTo: origin.withOffset(CGVector(dx: start.midX, dy: start.midY - start.height * 1.5))
+        )
+        XCTAssertTrue(app.staticTexts["1 selected"].exists, "A second flick from an unselected tile must also scroll")
+        let after = tiles.allElementsBoundByIndex.filter { $0.isHittable && grid.frame.contains($0.frame) }
+        XCTAssertFalse(Set(after.map(\.label)).isSubset(of: currentLabels), "Back-to-back flicks must keep scrolling")
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(app.buttons["Select"].exists)
+    }
+
+    @MainActor
     func testReviewAndReturn() {
         continueAfterFailure = false
         let app = XCUIApplication()

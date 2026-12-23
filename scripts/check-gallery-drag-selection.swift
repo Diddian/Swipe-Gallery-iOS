@@ -76,8 +76,25 @@ struct GalleryDragSelectionChecks {
                 }
             }
         }
+        precondition(GalleryDragGrid.yieldsToScroll(translation: p(3, -5)))
+        precondition(GalleryDragGrid.yieldsToScroll(translation: p(-5, 5)))
+        precondition(!GalleryDragGrid.yieldsToScroll(translation: p(0, -4.9)), "Do not classify touch-down jitter")
+        precondition(!GalleryDragGrid.yieldsToScroll(translation: p(6, 5)), "An initially lateral drag may develop")
+        precondition(!GalleryDragGrid.yieldsToScroll(translation: p(.nan, 8)))
+        for verticalTravel in [-10.0, -6.0, 6.0, 10.0] {
+            for lateralDrift in [-5.0, 0.0, 5.0] {
+                let travel = p(lateralDrift, verticalTravel)
+                precondition(GalleryDragGrid.yieldsToScroll(translation: travel))
+                precondition(!GalleryDragGrid.startsSelection(translation: travel, velocity: p(200, 0)))
+            }
+        }
         precondition(GalleryDragGrid.startsSelection(translation: p(10, 0), velocity: p(0, 0)))
-        precondition(GalleryDragGrid.startsSelection(translation: p(-10, -9), velocity: p(0, 0)))
+        precondition(!GalleryDragGrid.startsSelection(translation: p(10, 11), velocity: p(20, 1)),
+                     "Vertical-major travel must scroll despite a last-moment lateral velocity")
+        precondition(!GalleryDragGrid.startsSelection(translation: p(-10, -10), velocity: p(0, 0)),
+                     "A balanced diagonal should not capture the scroll view")
+        precondition(GalleryDragGrid.startsSelection(translation: p(-12, -9), velocity: p(0, 0)),
+                     "A deliberate horizontal start still selects in either direction")
         precondition(!GalleryDragGrid.startsSelection(translation: p(1, 16), velocity: p(0, 0)))
         precondition(!GalleryDragGrid.startsSelection(translation: p(0, 0), velocity: p(0, 0)))
         precondition(GalleryDragGrid.startsSelection(translation: p(0, 0), velocity: p(99, 10)))

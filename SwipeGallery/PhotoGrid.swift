@@ -58,6 +58,7 @@ struct PhotoGrid: View {
                 if selection != nil, decision == .queued || decision == .kept {
                     badge(decision == .queued ? "trash" : "checkmark")
                         .padding(4)
+                        .allowsHitTesting(false)
                 }
             }
             .overlay(alignment: .bottomTrailing) {
@@ -83,6 +84,7 @@ struct PhotoGrid: View {
                         .padding(3)
                         .background(GalleryTheme.mediaPlate.opacity(0.8), in: Circle())
                         .padding(4)
+                        .allowsHitTesting(false)
                 }
             }
             .clipped()

@@ -61,11 +61,21 @@ struct GalleryDragGrid {
         return Region(left: min(x1, x2), right: max(x1, x2), top: min(y1, y2), bottom: max(y1, y2))
     }
 
+    static func yieldsToScroll(translation: CGPoint) -> Bool {
+        let horizontal = abs(translation.x)
+        let vertical = abs(translation.y)
+        // Reject recognizable vertical travel before UIKit recognizes the pan,
+        // but ignore a resting finger's small initial jitter.
+        return horizontal.isFinite && vertical.isFinite && vertical >= 5 && vertical >= horizontal
+    }
+
     static func startsSelection(translation: CGPoint, velocity: CGPoint) -> Bool {
-        // Initial lateral intent selects; a predominantly vertical flick is
-        // still owned by the scroll view. After beginning, any angle is valid.
+        // Only a clearly horizontal start takes ownership. Once active, any
+        // angle is valid, including vertical movement and edge auto-scroll.
         let direction = hypot(translation.x, translation.y) > 1 ? translation : velocity
-        return abs(direction.x) > 0 && abs(direction.x) >= abs(direction.y) * 0.85
+        let horizontal = abs(direction.x)
+        let vertical = abs(direction.y)
+        return horizontal.isFinite && vertical.isFinite && horizontal > 0 && horizontal >= vertical * 1.25
     }
 }
 
@@ -109,6 +119,40 @@ struct GallerySelectionRectangle {
 #if canImport(UIKit)
 import SwiftUI
 import UIKit
+import UIKit.UIGestureRecognizerSubclass
+
+/// Fail the dependent selection recognizer as soon as the touch has clear
+/// scroll intent, so UIScrollView doesn't wait for a competing pan to begin.
+private final class GalleryAxisSelectionPan: UIPanGestureRecognizer {
+    private weak var initialTouch: UITouch?
+    private var initialPoint: CGPoint?
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        if initialTouch == nil, let touch = touches.first {
+            initialTouch = touch
+            initialPoint = touch.location(in: nil)
+        }
+        super.touchesBegan(touches, with: event)
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        if state == .possible, let touch = initialTouch, touches.contains(touch), let initialPoint {
+            let location = touch.location(in: nil)
+            let translation = CGPoint(x: location.x - initialPoint.x, y: location.y - initialPoint.y)
+            if GalleryDragGrid.yieldsToScroll(translation: translation) {
+                state = .failed
+                return
+            }
+        }
+        super.touchesMoved(touches, with: event)
+    }
+
+    override func reset() {
+        initialTouch = nil
+        initialPoint = nil
+        super.reset()
+    }
+}
 
 /// A non-interactive marker supplies grid coordinates. The actual pan lives
 /// on this ScrollView, not on each photo, so the drag survives cell reuse.
@@ -160,7 +204,7 @@ struct GallerySelectionPan: UIViewRepresentable {
         private var edgeSpeed: CGFloat = 0
 
         private lazy var pan: UIPanGestureRecognizer = {
-            let recognizer = UIPanGestureRecognizer(target: self, action: #selector(self.paint(_:)))
+            let recognizer = GalleryAxisSelectionPan(target: self, action: #selector(self.paint(_:)))
             recognizer.delegate = self
             recognizer.maximumNumberOfTouches = 1
             recognizer.cancelsTouchesInView = true
@@ -199,7 +243,8 @@ struct GallerySelectionPan: UIViewRepresentable {
         }
 
         func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-            guard let marker, let config = self.configuration, config.enabled, !UIAccessibility.isVoiceOverRunning else { return false }
+            guard let marker, let config = self.configuration, config.enabled, config.selection != nil,
+                  !UIAccessibility.isVoiceOverRunning else { return false }
             let move = self.pan.translation(in: marker)
             let current = self.pan.location(in: marker)
             let start = CGPoint(x: current.x - move.x, y: current.y - move.y)

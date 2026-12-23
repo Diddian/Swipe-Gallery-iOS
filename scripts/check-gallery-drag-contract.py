@@ -17,8 +17,17 @@ entries = {
         and "GallerySelectionPan(sourceID:" in grid and "LibraryAssets(items: library)" in grid,
     "only enabled Select mode can update tiles": "enabled: selection != nil && isEnabled" in grid
         and "guard route == .grid, !store.working, let current = selection" in app,
-    "vertical scrolling wins without lateral intent": "target.panGestureRecognizer.require(toFail: self.pan)" in gesture
-        and "abs(direction.x) >= abs(direction.y) * 0.85" in gesture,
+    "vertical scrolling fails the selection dependency before UIKit pan recognition":
+        "target.panGestureRecognizer.require(toFail: self.pan)" in gesture
+        and "GalleryAxisSelectionPan(target:" in gesture
+        and "if state == .possible, let touch = initialTouch" in gesture
+        and "if GalleryDragGrid.yieldsToScroll(translation: translation)" in gesture
+        and "state = .failed" in gesture and "horizontal >= vertical * 1.25" in gesture,
+    "selected badge is decorative and selected tiles share the same selection and scroll gestures":
+        'Image(systemName: selected ? "checkmark.circle.fill" : "circle")' in grid
+        and ".allowsHitTesting(false)" in grid.partition('Image(systemName: selected ?')[2].partition(".clipped()")[0]
+        and "grid.index(at: start) != nil" in gesture
+        and ".contains(" not in gesture.partition("func gestureRecognizerShouldBegin")[2].partition("@objc")[0],
     "current rectangle is recomputed from one fixed origin without rendering a selection box":
         "grid.region(from: start, to: corner)" in gesture and "GallerySelectionRectangle(start: start)" in gesture
         and "self.rectangle = GallerySelectionRectangle" in gesture and "shapeLayer" not in gesture,
