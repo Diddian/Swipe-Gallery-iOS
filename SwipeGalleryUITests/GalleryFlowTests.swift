@@ -148,23 +148,21 @@ final class GalleryFlowTests: XCTestCase {
 
     @MainActor
     func testVerticalFlicksScrollWithoutChangingSelection() throws {
-        guard ProcessInfo.processInfo.environment["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] == "1" else {
-            throw XCTSkip("Use a disposable Photos library with at least 60 uniquely dated tiles")
-        }
+        try requireDisposablePhotosFixture()
+        continueAfterFailure = false
         let app = XCUIApplication()
         app.launch()
         let open = app.buttons["open-grid"]
-        guard open.waitForExistence(timeout: 5), open.isEnabled else { throw XCTSkip("No seeded media") }
+        XCTAssertTrue(open.waitForExistence(timeout: 10) && open.isEnabled, "Disposable gallery permission was not prepared")
         open.tap()
         let grid = app.scrollViews["photo-grid"]
         XCTAssertTrue(grid.waitForExistence(timeout: 5))
         let tiles = grid.descendants(matching: .any).matching(identifier: "grid-item")
         app.buttons["Select"].tap()
         let before = tiles.allElementsBoundByIndex.filter { $0.isHittable && grid.frame.contains($0.frame) }
-        guard let tile = before.last,
-              before.count >= 6, Set(before.map(\.label)).count == before.count else {
-            throw XCTSkip("Seed at least 60 uniquely dated tiles")
-        }
+        XCTAssertGreaterThanOrEqual(before.count, 6, "At least two seeded rows must be visible")
+        XCTAssertEqual(Set(before.map(\.label)).count, before.count, "The fixture must import uniquely dated media")
+        let tile = try XCTUnwrap(before.last)
         let initialLabels = Set(before.map(\.label))
         let origin = app.coordinate(withNormalizedOffset: .zero)
         let selected = tiles.matching(NSPredicate(format: "label == %@", tile.label)).firstMatch
@@ -207,6 +205,135 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertFalse(Set(final.map(\.label)).isSubset(of: afterLabels), "The thumb-angle drag must keep scrolling")
         app.buttons["Cancel"].tap()
         XCTAssertTrue(app.buttons["Select"].exists)
+    }
+
+    @MainActor
+    func testVideoTransportDoesNotResizeHeldCanvas() throws {
+        try requireDisposablePhotosFixture()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SWIPE_GALLERY_TEST_HOLD_VIDEO"] = "1"
+        app.launch()
+        openSyntheticVideo(in: app)
+        let release = app.buttons["qa-release-synthetic-video"]
+        XCTAssertTrue(release.waitForExistence(timeout: 10), "A fixture video thumbnail must actually be visible before measurement")
+        let canvas = app.descendants(matching: .any)["review-canvas"]
+        XCTAssertTrue(canvas.exists)
+        let initial = canvas.frame
+        XCTAssertGreaterThan(initial.height, 200)
+        let slider = app.sliders["video-scrubber"]
+        XCTAssertFalse(slider.exists, "The native transport must still be held for the first measurement")
+        retainScreenshot(app, as: "Synthetic video: thumbnail phase")
+        release.tap()
+        XCTAssertTrue(slider.waitForExistence(timeout: 15))
+        let final = canvas.frame
+        XCTAssertEqual(final.minX, initial.minX, accuracy: 1)
+        XCTAssertEqual(final.minY, initial.minY, accuracy: 1)
+        XCTAssertEqual(final.width, initial.width, accuracy: 1)
+        XCTAssertEqual(final.height, initial.height, accuracy: 1)
+        let play = app.buttons["video-playback"], mute = app.buttons["video-mute"]
+        XCTAssertTrue(play.exists && mute.exists)
+        XCTAssertLessThan(play.frame.midX, slider.frame.midX)
+        XCTAssertLessThan(slider.frame.midX, mute.frame.midX)
+        XCTAssertGreaterThan(slider.frame.width, play.frame.width + mute.frame.width)
+        retainScreenshot(app, as: "Synthetic video: native controls ready")
+    }
+
+    @MainActor
+    func testStoppingVideoCopyDoesNotChangeOriginal() throws {
+        try requireDisposablePhotosFixture()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SWIPE_GALLERY_TEST_HOLD_COPY"] = "1"
+        app.launch()
+        openSyntheticVideo(in: app)
+        XCTAssertTrue(app.sliders["video-scrubber"].waitForExistence(timeout: 15))
+        let canvas = app.descendants(matching: .any)["review-canvas"]
+        XCTAssertEqual(canvas.value as? String, "Original orientation")
+        let rotate = app.buttons["transform-media-copy"]
+        XCTAssertTrue(rotate.waitForExistence(timeout: 5))
+        rotate.tap()
+        let stop = app.buttons["media-copy-stop"]
+        XCTAssertTrue(stop.waitForExistence(timeout: 10), "A held preparation must allow Stop instead of handing off to Photos")
+        XCTAssertGreaterThanOrEqual(stop.frame.height, 44)
+        stop.tap()
+        let receipt = app.descendants(matching: .any)["media-copy-stopped"]
+        XCTAssertTrue(receipt.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["media-rotation-retry"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["media-copy-saved"].exists)
+        XCTAssertEqual(canvas.value as? String, "Original orientation")
+        retainScreenshot(app, as: "Synthetic video copy: safely stopped")
+    }
+
+    @MainActor
+    func testReviewTimelineSurvivesForegroundResume() throws {
+        try requireDisposablePhotosFixture()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        let skip = app.buttons["skip-swipe-coach"]
+        if skip.waitForExistence(timeout: 3) { skip.tap() }
+        let stage = app.descendants(matching: .any)["review-canvas"]
+        XCTAssertTrue(stage.waitForExistence(timeout: 10))
+        let previous = stage.coordinate(withNormalizedOffset: CGVector(dx: 0.10, dy: 0.5))
+        let next = stage.coordinate(withNormalizedOffset: CGVector(dx: 0.90, dy: 0.5))
+        for _ in 0..<7 { next.tap() }
+        let expectedPrevious = try currentSyntheticMedia(in: app)
+        next.tap()
+        let focus = try currentSyntheticMedia(in: app)
+        XCTAssertNotEqual(focus, expectedPrevious)
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(stage.waitForExistence(timeout: 10))
+        XCTAssertEqual(try currentSyntheticMedia(in: app), focus)
+        previous.tap()
+        XCTAssertEqual(try currentSyntheticMedia(in: app), expectedPrevious,
+                       "Going left after refresh must not stall or jump to the beginning")
+        next.tap()
+        XCTAssertEqual(try currentSyntheticMedia(in: app), focus)
+        retainScreenshot(app, as: "Synthetic review: exact media restored")
+    }
+
+    private func requireDisposablePhotosFixture() throws {
+        #if targetEnvironment(simulator)
+        guard ProcessInfo.processInfo.environment["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] == "1" else {
+            throw XCTSkip("Use scripts/run-disposable-simulator-qa.sh for real PhotoKit fixture tests")
+        }
+        #else
+        throw XCTSkip("This fixture must never run on a real device")
+        #endif
+    }
+
+    @MainActor
+    private func openSyntheticVideo(in app: XCUIApplication) {
+        let open = app.buttons["open-grid"]
+        XCTAssertTrue(open.waitForExistence(timeout: 10) && open.isEnabled)
+        open.tap()
+        let video = app.descendants(matching: .any).matching(identifier: "grid-item")
+            .matching(NSPredicate(format: "label BEGINSWITH %@", "Video,")).firstMatch
+        XCTAssertTrue(video.waitForExistence(timeout: 10), "Fixture generator must seed one accessible video near the newest items")
+        video.tap()
+    }
+
+    @MainActor
+    private func currentSyntheticMedia(in app: XCUIApplication) throws -> [String] {
+        let details = app.descendants(matching: .any)["media-details"]
+        let info = app.buttons["metadata"]
+        XCTAssertTrue(info.exists)
+        if !details.exists { info.tap() }
+        XCTAssertTrue(details.waitForExistence(timeout: 5))
+        let identity = Array(details.staticTexts.allElementsBoundByIndex.map(\.label).prefix(2))
+        XCTAssertEqual(identity.count, 2, "Fixture requires stable file and date identity, not only pixel dimensions")
+        info.tap()
+        return identity
+    }
+
+    @MainActor
+    private func retainScreenshot(_ app: XCUIApplication, as name: String) {
+        let attachment = XCTAttachment(screenshot: app.screenshot())
+        attachment.name = name
+        attachment.lifetime = .keepAlways
+        add(attachment)
     }
 
     @MainActor

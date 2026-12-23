@@ -272,6 +272,14 @@ final class ReviewMediaCopyJob: ObservableObject {
             do {
                 try Task.checkCancellation()
                 try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
+                #if DEBUG && targetEnvironment(simulator)
+                if ProcessInfo.processInfo.environment["SWIPE_GALLERY_TEST_HOLD_COPY"] == "1" {
+                    // Cancel is the only success path for this held fixture.
+                    // Expiry fails closed, never falling into rendering/import.
+                    try await Task.sleep(for: .seconds(60))
+                    throw ReviewMediaRenderError.unavailable
+                }
+                #endif
                 let source = try await prepare()
                 try Task.checkCancellation()
                 phase = .exporting

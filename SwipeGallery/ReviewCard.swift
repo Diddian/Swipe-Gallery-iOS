@@ -64,6 +64,14 @@ struct ReviewCard: View {
     @State private var details: [String] = []
     @State private var reload = 0
 
+    #if DEBUG && targetEnvironment(simulator)
+    @State private var simulatorVideoReleased = false
+    private var simulatorHoldsVideo: Bool {
+        asset.mediaType == .video && !simulatorVideoReleased
+            && ProcessInfo.processInfo.environment["SWIPE_GALLERY_TEST_HOLD_VIDEO"] == "1"
+    }
+    #endif
+
     private static let transportHeight: CGFloat = 44
 
     private var editing: Bool { cropEdit != nil || transformEdit != nil }
@@ -81,6 +89,17 @@ struct ReviewCard: View {
             if panel == .details { metadata.transition(panelTransition) }
             toolRail
         }
+        #if DEBUG && targetEnvironment(simulator)
+        .overlay(alignment: .topLeading) {
+            if simulatorHoldsVideo && loadingPreview != nil {
+                Button("Release synthetic video") {
+                    simulatorVideoReleased = true
+                    reload += 1
+                }
+                .accessibilityIdentifier("qa-release-synthetic-video")
+            }
+        }
+        #endif
         .task(id: reload) { await load() }
         .onChange(of: hasVisibleMedia, initial: true) { _, visible in
             guard visible, !browseArrived else { return }
@@ -586,6 +605,13 @@ struct ReviewCard: View {
 
     private func load() async {
         details = asset.details
+        #if DEBUG && targetEnvironment(simulator)
+        if simulatorHoldsVideo {
+            let frame = await PhotosMedia.image(asset, edge: 560, download: false, fast: true)
+            if !Task.isCancelled { loadingPreview = frame }
+            return // Test advances this task explicitly, never based on a race with a timer.
+        }
+        #endif
         // Only this asset's local thumbnail may stand in while high quality
         // media loads. Never show the previous photo under a new asset ID.
         let previewTask = Task { @MainActor in
