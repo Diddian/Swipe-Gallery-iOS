@@ -268,28 +268,32 @@ struct GalleryView: View {
     @ViewBuilder private var copyStatus: some View {
         switch mediaCopyJob.status {
         case .idle: EmptyView()
-        case .rendering, .addingToPhotos:
+        case .rendering, .stopping, .addingToPhotos:
+            let canStop = mediaCopyJob.status == .rendering
+            let progressTitle: LocalizedStringKey = canStop ? "Making a copy…"
+                : mediaCopyJob.status == .stopping ? "Stopping copy…" : "Adding copy to Photos…"
             HStack(spacing: 8) {
-                ProgressView().tint(GalleryTheme.ink)
-                Text(mediaCopyJob.status == .rendering ? "Making a copy…" : "Adding copy to Photos…")
-                    .font(.footnote.weight(.medium))
-                Spacer()
+                ProgressView().tint(GalleryTheme.ink).accessibilityHidden(true)
+                Text(progressTitle).font(.footnote.weight(.medium))
+                Spacer(minLength: 4)
+                if canStop {
+                    Button(action: mediaCopyJob.stopBeforeImport) {
+                        Text("Stop copy").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("media-copy-stop")
+                }
             }
-            .padding(.horizontal, 12).padding(.vertical, 7)
+            .padding(.horizontal, 12).padding(.vertical, canStop ? 0 : 7)
             .galleryPlate(in: RoundedRectangle(cornerRadius: 8), fill: GalleryTheme.surface)
             .padding(.horizontal, 16)
             .accessibilityIdentifier("media-copy-in-progress")
-            .allowsHitTesting(false)
+            .allowsHitTesting(canStop)
         case .saved:
-            Label("Copy saved to Photos", systemImage: "checkmark.circle.fill")
-                .font(.footnote.weight(.medium))
-                .foregroundStyle(GalleryTheme.keep)
-                .accessibilityIdentifier("media-copy-saved")
-                .allowsHitTesting(false)
-                .task {
-                    try? await Task.sleep(for: .seconds(4))
-                    if !Task.isCancelled && mediaCopyJob.status == .saved { mediaCopyJob.dismissStatus() }
-                }
+            copyReceipt("Copy saved to Photos", symbol: "checkmark.circle.fill", tint: GalleryTheme.keep,
+                        identifier: "media-copy-saved", status: .saved)
+        case .stopped:
+            copyReceipt("Copy stopped", symbol: "stop.circle", tint: GalleryTheme.ink,
+                        identifier: "media-copy-stopped", status: .stopped)
         case .failed(let error):
             if let intent = visibleRotationRetry {
                 VStack(alignment: .leading, spacing: 2) {
@@ -314,6 +318,19 @@ struct GalleryView: View {
                 .accessibilityIdentifier("media-copy-error")
             }
         }
+    }
+
+    private func copyReceipt(_ text: LocalizedStringKey, symbol: String, tint: Color,
+                             identifier: String, status: ReviewMediaCopyJob.Status) -> some View {
+        Label(text, systemImage: symbol)
+            .font(.footnote.weight(.medium))
+            .foregroundStyle(tint)
+            .accessibilityIdentifier(identifier)
+            .allowsHitTesting(false)
+            .task(id: identifier) {
+                try? await Task.sleep(for: .seconds(4))
+                if !Task.isCancelled && mediaCopyJob.status == status { mediaCopyJob.dismissStatus() }
+            }
     }
 
     private var observedGallery: some View {
@@ -799,8 +816,13 @@ struct GalleryView: View {
                 }
                 return try await ReviewCopySource.prepare(original)
             }, save: saveAssetCopy, finished: { saved in
-                quickRotation.complete(intent, saved: saved)
-                failedQuickRotation = !saved && mediaCopyJob.preImportRetryAllowed && quickRotation.canRetry(intent) ? intent : nil
+                if mediaCopyJob.status == .stopped {
+                    quickRotation.cancel(intent)
+                    failedQuickRotation = nil
+                } else {
+                    quickRotation.complete(intent, saved: saved)
+                    failedQuickRotation = !saved && mediaCopyJob.preImportRetryAllowed && quickRotation.canRetry(intent) ? intent : nil
+                }
                 scheduleQuickRotation()
             })
             if !started {

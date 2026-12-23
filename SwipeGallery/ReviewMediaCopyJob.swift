@@ -175,6 +175,18 @@ struct ReviewQuickRotation<Snapshot> {
         return Intent(snapshot: entry.snapshot, turns: entry.turns, fingerprint: key, claim: entry.order)
     }
 
+    /// A user stop discards this active source's entire unsaved burst while
+    /// leaving other sources and the confirmed rotation angle intact.
+    mutating func cancel(_ intent: Intent) {
+        guard var entry = entries[intent.fingerprint], entry.inFlight?.id == intent.claim else { return }
+        order &+= 1
+        entry.order = order
+        entry.inFlight = nil
+        entry.deadline = nil
+        entry.turns = entry.lastSavedTurns
+        entries[intent.fingerprint] = entry
+    }
+
     mutating func complete(_ intent: Intent, saved: Bool) {
         guard var entry = entries[intent.fingerprint], entry.inFlight?.id == intent.claim else { return }
         entry.inFlight = nil
@@ -214,7 +226,7 @@ enum ReviewCopySource {
 @MainActor
 final class ReviewMediaCopyJob: ObservableObject {
     enum Status: Equatable {
-        case idle, rendering, addingToPhotos, saved, failed(String)
+        case idle, rendering, stopping, addingToPhotos, saved, stopped, failed(String)
     }
 
     @Published private(set) var status = Status.idle
@@ -249,11 +261,16 @@ final class ReviewMediaCopyJob: ObservableObject {
                 try? FileManager.default.removeItem(at: scratch)
                 endLease()
                 task = nil
+                if status == .stopping {
+                    status = .stopped
+                    UIAccessibility.post(notification: .announcement, argument: String(localized: "Copy stopped. Your original is unchanged."))
+                }
                 finished(saved)
             }
             var phase = ReviewCopyFailure.Stage.preparing
             GalleryDiagnostics.record("copy.started")
             do {
+                try Task.checkCancellation()
                 try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
                 let source = try await prepare()
                 try Task.checkCancellation()
@@ -284,6 +301,10 @@ final class ReviewMediaCopyJob: ObservableObject {
                 GalleryDiagnostics.record("copy.photos.saved")
                 UIAccessibility.post(notification: .announcement, argument: String(localized: "Copy saved to Photos"))
             } catch {
+                if status == .stopping && phase.allowsExplicitRetry {
+                    GalleryDiagnostics.record("copy.user.stopped")
+                    return
+                }
                 let bridged = error as NSError
                 let backgroundExpired = Task.isCancelled && phase != .addingToPhotos
                 GalleryDiagnostics.record(ReviewCopyFailure.diagnostic(
@@ -298,6 +319,15 @@ final class ReviewMediaCopyJob: ObservableObject {
             }
         }
         return true
+    }
+
+    /// Running on the same actor as the handoff makes the Stop/Photos race
+    /// atomic: either this wins before import, or the Photos request owns it.
+    func stopBeforeImport() {
+        guard status == .rendering, let task else { return }
+        preImportRetryAllowed = false
+        status = .stopping
+        task.cancel()
     }
 
     func dismissStatus() {

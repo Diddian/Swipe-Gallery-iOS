@@ -129,6 +129,25 @@ struct QuickRotationRegression {
               "before-import failures may retry deliberately")
         check(!ReviewCopyFailure.Stage.addingToPhotos.allowsExplicitRetry, "PhotoKit submission has no duplicate retry button")
 
+        var stopped = ReviewQuickRotation<Source>()
+        stopped.tap("A:1", snapshot: a, at: .zero)
+        let confirmed = stopped.takeDue(at: .seconds(2))!
+        stopped.complete(confirmed, saved: true)
+        stopped.tap("A:1", snapshot: a, at: .seconds(3))
+        let cancelled = stopped.takeDue(at: .seconds(5))!
+        stopped.tap("A:1", snapshot: a, at: .seconds(6))
+        stopped.tap("B:1", snapshot: b, at: .seconds(6))
+        stopped.cancel(confirmed)
+        check(stopped.previewTurns(for: "A:1") == 3, "stale Stop can't cancel a newer active claim")
+        stopped.cancel(cancelled)
+        check(stopped.previewTurns(for: "A:1") == 1, "stop drops that asset's newer pending angle and restores confirmed orientation")
+        check(!stopped.canRetry(cancelled), "stopped jobs cannot become retry offers")
+        let preserved = stopped.takeDue(at: .seconds(8))
+        check(preserved?.snapshot == b && preserved?.turns == 1, "stop never drops another asset")
+        check(stopped.takeDue(at: .seconds(9)) == nil, "no automatic second export of stopped source")
+        stopped.tap("A:1", snapshot: a, at: .seconds(10))
+        check(stopped.takeDue(at: .seconds(12))?.turns == 2, "a later explicit tap can start a new rotation")
+
         print("PASS \(passed) deterministic quick-rotation ledger cases")
     }
 }
