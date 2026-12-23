@@ -2,7 +2,7 @@ name: Build Swipe Gallery IPA
 
 on:
   push:
-    branches: [build/swipe-gallery-ios, fix/swipe-gallery-scrub-coalescing-20261223, preview/swipe-19-explicit-rotation-retry]
+    branches: [build/swipe-gallery-ios, fix/swipe-gallery-scrub-coalescing-20261223, preview/swipe-19-explicit-rotation-retry, preview/swipe-20-macos15-ipa]
   workflow_dispatch:
     inputs:
       simulator:
@@ -15,7 +15,7 @@ permissions:
 
 jobs:
   package:
-    runs-on: macos-26
+    runs-on: macos-15
     timeout-minutes: 18
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
