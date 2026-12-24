@@ -46,6 +46,7 @@ jobs:
       - name: Gallery drag-selection regressions
         run: |
           python3 scripts/check-gallery-drag-contract.py
+          python3 scripts/check-gallery-preview-transaction.py
           xcrun swiftc SwipeGallery/GalleryDragSelection.swift scripts/check-gallery-drag-selection.swift -o "$RUNNER_TEMP/drag-check"
           "$RUNNER_TEMP/drag-check"
       - name: Native seek queue and video transport contracts

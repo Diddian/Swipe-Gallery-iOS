@@ -34,10 +34,45 @@ struct GalleryDragSelectionChecks {
         _ = extend(p(380, 125), expecting: Set(0..<6))
         _ = extend(p(-50, 245), expecting: [0, 2, 3, 4, 6])
         precondition(extend(p(.nan, 0), expecting: [0, 2, 3, 4, 6]).isEmpty)
-        let cancelled = rectangle.cancellation(in: grid)
-        precondition(GallerySelectionRectangle.updatedSelection(
-            selection, adding: Set(cancelled.added), removing: Set(cancelled.removed), preserving: initial
-        ) == initial)
+        // Preview is an independent transaction: nothing mutates the owner's
+        // committed set until the matching successful lift. A late cancellation
+        // cannot remove a newer tap or rectangle.
+        let tokenA = UUID()
+        let tokenB = UUID()
+        var owner: Set<Int> = [2, 4]
+        var pending = GallerySelectionPreview<Int>()
+        precondition(!pending.isActive && pending.selected == nil)
+        pending.begin(tokenA, committed: owner)
+        pending.change(tokenA, adding: [0, 1, 2, 3], removing: [])
+        precondition(owner == [2, 4] && pending.selected == [0, 1, 2, 3, 4])
+        pending.change(tokenA, adding: [], removing: [1, 2, 3])
+        precondition(owner == [2, 4] && pending.selected == [0, 2, 4])
+        pending.cancel(tokenA)
+        precondition(!pending.isActive && owner == [2, 4])
+        precondition(pending.finish(tokenA) == nil)
+
+        pending.begin(tokenA, committed: owner)
+        pending.change(tokenA, adding: [0, 1], removing: [])
+        pending.invalidate() // interrupted by a competing committed tap
+        owner.insert(1)
+        pending.cancel(tokenA) // UIKit rollback arrives later
+        precondition(owner == [1, 2, 4] && !pending.isActive)
+        pending.begin(tokenB, committed: owner)
+        pending.change(tokenB, adding: [7], removing: [])
+        pending.cancel(tokenA)
+        pending.change(tokenA, adding: [6], removing: [7])
+        precondition(pending.finish(tokenA) == nil)
+        precondition(pending.isActive && pending.selected == [1, 2, 4, 7])
+        owner = pending.finish(tokenB)!
+        precondition(owner == [1, 2, 4, 7] && !pending.isActive)
+        pending.cancel(tokenB)
+        precondition(owner == [1, 2, 4, 7])
+        switch GallerySelectionEvent<Int>.cancelled(tokenB).map({ _ -> String in
+            preconditionFailure("Cancellation must not resolve obsolete photo indices")
+        }) {
+        case .cancelled(let token): precondition(token == tokenB)
+        default: preconditionFailure("Lost gesture identity")
+        }
 
         var reverse = GallerySelectionRectangle(start: p(150, 150))
         precondition(Set(reverse.extend(to: p(15, -90), in: grid).added) == [0, 1, 3, 4])
@@ -106,6 +141,6 @@ struct GalleryDragSelectionChecks {
         precondition(!GalleryDragGrid.startsSelection(translation: p(1, 16), velocity: p(0, 0)))
         precondition(!GalleryDragGrid.startsSelection(translation: p(0, 0), velocity: p(0, 0)))
         precondition(GalleryDragGrid.startsSelection(translation: p(0, 0), velocity: p(99, 10)))
-        print("PASS \(comparisons) exhaustive rectangle steps, plus anchoring, shrink, cancellation and scroll intent")
+        print("PASS \(comparisons) exhaustive rectangle steps, plus anchoring, shrink, transactional preview, interruption, cancellation and scroll intent")
     }
 }

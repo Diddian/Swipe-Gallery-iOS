@@ -125,6 +125,7 @@ final class GalleryFlowTests: XCTestCase {
         app.launch()
         let open = app.buttons["open-grid"]
         guard open.waitForExistence(timeout: 5), open.isEnabled else { throw XCTSkip("No seeded media") }
+        let queueCount = app.buttons["queue"].value as? String
         open.tap()
         let tiles = app.descendants(matching: .any).matching(identifier: "grid-item")
         let first = tiles.element(boundBy: 0)
@@ -156,6 +157,26 @@ final class GalleryFlowTests: XCTestCase {
         }
         app.buttons["Cancel"].tap()
         XCTAssertTrue(app.buttons["Select"].exists)
+        if ProcessInfo.processInfo.environment["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] == "1" {
+            // A new selection session must not inherit cancelled ticks, and a
+            // subsequent committed tap must never be removed by stale teardown.
+            app.buttons["Select"].tap()
+            XCTAssertEqual(app.staticTexts["gallery-selection-count"].label, "0 selected")
+            last.tap()
+            XCTAssertTrue(last.isSelected)
+            XCTAssertFalse(first.isSelected)
+            XCTAssertEqual(app.staticTexts["gallery-selection-count"].label, "1 selected")
+            XCTAssertTrue(app.buttons["bulk-keep"].isEnabled)
+            app.buttons["Cancel"].tap()
+            app.buttons["Back to review"].tap()
+            XCTAssertTrue(open.waitForExistence(timeout: 5))
+            XCTAssertEqual(app.buttons["queue"].value as? String, queueCount)
+            open.tap()
+            XCTAssertTrue(app.buttons["Select"].exists)
+            app.buttons["Select"].tap()
+            XCTAssertEqual(app.staticTexts["gallery-selection-count"].label, "0 selected")
+            app.buttons["Cancel"].tap()
+        }
     }
 
     @MainActor

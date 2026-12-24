@@ -84,6 +84,15 @@ struct GalleryView: View {
     @State private var keptPass: KeptReviewPass<PHAsset>?
     @State private var keptResumeID: String?
     @State private var selection: Set<String>?
+    @State private var selectionPreview = GallerySelectionPreview<String>()
+
+    private var displayedSelection: Set<String>? {
+        guard selection != nil else { return nil }
+        return selectionPreview.selected ?? selection
+    }
+    private var canSubmitSelection: Bool {
+        route == .grid && !selectionPreview.isActive && !store.working && selection?.isEmpty == false
+    }
     @State private var scrollAnchor: String?
     @State private var showBatchRating = false
     @State private var batch: CropBatch?
@@ -128,7 +137,7 @@ struct GalleryView: View {
             GalleryNavigationItem(title: "Review", symbol: "rectangle.stack.fill",
                                   identifier: "Back to review", selected: route == .review) {
                 guard route != .review else { return }
-                animate { route = .review }
+                animate { selectionPreview.invalidate(); selection = nil; route = .review }
             }
             GalleryNavigationItem(title: "Gallery", symbol: "square.grid.2x2.fill",
                                   identifier: "open-grid", selected: route == .grid) {
@@ -217,8 +226,8 @@ struct GalleryView: View {
             if case .bestShot(let source) = inlineMode {
                 inlineBestShot(source)
             } else if route == .grid {
-                PhotoGrid(library: store.library, decisions: store.ledger.decisions, selection: selection,
-                          activate: activateGridItem, select: selectGridItem, dragSelection: updateDraggedGridSelection, scrollAnchor: $scrollAnchor,
+                PhotoGrid(library: store.library, decisions: store.ledger.decisions, selection: displayedSelection,
+                          activate: activateGridItem, select: selectGridItem, dragSelection: handleDraggedGridSelection, scrollAnchor: $scrollAnchor,
                           motion: reduceMotion ? nil : mediaMotion, matchedAssetID: matchedAssetID)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .disabled(store.working)
@@ -349,6 +358,7 @@ struct GalleryView: View {
             animate { comparison = group }
         }
         .onChange(of: scenePhase) { _, phase in
+            if phase != .active { selectionPreview.invalidate() }
             if phase == .active && store.loaded {
                 store.open()
                 scheduleQuickRotation()
@@ -371,7 +381,8 @@ struct GalleryView: View {
             comparison.removeAll { !visible.contains($0.localIdentifier) }
             if comparison.count < 2 { comparison = [] }
         }
-        .onChange(of: store.library) { _, _ in reconcileLibrary() }
+        .onChange(of: store.library) { _, _ in selectionPreview.invalidate(); reconcileLibrary() }
+        .onChange(of: store.working) { _, working in if working { selectionPreview.invalidate() } }
         .onChange(of: store.canRead) { _, allowed in
             if !allowed { reconcileLibrary() }
             else if route == .review { keptResumeID = store.validSavedKeptReviewID() }
@@ -480,7 +491,7 @@ struct GalleryView: View {
                 Spacer(minLength: 4)
                 headerTextButton("Done", action: openGrid)
             } else if route == .grid {
-                Text(selection.map { "\($0.count) selected" } ?? "Gallery")
+                Text(displayedSelection.map { "\($0.count) selected" } ?? "Gallery")
                     .font(.title2.weight(.bold).monospacedDigit())
                     .accessibilityIdentifier("gallery-selection-count")
                     .tracking(-0.45)
@@ -489,10 +500,10 @@ struct GalleryView: View {
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 4)
                 if selection == nil {
-                    headerTextButton("Select") { animate { selection = [] } }
+                    headerTextButton("Select") { animate { selectionPreview.invalidate(); selection = [] } }
                         .disabled(store.library?.count == 0)
                 } else {
-                    headerTextButton("Cancel") { animate { selection = nil } }
+                    headerTextButton("Cancel") { animate { selectionPreview.invalidate(); selection = nil } }
                 }
             } else if route == .kept, let keptPass {
                 iconButton("chevron.left", label: "Leave kept review", action: closeKeptReview)
@@ -708,13 +719,13 @@ struct GalleryView: View {
                 submitSelection(.queued)
             }
             actionButton("crop", text: "Crop", id: "bulk-crop", action: startBatch)
-            actionButton("star", text: "Rate", id: "bulk-rate") { showBatchRating = true }
+            actionButton("star", text: "Rate", id: "bulk-rate") { if canSubmitSelection { showBatchRating = true } }
             actionButton("checkmark", text: "Keep", id: "bulk-keep", emphasized: true) {
                 submitSelection(.kept)
             }
         }
-        .disabled(selection?.isEmpty != false)
-        .opacity(selection?.isEmpty == false ? 1 : 0.4)
+        .disabled(!canSubmitSelection)
+        .opacity(canSubmitSelection ? 1 : 0.4)
     }
 
     @ViewBuilder private func actions(for asset: PHAsset) -> some View {
@@ -1112,6 +1123,7 @@ struct GalleryView: View {
             route = .grid
             keptPass = nil
             inspectedAsset = nil
+            selectionPreview.invalidate()
             selection = nil
             batch = nil
             endCrop("grid")
@@ -1165,6 +1177,7 @@ struct GalleryView: View {
     private func selectGridItem(_ asset: PHAsset) {
         guard !store.working else { return }
         let id = asset.localIdentifier
+        selectionPreview.invalidate()
         animate {
             var selected = selection ?? []
             if selected.remove(id) == nil { selected.insert(id) }
@@ -1172,19 +1185,33 @@ struct GalleryView: View {
         }
     }
 
-    private func updateDraggedGridSelection(
-        adding: Set<String>, removing: Set<String>, initial: Set<String>
-    ) {
-        guard route == .grid, !store.working, let current = selection else { return }
-        // Keep preselected photos when the rectangle shrinks; nothing here writes the ledger.
-        let updated = GallerySelectionRectangle.updatedSelection(
-            current, adding: adding, removing: removing, preserving: initial
-        )
-        if updated != current { selection = updated }
+    private func handleDraggedGridSelection(_ event: GallerySelectionEvent<String>, source: ObjectIdentifier) {
+        // Teardown may arrive long after the previous configuration detached.
+        // Never roll back actual taps/committed selection or a newer gesture.
+        if case .cancelled(let token) = event {
+            selectionPreview.cancel(token)
+            return
+        }
+        guard route == .grid, scenePhase == .active, !store.working, !showBatchRating,
+              let current = selection, let library = store.library,
+              ObjectIdentifier(library) == source else {
+            // Do not cancel a newer active preview on a stale update from a detached source.
+            return
+        }
+        switch event {
+        case .began(let token):
+            selectionPreview.begin(token, committed: current)
+        case .changed(let token, let adding, let removing):
+            selectionPreview.change(token, adding: adding, removing: removing)
+        case .ended(let token):
+            if let committed = selectionPreview.finish(token) { selection = committed }
+        case .cancelled:
+            break
+        }
     }
 
     private func submitSelection(_ action: ReviewLedger.Action) {
-        guard let selection, !selection.isEmpty else { return }
+        guard canSubmitSelection, let selection else { return }
         Task {
             if await store.decide(action, ids: selection.sorted()) {
                 animate { self.selection = nil }
@@ -1196,7 +1223,7 @@ struct GalleryView: View {
     }
 
     private func rateSelection(_ stars: Int) {
-        guard let selection, !selection.isEmpty else { return }
+        guard canSubmitSelection, let selection else { return }
         if store.rate(stars, for: selection.sorted()) {
             animate { self.selection = nil }
         } else {
@@ -1210,13 +1237,14 @@ struct GalleryView: View {
         let retained = ReviewSelectionAccess.retaining(current, accessible: accessible)
         if retained != current {
             selection = retained
+            selectionPreview.invalidate()
             showBatchRating = false // A pending rating must not apply to a changed selection.
             UIAccessibility.post(notification: .announcement, argument: String(localized: "\(retained.count) selected"))
         }
     }
 
     private func startBatch() {
-        guard let selection, !selection.isEmpty, !store.working else { return }
+        guard canSubmitSelection, let selection else { return }
         guard let accessible = store.exactAccessibleAssets(for: selection.sorted()) else {
             reconcileGridSelection()
             return
@@ -1266,6 +1294,7 @@ struct GalleryView: View {
             matchedAssetID = nil
             comparison = []
             comparisonAnchor = nil
+            selectionPreview.invalidate()
             selection = nil
             showBatchRating = false
             rotationWake?.cancel()

@@ -7,7 +7,7 @@ struct PhotoGrid: View {
     let selection: Set<String>?
     let activate: (PHAsset) -> Void
     let select: (PHAsset) -> Void
-    let dragSelection: (_ adding: Set<String>, _ removing: Set<String>, _ initial: Set<String>) -> Void
+    let dragSelection: (GallerySelectionEvent<String>, ObjectIdentifier) -> Void
     @Binding var scrollAnchor: String?
     let motion: Namespace.ID?
     let matchedAssetID: String?
@@ -26,10 +26,8 @@ struct PhotoGrid: View {
                 .scrollTargetLayout()
                 .background {
                     GallerySelectionPan(sourceID: ObjectIdentifier(library), itemCount: library.count,
-                                        selection: selection, enabled: selection != nil && isEnabled) { delta, initial in
-                        let added = Set(delta.added.map { library.object(at: $0).localIdentifier })
-                        let removed = Set(delta.removed.map { library.object(at: $0).localIdentifier })
-                        dragSelection(added, removed, initial)
+                                        selection: selection, enabled: selection != nil && isEnabled) { event in
+                        dragSelection(event.map { library.object(at: $0).localIdentifier }, ObjectIdentifier(library))
                     }
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)

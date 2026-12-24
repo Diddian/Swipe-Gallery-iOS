@@ -107,10 +107,6 @@ struct GallerySelectionRectangle {
         return diff
     }
 
-    func cancellation(in grid: GalleryDragGrid) -> Delta {
-        Delta(removed: region?.indices(excluding: nil, itemCount: grid.itemCount) ?? [])
-    }
-
     static func updatedSelection<ID: Hashable>(
         _ current: Set<ID>, adding: Set<ID>, removing: Set<ID>, preserving initial: Set<ID>
     ) -> Set<ID> {
@@ -119,6 +115,62 @@ struct GallerySelectionRectangle {
         result.formUnion(adding)
         return result
     }
+}
+
+/// A selection gesture is provisional until touch-up. Tokens isolate asynchronous
+/// UIKit teardown from subsequent taps, batch commands and new drags.
+enum GallerySelectionEvent<ID: Hashable> {
+    case began(UUID)
+    case changed(UUID, adding: Set<ID>, removing: Set<ID>)
+    case ended(UUID)
+    case cancelled(UUID)
+
+    func map<Other: Hashable>(_ transform: (ID) -> Other) -> GallerySelectionEvent<Other> {
+        switch self {
+        case .began(let token): return .began(token)
+        case .changed(let token, let adding, let removing):
+            return .changed(token, adding: Set(adding.map(transform)), removing: Set(removing.map(transform)))
+        case .ended(let token): return .ended(token)
+        case .cancelled(let token): return .cancelled(token)
+        }
+    }
+}
+
+struct GallerySelectionPreview<ID: Hashable> {
+    private struct Draft {
+        let token: UUID
+        let initial: Set<ID>
+        var selection: Set<ID>
+    }
+    private var draft: Draft?
+    var isActive: Bool { draft != nil }
+    var selected: Set<ID>? { draft?.selection }
+
+    mutating func begin(_ token: UUID, committed: Set<ID>) {
+        draft = Draft(token: token, initial: committed, selection: committed)
+    }
+
+    mutating func change(_ token: UUID, adding: Set<ID>, removing: Set<ID>) {
+        guard var current = draft, current.token == token else { return }
+        current.selection = GallerySelectionRectangle.updatedSelection(
+            current.selection, adding: adding, removing: removing, preserving: current.initial
+        )
+        draft = current
+    }
+
+    /// The caller publishes this result only for the matching valid gesture.
+    mutating func finish(_ token: UUID) -> Set<ID>? {
+        guard let current = draft, current.token == token else { return nil }
+        draft = nil
+        return current.selection
+    }
+
+    mutating func cancel(_ token: UUID) {
+        if draft?.token == token { draft = nil }
+    }
+
+    /// Competing actions discard preview synchronously, not an inverse delta.
+    mutating func invalidate() { draft = nil }
 }
 
 #if canImport(UIKit)
@@ -166,7 +218,7 @@ struct GallerySelectionPan: UIViewRepresentable {
     let itemCount: Int
     let selection: Set<String>?
     let enabled: Bool
-    let applyDelta: (GallerySelectionRectangle.Delta, Set<String>) -> Void
+    let publish: (GallerySelectionEvent<Int>) -> Void
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -204,7 +256,7 @@ struct GallerySelectionPan: UIViewRepresentable {
         private var configuration: GallerySelectionPan?
         private var rectangle: GallerySelectionRectangle?
         private var rectangleWidth: CGFloat?
-        private var initialSelection = Set<String>()
+        private var activeToken: UUID?
         private var edgeClock: CADisplayLink?
         private var edgeSpeed: CGFloat = 0
 
@@ -218,7 +270,7 @@ struct GallerySelectionPan: UIViewRepresentable {
 
         func update(_ configuration: GallerySelectionPan, marker: Marker) {
             if let old = self.configuration, old.sourceID != configuration.sourceID || old.itemCount != configuration.itemCount || !configuration.enabled {
-                self.endSelection()
+                self.interruptSelection()
                 if self.pan.isEnabled { self.pan.isEnabled = false }
             }
             self.configuration = configuration
@@ -241,7 +293,7 @@ struct GallerySelectionPan: UIViewRepresentable {
         }
 
         func detach() {
-            self.endSelection()
+            self.interruptSelection()
             self.pan.isEnabled = false
             self.scroll?.removeGestureRecognizer(self.pan)
             self.scroll = nil
@@ -259,16 +311,18 @@ struct GallerySelectionPan: UIViewRepresentable {
         }
 
         @objc private func paint(_ pan: UIPanGestureRecognizer) {
-            guard let marker else { self.endSelection(); return }
+            guard let marker else { self.interruptSelection(); return }
             switch pan.state {
             case .began:
-                guard let original = self.configuration?.selection else { return }
+                guard let config = self.configuration, config.enabled, config.selection != nil else { return }
                 let move = pan.translation(in: marker)
                 let current = pan.location(in: marker)
                 let start = CGPoint(x: current.x - move.x, y: current.y - move.y)
-                self.initialSelection = original
+                let token = UUID()
+                self.activeToken = token
                 self.rectangle = GallerySelectionRectangle(start: start)
                 self.rectangleWidth = marker.bounds.width
+                config.publish(.began(token))
                 self.selectRectangle(to: current)
                 self.updateScroll()
             case .changed:
@@ -276,15 +330,14 @@ struct GallerySelectionPan: UIViewRepresentable {
                 self.updateScroll()
             case .ended:
                 self.selectRectangle(to: pan.location(in: marker))
+                // selectRectangle can interrupt on a changed width; in that
+                // case there is deliberately nothing left to commit.
+                let token = self.activeToken
+                let config = self.configuration
                 self.endSelection()
+                if let token, let config { config.publish(.ended(token)) }
             case .cancelled, .failed:
-                if let rectangle = self.rectangle, let config = self.configuration, config.enabled,
-                   let width = self.rectangleWidth {
-                    let grid = GalleryDragGrid(width: width, itemCount: config.itemCount)
-                    let delta = rectangle.cancellation(in: grid)
-                    if !delta.isEmpty { config.applyDelta(delta, self.initialSelection) }
-                }
-                self.endSelection()
+                self.interruptSelection()
             default:
                 break
             }
@@ -292,14 +345,14 @@ struct GallerySelectionPan: UIViewRepresentable {
 
         private func selectRectangle(to point: CGPoint) {
             guard let marker, let config = self.configuration, config.enabled, var rectangle = self.rectangle,
-                  self.rectangleWidth == marker.bounds.width else {
-                self.endSelection()
+                  let token = self.activeToken, self.rectangleWidth == marker.bounds.width else {
+                self.interruptSelection()
                 return
             }
             let grid = GalleryDragGrid(width: marker.bounds.width, itemCount: config.itemCount)
             let delta = rectangle.extend(to: point, in: grid)
             self.rectangle = rectangle
-            if !delta.isEmpty { config.applyDelta(delta, self.initialSelection) }
+            if !delta.isEmpty { config.publish(.changed(token, adding: Set(delta.added), removing: Set(delta.removed))) }
         }
 
         private func updateScroll() {
@@ -333,6 +386,16 @@ struct GallerySelectionPan: UIViewRepresentable {
             self.selectRectangle(to: marker.convert(fixedPoint, from: scroll.window))
         }
 
+        private func interruptSelection() {
+            let token = self.activeToken
+            let previous = self.configuration
+            self.endSelection()
+            guard let token, let previous else { return }
+            // updateUIView/dismantle can be on the stack. This asynchronous
+            // message may be late, but it can only discard its own preview.
+            Task { @MainActor in previous.publish(.cancelled(token)) }
+        }
+
         private func stopEdgeClock() {
             self.edgeClock?.invalidate()
             self.edgeClock = nil
@@ -343,7 +406,7 @@ struct GallerySelectionPan: UIViewRepresentable {
             self.edgeSpeed = 0
             self.rectangle = nil
             self.rectangleWidth = nil
-            self.initialSelection = []
+            self.activeToken = nil
         }
     }
 }
