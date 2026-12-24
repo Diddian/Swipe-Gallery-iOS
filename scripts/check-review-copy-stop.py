@@ -21,7 +21,7 @@ checks = [
     ("progress UI exposes only one 44px safe Stop action", 'Button(action: mediaCopyJob.stopBeforeImport)' in app and 'Text("Stop copy").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())' in app and ".allowsHitTesting(canStop)" in app),
     ("overlay stays nonblocking while adding to Photos", "let canStop = mediaCopyJob.status == .rendering" in app and "Adding copy to Photos…" in app),
     ("stop gives a separate, transient completion receipt", "Copy stopped" in receipt and ".task" in app.partition("private func copyReceipt")[2].partition("private var observedGallery")[0]),
-    ("coordinator settles the stopped asset and continues the rest", "quickRotation.cancel(intent)" in app and "failedQuickRotation = nil" in app and "scheduleQuickRotation()" in app),
+    ("coordinator settles the stopped asset and continues the rest", "quickRotation.cancel(intent)" in app and "entry.failure = nil" in ledger and "scheduleQuickRotation()" in app),
     ("copy failure still preserves original and blocks duplicate PhotoKit retry", "Your original is unchanged." in copy and "var allowsExplicitRetry: Bool { self != .addingToPhotos }" in copy),
 ]
 for name, passed in checks:

@@ -148,6 +148,72 @@ struct QuickRotationRegression {
         stopped.tap("A:1", snapshot: a, at: .seconds(10))
         check(stopped.takeDue(at: .seconds(12))?.turns == 2, "a later explicit tap can start a new rotation")
 
+        // The failure belongs to the source rather than the most recent copy job.
+        var sourceFailures = ReviewQuickRotation<Source>()
+        sourceFailures.tap("A:1", snapshot: a, at: .zero)
+        sourceFailures.tap("B:1", snapshot: b, at: .milliseconds(50))
+        let failedA = sourceFailures.takeDue(at: .seconds(2))!
+        sourceFailures.complete(failedA, saved: false, failure: .init(intent: failedA, message: "Disk full", retryable: true))
+        let completedB = sourceFailures.takeDue(at: .seconds(2))!
+        sourceFailures.complete(completedB, saved: true)
+        check(sourceFailures.failure(for: "B:1") == nil && sourceFailures.failure(for: "A:1")?.message == "Disk full",
+              "B completion cannot erase a failed 4K A receipt")
+        check(sourceFailures.failure(for: "A:1")?.intent.matches(failedA) == true &&
+              sourceFailures.canRetry(failedA), "A's source and exact failed angle remain retryable")
+        check(sourceFailures.takeDue(at: .seconds(3)) == nil, "retained failure never retries automatically")
+        check(sourceFailures.retry(failedA, at: .seconds(4)), "explicit retry claims the same A")
+        check(sourceFailures.failure(for: "A:1") == nil, "retry removes just its own old receipt")
+        let sameA = sourceFailures.takeDue(at: .seconds(4))!
+        check(sameA.snapshot == a && sameA.turns == failedA.turns, "retry angle and snapshot unchanged")
+        sourceFailures.complete(sameA, saved: true)
+
+        var uncertain = ReviewQuickRotation<Source>()
+        uncertain.tap("A:1", snapshot: a, at: .zero)
+        let unclear = uncertain.takeDue(at: .seconds(2))!
+        uncertain.tap("A:1", snapshot: a, at: .seconds(3))
+        uncertain.tap("B:1", snapshot: b, at: .seconds(3))
+        uncertain.complete(unclear, saved: false, failure: .init(intent: unclear, message: "Check Photos", retryable: false))
+        check(!uncertain.canRetry(unclear), "uncertain PhotoKit receipt cannot retry")
+        check(uncertain.previewTurns(for: "A:1") == 0, "newer automatic A burst is discarded on uncertain import")
+        uncertain.tap("A:1", snapshot: a, at: .seconds(4))
+        uncertain.dismissFailure(for: "A:1")
+        check(uncertain.failure(for: "A:1")?.intent.matches(unclear) == true, "ordinary tap/dismiss cannot clear uncertainty")
+        let independent = uncertain.takeDue(at: .seconds(5))!
+        check(independent.snapshot == b, "uncertain A does not block B")
+        uncertain.complete(independent, saved: true)
+        check(uncertain.takeDue(at: .seconds(7)) == nil, "no automatic second submission of uncertain A")
+        for index in 0..<40 {
+            let key = "retained-\(index)"
+            uncertain.tap(key, snapshot: b, at: .seconds(8))
+            let other = uncertain.takeDue(at: .seconds(10))!
+            uncertain.complete(other, saved: true)
+        }
+        check(uncertain.failure(for: "A:1") != nil, "settled preview cache limit cannot evict uncertainty")
+        uncertain.resolveUncertain(unclear, copyFound: false)
+        check(uncertain.failure(for: "A:1") == nil && uncertain.nextDeadline == nil,
+              "checking Photos only removes the guard; it never schedules a copy")
+        uncertain.tap("A:1", snapshot: a, at: .seconds(12))
+        check(uncertain.takeDue(at: .seconds(14))?.snapshot == a, "a later explicit tap starts a new intent")
+
+        var found = ReviewQuickRotation<Source>()
+        found.tap("A:1", snapshot: a, at: .zero)
+        let foundIntent = found.takeDue(at: .seconds(2))!
+        found.complete(foundIntent, saved: false, failure: .init(intent: foundIntent, message: "Check Photos", retryable: false))
+        found.resolveUncertain(foundIntent, copyFound: true)
+        check(found.previewTurns(for: "A:1") == foundIntent.turns && found.nextDeadline == nil &&
+              found.failure(for: "A:1") == nil, "user-observed existing copy restores confirmed angle without resubmission")
+        found.tap("A:1", snapshot: a, at: .seconds(3))
+        check(found.takeDue(at: .seconds(5))?.turns == 2, "subsequent deliberate rotation starts at user-confirmed angle")
+
+        var supersededFailure = ReviewQuickRotation<Source>()
+        supersededFailure.tap("A:1", snapshot: a, at: .zero)
+        let oldA = supersededFailure.takeDue(at: .seconds(2))!
+        supersededFailure.tap("A:1", snapshot: a, at: .seconds(3))
+        supersededFailure.complete(oldA, saved: false, failure: .init(intent: oldA, message: "Old failure", retryable: true))
+        check(supersededFailure.failure(for: "A:1") == nil &&
+              supersededFailure.previewTurns(for: "A:1") == 2, "stale pre-import failure cannot replace newer A")
+        check(supersededFailure.takeDue(at: .seconds(5))?.turns == 2, "the newer deliberate A burst still executes")
+
         print("PASS \(passed) deterministic quick-rotation ledger cases")
     }
 }

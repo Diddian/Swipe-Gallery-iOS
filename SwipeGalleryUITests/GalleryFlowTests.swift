@@ -456,6 +456,55 @@ final class GalleryFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testVideoRotationFailureSurvivesAnotherAssetCopy() throws {
+        try requireDisposablePhotosFixture()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] = "1"
+        app.launchEnvironment["SWIPE_GALLERY_TEST_FAIL_FIRST_COPY"] = "1"
+        app.launchEnvironment["SWIPE_GALLERY_TEST_HOLD_COPY"] = "1"
+        app.launch()
+        openSyntheticVideo(in: app)
+        let identity = try currentSyntheticMedia(in: app)
+        let queueCount = app.buttons["queue"].value as? String
+        let rotate = app.buttons["transform-media-copy"]
+        rotate.tap()
+        let retry = app.buttons["media-rotation-retry"]
+        XCTAssertTrue(retry.waitForExistence(timeout: 10), "Injected pre-import failure must offer exact rotation retry")
+        retainScreenshot(app, as: "Failed first video rotation: source-owned retry")
+
+        app.buttons["Back to gallery"].tap()
+        let grid = app.scrollViews["photo-grid"]
+        let tiles = grid.descendants(matching: .any).matching(identifier: "grid-item")
+        let photo = tiles.matching(NSPredicate(format: "label BEGINSWITH %@", "Photo,")).firstMatch
+        XCTAssertTrue(photo.waitForExistence(timeout: 5))
+        photo.tap()
+        XCTAssertFalse(retry.exists, "Another asset must never offer the failed video's retry")
+        rotate.tap()
+        let stop = app.buttons["media-copy-stop"]
+        XCTAssertTrue(stop.waitForExistence(timeout: 10), "Second asset is held, never imported")
+        stop.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["media-copy-stopped"].waitForExistence(timeout: 5))
+
+        app.buttons["Back to gallery"].tap()
+        let video = tiles.matching(NSPredicate(format: "label BEGINSWITH %@", "Video,")).firstMatch
+        XCTAssertTrue(video.waitForExistence(timeout: 5))
+        video.tap()
+        XCTAssertEqual(try currentSyntheticMedia(in: app), identity)
+        XCTAssertTrue(retry.waitForExistence(timeout: 5), "Other copy status must not erase the failed video's receipt")
+        retry.tap()
+        XCTAssertTrue(stop.waitForExistence(timeout: 10), "Explicit retry is held, never imported")
+        stop.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["media-copy-stopped"].waitForExistence(timeout: 5))
+        XCTAssertFalse(retry.exists, "Stopping clears only this source's retry")
+        let canvas = app.descendants(matching: .any)["review-canvas"]
+        XCTAssertEqual(canvas.value as? String, "Original orientation")
+        XCTAssertEqual(app.buttons["queue"].value as? String, queueCount)
+        XCTAssertFalse(app.descendants(matching: .any)["media-copy-saved"].exists)
+        retainScreenshot(app, as: "Previously failed rotation: exact retry safely stopped")
+    }
+
+    @MainActor
     func testStoppingVideoCopyDoesNotChangeOriginal() throws {
         try requireDisposablePhotosFixture()
         continueAfterFailure = false

@@ -121,6 +121,12 @@ struct ReviewQuickRotation<Snapshot> {
         }
     }
 
+    struct Failure {
+        let intent: Intent
+        let message: String
+        let retryable: Bool
+    }
+
     private struct Claim {
         let id: UInt64
         let turns: Int
@@ -133,6 +139,7 @@ struct ReviewQuickRotation<Snapshot> {
         var inFlight: Claim?
         var deadline: Duration?
         var order: UInt64 = 0
+        var failure: Failure?
     }
 
     private var entries: [String: Entry] = [:]
@@ -141,8 +148,35 @@ struct ReviewQuickRotation<Snapshot> {
     func previewTurns(for fingerprint: String) -> Int { entries[fingerprint]?.turns ?? 0 }
     var nextDeadline: Duration? { entries.values.compactMap(\.deadline).min() }
 
+    func failure(for fingerprint: String) -> Failure? { entries[fingerprint]?.failure }
+
+    /// Ordinary dismissal is never evidence that a potentially submitted copy
+    /// did not exist.
+    mutating func dismissFailure(for fingerprint: String) {
+        guard var entry = entries[fingerprint], entry.failure?.retryable == true else { return }
+        entry.failure = nil
+        entries[fingerprint] = entry
+    }
+
+    /// The user checks Photos explicitly before resolving an uncertain receipt.
+    /// Neither choice schedules new work.
+    mutating func resolveUncertain(_ intent: Intent, copyFound: Bool) {
+        guard var entry = entries[intent.fingerprint], let failure = entry.failure, !failure.retryable,
+              failure.intent.matches(intent) else { return }
+        if copyFound {
+            entry.lastSavedTurns = intent.turns
+            entry.turns = intent.turns
+        }
+        order &+= 1
+        entry.order = order
+        entry.failure = nil
+        entries[intent.fingerprint] = entry
+    }
+
     mutating func tap(_ fingerprint: String, snapshot: Snapshot, at now: Duration) {
         var entry = entries[fingerprint] ?? Entry(snapshot: snapshot)
+        guard entry.failure?.retryable != false else { return }
+        entry.failure = nil
         order &+= 1
         entry.order = order
         entry.turns = (entry.turns + 1) % 4
@@ -150,7 +184,9 @@ struct ReviewQuickRotation<Snapshot> {
         entry.deadline = alreadyHandled ? nil : now + Self.delay
         entries[fingerprint] = entry
         // Retain every pending source. An older settled preview can fall back to its original.
-        let settled = entries.filter { $0.value.deadline == nil && $0.value.inFlight == nil }
+        let settled = entries.filter {
+            $0.value.deadline == nil && $0.value.inFlight == nil && $0.value.failure == nil
+        }
             .sorted { $0.value.order > $1.value.order }
         for (fingerprint, _) in settled.dropFirst(32) { entries.removeValue(forKey: fingerprint) }
     }
@@ -158,7 +194,7 @@ struct ReviewQuickRotation<Snapshot> {
     func canRetry(_ intent: Intent) -> Bool {
         guard let entry = entries[intent.fingerprint] else { return false }
         return entry.inFlight == nil && entry.deadline == nil && entry.order == intent.claim
-            && entry.turns == entry.lastSavedTurns && intent.turns != entry.lastSavedTurns
+            && entry.failure?.retryable != false && entry.turns == entry.lastSavedTurns && intent.turns != entry.lastSavedTurns
     }
 
     @discardableResult
@@ -167,6 +203,7 @@ struct ReviewQuickRotation<Snapshot> {
         order &+= 1
         entry.order = order
         entry.turns = intent.turns
+        entry.failure = nil
         entry.deadline = now
         entries[intent.fingerprint] = entry
         return true
@@ -174,7 +211,8 @@ struct ReviewQuickRotation<Snapshot> {
 
     mutating func takeDue(at now: Duration) -> Intent? {
         let due = entries.compactMap { key, entry -> (String, Duration, UInt64)? in
-            guard entry.inFlight == nil, let deadline = entry.deadline, deadline <= now else { return nil }
+            guard entry.inFlight == nil, entry.failure?.retryable != false,
+                  let deadline = entry.deadline, deadline <= now else { return nil }
             return (key, deadline, entry.order)
         }.min { left, right in
             left.1 == right.1 ? left.2 < right.2 : left.1 < right.1
@@ -194,21 +232,32 @@ struct ReviewQuickRotation<Snapshot> {
         entry.order = order
         entry.inFlight = nil
         entry.deadline = nil
+        entry.failure = nil
         entry.turns = entry.lastSavedTurns
         entries[intent.fingerprint] = entry
     }
 
-    mutating func complete(_ intent: Intent, saved: Bool) {
+    mutating func complete(_ intent: Intent, saved: Bool, failure: Failure? = nil) {
         guard var entry = entries[intent.fingerprint], entry.inFlight?.id == intent.claim else { return }
         entry.inFlight = nil
         if saved {
+            entry.failure = nil
             entry.lastSavedTurns = intent.turns
             // A newer burst landing on the angle that just succeeded needs no second copy.
             if entry.turns == intent.turns { entry.deadline = nil }
+        } else if let failure, failure.intent.matches(intent), !failure.retryable {
+            // PhotoKit may already own the requested copy. Do not start a later
+            // automatic burst of this same source until the user checks Photos.
+            entry.failure = failure
+            entry.deadline = nil
+            entry.turns = entry.lastSavedTurns
         } else if entry.deadline == nil && entry.turns == intent.turns {
             // The preview was never copied. Restore the last confirmed state so
             // another deliberate tap can retry without rotating to a different angle.
             entry.turns = entry.lastSavedTurns
+            if let failure, failure.intent.matches(intent), entry.order == intent.claim {
+                entry.failure = failure
+            }
         }
         entries[intent.fingerprint] = entry
     }
@@ -247,6 +296,9 @@ final class ReviewMediaCopyJob: ObservableObject {
     private(set) var preImportRetryAllowed = false
     private(set) var didSubmitToPhotos = false
     private(set) var sourceUnavailable = false
+    #if DEBUG && targetEnvironment(simulator)
+    private var injectedFirstCopyFailure = false
+    #endif
 
     typealias Save = @MainActor (PHAsset, URL, @MainActor () -> Void) async throws -> Void
 
@@ -292,6 +344,12 @@ final class ReviewMediaCopyJob: ObservableObject {
                 try Task.checkCancellation()
                 try FileManager.default.createDirectory(at: scratch, withIntermediateDirectories: false)
                 #if DEBUG && targetEnvironment(simulator)
+                if ProcessInfo.processInfo.environment["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] == "1",
+                   ProcessInfo.processInfo.environment["SWIPE_GALLERY_TEST_FAIL_FIRST_COPY"] == "1",
+                   !injectedFirstCopyFailure {
+                    injectedFirstCopyFailure = true
+                    throw NSError(domain: NSCocoaErrorDomain, code: CocoaError.Code.fileWriteOutOfSpace.rawValue)
+                }
                 if ProcessInfo.processInfo.environment["SWIPE_GALLERY_TEST_HOLD_COPY"] == "1" {
                     // Cancel is the only success path for this held fixture.
                     // Expiry fails closed, never falling into rendering/import.

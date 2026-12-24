@@ -105,7 +105,6 @@ struct GalleryView: View {
     @State private var transformSelection = ReviewMediaTransform()
     @State private var draftLifecycle = ReviewTransformDraftLifecycle()
     @State private var quickRotation = ReviewQuickRotation<PHAsset>()
-    @State private var failedQuickRotation: ReviewQuickRotation<PHAsset>.Intent?
     @State private var rotationWake: Task<Void, Never>?
     @State private var rotationClockOrigin = ContinuousClock().now
     @State private var transformPreviewReady = false
@@ -277,54 +276,72 @@ struct GalleryView: View {
     private func openSample() { inlineMode = .bestShot(.sample) }
 
     @ViewBuilder private var copyStatus: some View {
-        switch mediaCopyJob.status {
-        case .idle: EmptyView()
-        case .rendering, .stopping, .addingToPhotos:
-            let canStop = mediaCopyJob.status == .rendering
-            let progressTitle: LocalizedStringKey = canStop ? "Making a copy…"
-                : mediaCopyJob.status == .stopping ? "Stopping copy…" : "Adding copy to Photos…"
-            HStack(spacing: 8) {
-                ProgressView().tint(GalleryTheme.ink).accessibilityHidden(true)
-                Text(progressTitle).font(.footnote.weight(.medium))
-                Spacer(minLength: 4)
-                if canStop {
-                    Button(action: mediaCopyJob.stopBeforeImport) {
-                        Text("Stop copy").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        if let failure = visibleRotationFailure {
+            // The currently viewed asset owns this receipt, not the last job.
+            VStack(alignment: .leading, spacing: 2) {
+                Text(failure.message).font(.footnote).foregroundStyle(GalleryTheme.delete)
+                HStack {
+                    if failure.retryable {
+                        if let intent = visibleRotationRetry {
+                            Button("Retry rotation") { retryQuickRotation(intent) }
+                                .frame(minHeight: 44)
+                                .accessibilityIdentifier("media-rotation-retry")
+                        }
+                        Spacer(minLength: 4)
+                        Button("Dismiss") { dismissRotationFailure(failure) }
+                            .frame(minHeight: 44)
+                    } else {
+                        Button("Copy found") { resolveRotationReceipt(failure, copyFound: true) }
+                            .frame(minHeight: 44)
+                            .accessibilityIdentifier("media-rotation-copy-found")
+                        Spacer(minLength: 4)
+                        Button("No copy found") { resolveRotationReceipt(failure, copyFound: false) }
+                            .frame(minHeight: 44)
+                            .accessibilityIdentifier("media-rotation-no-copy-found")
                     }
-                    .accessibilityIdentifier("media-copy-stop")
                 }
             }
-            .padding(.horizontal, 12).padding(.vertical, canStop ? 0 : 7)
+            .padding(.horizontal, 12).padding(.vertical, 4)
             .galleryPlate(in: RoundedRectangle(cornerRadius: 8), fill: GalleryTheme.surface)
             .padding(.horizontal, 16)
-            .accessibilityIdentifier("media-copy-in-progress")
-            .allowsHitTesting(canStop)
-        case .saved:
-            copyReceipt("Copy saved to Photos", symbol: "checkmark.circle.fill", tint: GalleryTheme.keep,
-                        identifier: "media-copy-saved", status: .saved)
-        case .stopped:
-            copyReceipt("Copy stopped", symbol: "stop.circle", tint: GalleryTheme.ink,
-                        identifier: "media-copy-stopped", status: .stopped)
-        case .failed(let error):
-            if let intent = visibleRotationRetry {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(error).font(.footnote).foregroundStyle(GalleryTheme.delete)
-                    HStack {
-                        Button("Retry rotation") { retryQuickRotation(intent) }
-                            .frame(minHeight: 44)
-                            .accessibilityIdentifier("media-rotation-retry")
-                        Spacer(minLength: 4)
-                        Button("Dismiss", action: dismissCopyStatus).frame(minHeight: 44)
+            .accessibilityIdentifier("media-copy-error")
+        } else {
+            switch mediaCopyJob.status {
+            case .idle: EmptyView()
+            case .rendering, .stopping, .addingToPhotos:
+                let canStop = mediaCopyJob.status == .rendering
+                let progressTitle: LocalizedStringKey = canStop ? "Making a copy…"
+                    : mediaCopyJob.status == .stopping ? "Stopping copy…" : "Adding copy to Photos…"
+                HStack(spacing: 8) {
+                    ProgressView().tint(GalleryTheme.ink).accessibilityHidden(true)
+                    Text(progressTitle).font(.footnote.weight(.medium))
+                    Spacer(minLength: 4)
+                    if canStop {
+                        Button(action: mediaCopyJob.stopBeforeImport) {
+                            Text("Stop copy").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                        }
+                        .accessibilityIdentifier("media-copy-stop")
                     }
                 }
+                .padding(.horizontal, 12).padding(.vertical, canStop ? 0 : 7)
+                .galleryPlate(in: RoundedRectangle(cornerRadius: 8), fill: GalleryTheme.surface)
                 .padding(.horizontal, 16)
-                .accessibilityIdentifier("media-copy-error")
-            } else {
+                .accessibilityIdentifier("media-copy-in-progress")
+                .allowsHitTesting(canStop)
+            case .saved:
+                copyReceipt("Copy saved to Photos", symbol: "checkmark.circle.fill", tint: GalleryTheme.keep,
+                            identifier: "media-copy-saved", status: .saved)
+            case .stopped:
+                copyReceipt("Copy stopped", symbol: "stop.circle", tint: GalleryTheme.ink,
+                            identifier: "media-copy-stopped", status: .stopped)
+            case .failed(let error):
                 HStack(spacing: 8) {
                     Text(error).font(.footnote).foregroundStyle(GalleryTheme.delete)
                     Spacer(minLength: 4)
                     Button("Dismiss", action: dismissCopyStatus).frame(minHeight: 44)
                 }
+                .padding(.horizontal, 12).padding(.vertical, 4)
+                .galleryPlate(in: RoundedRectangle(cornerRadius: 8), fill: GalleryTheme.surface)
                 .padding(.horizontal, 16)
                 .accessibilityIdentifier("media-copy-error")
             }
@@ -828,12 +845,31 @@ struct GalleryView: View {
 
     private var rotationNow: Duration { rotationClockOrigin.duration(to: ContinuousClock().now) }
 
+    private var visibleRotationFailure: ReviewQuickRotation<PHAsset>.Failure? {
+        guard !mediaCopyJob.isActive, !store.working, crop == nil, inlineMode == nil,
+              let fingerprint = displayedAsset?.fingerprint,
+              let failure = quickRotation.failure(for: fingerprint),
+              failure.intent.snapshot.fingerprint == fingerprint else { return nil }
+        return failure
+    }
+
     private var visibleRotationRetry: ReviewQuickRotation<PHAsset>.Intent? {
-        guard let intent = failedQuickRotation, mediaCopyJob.preImportRetryAllowed,
-              !mediaCopyJob.isActive, !store.working, crop == nil, inlineMode == nil,
-              displayedAsset?.fingerprint == intent.snapshot.fingerprint,
-              quickRotation.canRetry(intent) else { return nil }
-        return intent
+        guard let failure = visibleRotationFailure, failure.retryable,
+              displayedAsset?.fingerprint == failure.intent.snapshot.fingerprint,
+              quickRotation.canRetry(failure.intent) else { return nil }
+        return failure.intent
+    }
+
+    private func dismissRotationFailure(_ failure: ReviewQuickRotation<PHAsset>.Failure) {
+        guard let visible = visibleRotationFailure, visible.retryable, visible.intent.matches(failure.intent) else { return }
+        quickRotation.dismissFailure(for: failure.intent.snapshot.fingerprint)
+        dismissCopyStatus()
+    }
+
+    private func resolveRotationReceipt(_ failure: ReviewQuickRotation<PHAsset>.Failure, copyFound: Bool) {
+        guard let visible = visibleRotationFailure, !visible.retryable, visible.intent.matches(failure.intent) else { return }
+        quickRotation.resolveUncertain(failure.intent, copyFound: copyFound)
+        dismissCopyStatus()
     }
 
     private func retryQuickRotation(_ intent: ReviewQuickRotation<PHAsset>.Intent) {
@@ -844,7 +880,6 @@ struct GalleryView: View {
     }
 
     private func dismissCopyStatus() {
-        failedQuickRotation = nil
         mediaCopyJob.dismissStatus()
     }
 
@@ -856,7 +891,7 @@ struct GalleryView: View {
         guard !store.working, crop == nil, inlineMode == nil, asset.supportsTransformCopy,
               displayedAsset?.fingerprint == asset.fingerprint else { return }
         // Only the rendered angle changes now. No route or dock state is mutated.
-        failedQuickRotation = nil
+        // An uncertain copy stays blocked by the source ledger until explicitly checked.
         quickRotation.tap(asset.fingerprint, snapshot: asset, at: rotationNow)
         scheduleQuickRotation()
     }
@@ -877,7 +912,6 @@ struct GalleryView: View {
                 scheduleQuickRotation()
                 return
             }
-            failedQuickRotation = nil
             let original = intent.snapshot
             var edit = ReviewMediaTransform()
             for _ in 0..<intent.turns { edit.rotateClockwise() }
@@ -887,10 +921,16 @@ struct GalleryView: View {
             }, verifySource: store.verifyTransformSource, save: saveAssetCopy, finished: { saved in
                 if mediaCopyJob.status == .stopped || mediaCopyJob.sourceUnavailable {
                     quickRotation.cancel(intent)
-                    failedQuickRotation = nil
                 } else {
-                    quickRotation.complete(intent, saved: saved)
-                    failedQuickRotation = !saved && mediaCopyJob.preImportRetryAllowed && quickRotation.canRetry(intent) ? intent : nil
+                    if !saved, case .failed(let message) = mediaCopyJob.status,
+                       mediaCopyJob.preImportRetryAllowed || mediaCopyJob.didSubmitToPhotos {
+                        let failure = ReviewQuickRotation<PHAsset>.Failure(
+                            intent: intent, message: message, retryable: mediaCopyJob.preImportRetryAllowed
+                        )
+                        quickRotation.complete(intent, saved: false, failure: failure)
+                    } else {
+                        quickRotation.complete(intent, saved: saved)
+                    }
                 }
                 scheduleQuickRotation()
             })
@@ -932,7 +972,6 @@ struct GalleryView: View {
             return
         }
         guard !store.working, asset.supportsTransformCopy else { return }
-        failedQuickRotation = nil
         transformSelection = ReviewMediaTransform()
         transformPreviewReady = false
         animate { inlineMode = .transform(ReviewMediaEditRequest(asset: asset, enteringCrop: enteringCrop)) }
@@ -1299,7 +1338,6 @@ struct GalleryView: View {
             showBatchRating = false
             rotationWake?.cancel()
             rotationWake = nil
-            failedQuickRotation = nil
             quickRotation = ReviewQuickRotation<PHAsset>()
             mediaCopyJob.stopBeforeImport()
             batch = nil

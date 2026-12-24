@@ -35,6 +35,7 @@ jobs:
           "$RUNNER_TEMP/copy-check"
           python3 scripts/check-review-quick-rotate-contract.py
           python3 scripts/check-explicit-rotation-retry.py
+          python3 scripts/check-source-rotation-recovery.py
           xcrun swiftc SwipeGallery/ReviewMediaCopyJob.swift scripts/check-review-quick-rotate.swift -o "$RUNNER_TEMP/rotate-check"
           "$RUNNER_TEMP/rotate-check"
           python3 scripts/check-video-crop-viewport.py
