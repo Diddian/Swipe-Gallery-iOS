@@ -9,6 +9,19 @@ struct BestShotRegression {
             count += 1
         }
         let ids = ["a", "b", "c"]
+        let local = BestShotPreviewPlan(ids: ids, loaded: [])
+        check(local.missing == ids, "first attempt requests exact bounded group")
+        check(BestShotPreviewPlan(ids: ids, loaded: ["b", "foreign"]).missing == ["a", "c"],
+              "retry requests only missing original IDs in stable order")
+        check(BestShotPreviewPlan(ids: ids, loaded: ["a", "b", "foreign"]).missing == ["c"],
+              "same count with foreign preview does not authorize commit")
+        check(BestShotPreviewPlan(ids: ids, loaded: Set(ids)).missing.isEmpty, "successful recovery allows review")
+        for mask in 0..<8 {
+            let loaded = Set(ids.enumerated().filter { mask & (1 << $0.offset) != 0 }.map { $0.element })
+            let plan = BestShotPreviewPlan(ids: ids, loaded: loaded)
+            check(Set(plan.missing).isDisjoint(with: loaded) && Set(plan.missing).union(loaded) == Set(ids),
+                  "partial preview plans never repeat loaded IDs or expand group")
+        }
         check(BestShotSelection(ids: ["a"]) == nil, "single photo excluded")
         check(BestShotSelection(ids: ["a", "b", "a"]) == nil, "duplicate rejected")
         check(BestShotSelection(ids: (0..<14).map(String.init)) == nil, "comparison does not expand similarity bound")

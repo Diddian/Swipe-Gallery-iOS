@@ -34,6 +34,7 @@ struct BestShotView: View {
     @State private var review: BestShotDecision?
     @State private var previews: [String: UIImage] = [:]
     @State private var loading = false
+    @State private var previewAttempt = 0
     @State private var sampleFinished = false
     @State private var error: String?
 
@@ -45,7 +46,11 @@ struct BestShotView: View {
         _selection = State(initialValue: selection)
     }
 
-    private var ready: Bool { source.isSample || previews.count == selection.ids.count }
+    private func plan(loaded: Set<String>) -> BestShotPreviewPlan {
+        BestShotPreviewPlan(ids: selection.ids, loaded: loaded)
+    }
+    private var missingCount: Int { plan(loaded: Set(previews.keys)).missing.count }
+    private var ready: Bool { source.isSample || plan(loaded: Set(previews.keys)).missing.isEmpty }
     private var canChoose: Bool { source.isSample || previews[selection.currentID] != nil }
 
     var body: some View {
@@ -69,14 +74,19 @@ struct BestShotView: View {
         .background(GalleryTheme.canvas)
         .foregroundStyle(GalleryTheme.ink)
         .accessibilityIdentifier("inline-best-shot")
-        .task {
+        .task(id: previewAttempt) {
             guard case .library(let assets) = source else { return }
+            let attempt = previewAttempt
+            let missing = Set(plan(loaded: Set(previews.keys)).missing)
+            guard !missing.isEmpty else { return }
             loading = true
-            defer { loading = false }
-            for asset in assets {
-                if Task.isCancelled { return }
-                let image = await PhotosMedia.image(asset, edge: 900, download: false)
-                if !Task.isCancelled { previews[asset.localIdentifier] = image }
+            defer { if previewAttempt == attempt { loading = false } }
+            for asset in assets where missing.contains(asset.localIdentifier) {
+                guard !Task.isCancelled, previewAttempt == attempt else { return }
+                // The first pass is local-only. Only the explicit retry below authorizes iCloud access.
+                let image = await PhotosMedia.image(asset, edge: 900, download: attempt > 0)
+                guard !Task.isCancelled, previewAttempt == attempt else { return }
+                if let image { previews[asset.localIdentifier] = image }
             }
         }
     }
@@ -100,11 +110,31 @@ struct BestShotView: View {
             .frame(maxHeight: .infinity)
             .background(Color.black.opacity(0.35))
             filmstrip
-            VStack(spacing: 8) {
+            VStack(spacing: 6) {
                 if !ready {
-                    if loading { ProgressView("Loading photos").font(.footnote) }
-                    else { Text("Some previews aren’t on this device. No choices can be saved.")
-                        .font(.footnote).foregroundStyle(GalleryTheme.secondary) }
+                    if loading {
+                        ProgressView(value: Double(selection.ids.count - missingCount), total: Double(selection.ids.count)) {
+                            Text("Loading photos")
+                        } currentValueLabel: {
+                            Text("\(selection.ids.count - missingCount) of \(selection.ids.count)")
+                                .monospacedDigit()
+                        }
+                        .font(.footnote)
+                        .accessibilityIdentifier("best-shot-preview-progress")
+                    } else {
+                        Text("\(missingCount) of \(selection.ids.count) previews unavailable. May download from iCloud.")
+                            .font(.footnote).foregroundStyle(GalleryTheme.secondary)
+                            .multilineTextAlignment(.center)
+                        Button {
+                            guard !loading, missingCount > 0 else { return }
+                            loading = true
+                            previewAttempt &+= 1
+                        } label: {
+                            Text("Load missing photos").frame(minHeight: 44)
+                        }
+                        .buttonStyle(.bordered)
+                        .accessibilityIdentifier("best-shot-load-missing")
+                    }
                 }
             }
             .padding(.horizontal, 16)

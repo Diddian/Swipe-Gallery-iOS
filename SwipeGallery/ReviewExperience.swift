@@ -239,6 +239,17 @@ struct QueueUnavailableIntent: Identifiable {
     }
 }
 
+/// A preview attempt never expands the immutable comparison group.
+struct BestShotPreviewPlan {
+    let ids: [String]
+    let missing: [String]
+
+    init(ids: [String], loaded: Set<String>) {
+        self.ids = ids
+        missing = ids.filter { !loaded.contains($0) }
+    }
+}
+
 /// Only the inspected suggestion group can be compared or entered into a decision.
 struct BestShotSelection {
     let ids: [String]

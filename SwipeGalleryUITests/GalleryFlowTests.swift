@@ -25,6 +25,8 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["inline-review-title"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.staticTexts["inline-review-title"].label, "Sample burst")
         XCTAssertFalse(app.navigationBars["Sample burst"].exists, "Best Shot is inline")
+        XCTAssertFalse(app.buttons["best-shot-load-missing"].exists, "Sample never requests a PhotoKit preview")
+        XCTAssertFalse(app.progressIndicators["best-shot-preview-progress"].exists)
         let review = app.buttons["best-shot-review"]
         XCTAssertFalse(review.isEnabled)
         let previous = app.buttons["best-shot-previous"]
