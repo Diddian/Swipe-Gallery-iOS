@@ -574,6 +574,13 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         refresh()
     }
 
+    func accessibleQueueDeletionIntent() -> QueueDeletionIntent? {
+        let permission = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        guard canRead, !working, permission == .authorized || permission == .limited else { return nil }
+        let pending = ledger.pending
+        return QueueDeletionIntent.accessible(pending: pending, accessible: find(pending).map(\.localIdentifier))
+    }
+
     func emptyQueue(expectedIDs: Set<String>) async {
         guard !working, !ledger.pending.isEmpty, let archive else { return }
         let requestIDs = ledger.pending

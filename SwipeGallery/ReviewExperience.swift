@@ -211,6 +211,15 @@ struct QueueDeletionIntent: Identifiable {
         self.ids = Set(ids)
     }
 
+    /// One policy for both completion and the explicit queue review. A partial
+    /// authorized view must never present an actionable deletion confirmation.
+    static func accessible(pending: [String], accessible: [String]) -> Self? {
+        let requested = Set(pending), visible = Set(accessible)
+        guard !requested.isEmpty, requested.count == pending.count,
+              visible.count == accessible.count, requested == visible else { return nil }
+        return Self(ids: pending)
+    }
+
     static func matches(_ requested: Set<String>, current: [String]) -> Bool {
         !requested.isEmpty && requested == Set(current)
     }

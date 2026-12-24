@@ -747,7 +747,14 @@ struct GalleryView: View {
 
     private func promptToDeleteReviewedItems() {
         guard !store.ledger.pending.isEmpty, !store.working else { return }
-        deletionIntent = QueueDeletionIntent(ids: store.ledger.pending)
+        if let intent = store.accessibleQueueDeletionIntent() {
+            deletionIntent = intent
+        } else {
+            // The queue is the recovery surface for hidden or missing items.
+            // Never open a confirmation that this account cannot complete.
+            deletionIntent = nil
+            sheet = .queue
+        }
     }
 
     private func openBestShot() {
@@ -1472,6 +1479,7 @@ private struct GallerySheetView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var unavailableCleanup: QueueUnavailableIntent?
     @State private var deletionIntent: QueueDeletionIntent?
+    @State private var deletionPreflightFailed = false
     @State private var copiedLog = false
 
     var body: some View {
@@ -1511,6 +1519,11 @@ private struct GallerySheetView: View {
                                        description: Text("Left swipes and Delete add items here."))
             } else {
                 Section {
+                    if deletionPreflightFailed {
+                        Text("The queue or Photos access changed. Review available items before deleting.")
+                            .foregroundStyle(GalleryTheme.secondary)
+                            .accessibilityIdentifier("queue-delete-preflight-feedback")
+                    }
                     ForEach(accessible, id: \.localIdentifier) { asset in
                         HStack {
                             AssetThumbnail(asset: asset).frame(width: 48, height: 48)
@@ -1553,7 +1566,8 @@ private struct GallerySheetView: View {
             if !accessible.isEmpty {
                 GalleryCompletionAction(title: "Review deletion of \(accessible.count)",
                                         symbol: "trash", tint: GalleryTheme.delete) {
-                    deletionIntent = QueueDeletionIntent(ids: accessible.map(\.localIdentifier))
+                    deletionIntent = store.accessibleQueueDeletionIntent()
+                    deletionPreflightFailed = deletionIntent == nil
                 }
                 .disabled(store.working || unavailable > 0)
                 .frame(maxWidth: 280)

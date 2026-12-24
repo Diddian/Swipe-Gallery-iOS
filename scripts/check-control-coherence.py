@@ -20,7 +20,7 @@ checks = {
     "one press language with reduced-motion support":
         "struct GalleryPressStyle" in ui and ".animation(reduceMotion ? nil : " in ui,
     "deletion remains explicitly gated":
-        "action: promptToDeleteReviewedItems" in empty and "deletionIntent = QueueDeletionIntent(" in app,
+        "action: promptToDeleteReviewedItems" in empty and "store.accessibleQueueDeletionIntent()" in app and "deletionIntent = intent" in app,
 }
 for name, passes in checks.items():
     if not passes:
