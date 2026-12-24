@@ -124,6 +124,25 @@ struct GalleryView: View {
         }
     }
 
+    @State private var fadePicking = false
+    @State private var fadeAssets: [PHAsset] = []
+    @State private var fadePresented = false
+
+    private func pickFadeAsset(_ asset: PHAsset) {
+        guard fadePicking, asset.mediaType == .image, !store.working else { return }
+        if let index = fadeAssets.firstIndex(where: { $0.localIdentifier == asset.localIdentifier }) {
+            fadeAssets.remove(at: index)
+        } else if fadeAssets.count < 2 {
+            fadeAssets.append(asset)
+        }
+    }
+
+    private func cancelFade() {
+        fadePresented = false
+        fadePicking = false
+        fadeAssets = []
+    }
+
     private var showsActions: Bool {
         !showingBestShot && (route == .grid ? selection != nil : displayedAsset != nil)
     }
@@ -166,6 +185,11 @@ struct GalleryView: View {
 
     var body: some View {
         completionContent
+            .fullScreenCover(isPresented: $fadePresented, onDismiss: cancelFade) {
+                if fadeAssets.count == 2 {
+                    FadeComparisonScreen(first: fadeAssets[0], second: fadeAssets[1])
+                }
+            }
             .sheet(item: $sheet) { route in
                 if route == .settings {
                     GallerySettingsView(showSwipeGuide: swipeGuidePreference) {
@@ -226,8 +250,10 @@ struct GalleryView: View {
             if case .bestShot(let source) = inlineMode {
                 inlineBestShot(source)
             } else if route == .grid {
-                PhotoGrid(library: store.library, decisions: store.ledger.decisions, selection: displayedSelection,
-                          activate: activateGridItem, select: selectGridItem, dragSelection: handleDraggedGridSelection, scrollAnchor: $scrollAnchor,
+                PhotoGrid(library: store.library, decisions: store.ledger.decisions, selection: fadePicking ? Set(fadeAssets.map(\.localIdentifier)) : displayedSelection,
+                          activate: { asset in if fadePicking { pickFadeAsset(asset) } else { activateGridItem(asset) } },
+                          select: { asset in if fadePicking { pickFadeAsset(asset) } else { selectGridItem(asset) } },
+                          dragSelection: { event, source in if !fadePicking { handleDraggedGridSelection(event, source: source) } }, scrollAnchor: $scrollAnchor,
                           motion: reduceMotion ? nil : mediaMotion, matchedAssetID: matchedAssetID)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .disabled(store.working)
@@ -241,7 +267,12 @@ struct GalleryView: View {
                 emptyState
             }
 
-            if showsActions {
+            if fadePicking {
+                Button("Compare A and B") { fadePresented = true }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(fadeAssets.count != 2)
+                    .accessibilityIdentifier("start-fade-comparison")
+            } else if showsActions {
                 footer
                     .transition(dockTransition)
             } else if showsNavigation {
@@ -591,7 +622,7 @@ struct GalleryView: View {
                 Spacer(minLength: 4)
                 headerTextButton("Done", action: openGrid)
             } else if route == .grid {
-                Text(displayedSelection.map { "\($0.count) selected" } ?? "Gallery")
+                Text(fadePicking ? (fadeAssets.isEmpty ? "Choose photo A" : fadeAssets.count == 1 ? "Choose photo B" : "Compare photos") : (displayedSelection.map { "\($0.count) selected" } ?? "Gallery"))
                     .font(.title2.weight(.bold).monospacedDigit())
                     .accessibilityIdentifier("gallery-selection-count")
                     .tracking(-0.45)
@@ -599,7 +630,18 @@ struct GalleryView: View {
                     .lineLimit(1)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 4)
-                if selection == nil {
+                if fadePicking {
+                    headerTextButton("Cancel", action: cancelFade)
+                } else if selection == nil {
+                    Button {
+                        fadeAssets = []
+                        fadePicking = true
+                    } label: {
+                        FadeBlendIcon().stroke(lineWidth: 1.8).frame(width: 24, height: 24)
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                    .accessibilityLabel("Blend photos")
+                    .accessibilityIdentifier("open-fade-comparison")
                     headerTextButton("Select") { animate { selectionPreview.invalidate(); selection = [] } }
                         .disabled(store.library?.count == 0)
                 } else {
@@ -1442,6 +1484,7 @@ struct GalleryView: View {
 
     private func reconcileLibrary() {
         if !store.canRead {
+            cancelFade()
             if case .bestShot(.library) = inlineMode { closeInlineMode() }
             if case .transform = inlineMode { closeInlineMode() }
             if route == .kept { saveKeptReviewCheckpoint(nil) }
@@ -1655,6 +1698,94 @@ private struct GallerySheetView: View {
             } else if !store.ledger.history.isEmpty {
                 ContentUnavailableView("Photos access required", systemImage: "lock")
             }
+        }
+    }
+}
+
+
+private struct FadeBlendIcon: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let d = min(rect.width, rect.height) * 0.65
+        path.addEllipse(in: CGRect(x: rect.minX + 1, y: rect.midY - d / 2, width: d, height: d))
+        path.addEllipse(in: CGRect(x: rect.maxX - d - 1, y: rect.midY - d / 2, width: d, height: d))
+        return path
+    }
+}
+
+private struct FadeComparisonScreen: View {
+    let first: PHAsset
+    let second: PHAsset
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("fadeComparisonDemoSeen") private var demoSeen = false
+    @State private var a: UIImage?
+    @State private var b: UIImage?
+    @State private var failed = false
+    @State private var demo = false
+    @GestureState private var held = false
+    @State private var accessibleOverlay = false
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            GeometryReader { geometry in
+                ZStack {
+                    if let a {
+                        Image(uiImage: a).resizable().scaledToFit()
+                    }
+                    if let b {
+                        Image(uiImage: b).resizable().scaledToFit()
+                            .opacity(scenePhase == .active && (held || demo || accessibleOverlay) ? 1 : 0)
+                    }
+                }
+                .frame(width: geometry.size.width, height: geometry.size.height)
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: held || demo || accessibleOverlay)
+            }
+            if failed {
+                Text("Unable to load both photos.").foregroundStyle(.white)
+            } else if a == nil || b == nil {
+                ProgressView().tint(.white)
+            }
+            VStack {
+                HStack {
+                    Spacer()
+                    Button("Done") { dismiss() }.padding(16)
+                }
+                Spacer()
+                if a != nil && b != nil {
+                    FadeBlendIcon().stroke(lineWidth: 2)
+                        .frame(width: 28, height: 28)
+                        .frame(width: 64, height: 64)
+                        .background(.white.opacity(0.18), in: Circle())
+                        .contentShape(Circle())
+                        .gesture(DragGesture(minimumDistance: 0).updating($held) { _, state, _ in state = true })
+                        .accessibilityLabel("Hold to blend photos")
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityAction { accessibleOverlay.toggle() }
+                        .accessibilityIdentifier("hold-fade")
+                    Text("Hold to blend").font(.caption).padding(.bottom, 12)
+                }
+            }
+            .foregroundStyle(.white)
+        }
+        .task {
+            a = await PhotosMedia.image(first, edge: 2400, download: true)
+            b = await PhotosMedia.image(second, edge: 2400, download: true)
+            guard !Task.isCancelled else { return }
+            failed = a == nil || b == nil
+            guard !failed, !demoSeen, scenePhase == .active else { return }
+            demoSeen = true
+            guard !reduceMotion else { return }
+            try? await Task.sleep(for: .milliseconds(500))
+            guard !Task.isCancelled, scenePhase == .active else { return }
+            demo = true
+            try? await Task.sleep(for: .milliseconds(700))
+            demo = false
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { demo = false; accessibleOverlay = false }
         }
     }
 }
