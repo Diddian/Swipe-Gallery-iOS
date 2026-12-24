@@ -2,7 +2,8 @@ import XCTest
 
 final class GalleryFlowTests: XCTestCase {
     @MainActor
-    func testSampleBurstWorksWithoutGrantingPhotosAndLeavesQueueUnchanged() {
+    func testSampleBurstWorksWithoutGrantingPhotosAndLeavesQueueUnchanged() throws {
+        try requireDisposablePhotosFixture()
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launch()
@@ -61,7 +62,8 @@ final class GalleryFlowTests: XCTestCase {
 
 
     @MainActor
-    func testPhotoPracticeUsesSwipesAndDoesNotTouchReviewQueue() {
+    func testPhotoPracticeUsesSwipesAndDoesNotTouchReviewQueue() throws {
+        try requireDisposablePhotosFixture()
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launch()
@@ -95,9 +97,7 @@ final class GalleryFlowTests: XCTestCase {
 
     @MainActor
     func testQuickRotateKeepsReviewDockAndCanvasOnDisposableMedia() throws {
-        guard ProcessInfo.processInfo.environment["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] == "1" else {
-            throw XCTSkip("Use a disposable Photos library; this test saves a rotated copy")
-        }
+        try requireDisposablePhotosFixture()
         let app = XCUIApplication()
         app.launch()
         let media = app.descendants(matching: .any)["media"]
@@ -119,10 +119,13 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertFalse(app.buttons["save-media-copy"].exists, "Quick rotate does not enter the crop dock")
         media.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         XCTAssertEqual(queue.value as? String, queueBefore, "Navigation during settlement has no queue effect")
+        XCTAssertTrue(app.descendants(matching: .any)["media-copy-saved"].waitForExistence(timeout: 20),
+                      "Quick rotation must confirm the copy before the next fixture begins")
     }
 
     @MainActor
     func testGalleryDragSelectsAcrossRowAndKeepsExistingSelection() throws {
+        try requireDisposablePhotosFixture()
         let app = XCUIApplication()
         app.launch()
         let open = app.buttons["open-grid"]
@@ -835,7 +838,8 @@ final class GalleryFlowTests: XCTestCase {
     }
 
     @MainActor
-    func testReviewAndReturn() {
+    func testReviewAndReturn() throws {
+        try requireDisposablePhotosFixture()
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launch()
@@ -1000,12 +1004,12 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertEqual(ratio.value as? String, "Lock ratio")
         ratio.tap()
         XCTAssertEqual(ratio.value as? String, "Freeform")
-        XCTAssertEqual(template.value as? String, "3:2")
+        XCTAssertEqual(template.value as? String, "Freeform; next preset 5:4")
         let resize = app.descendants(matching: .any)["crop-freeform-handle"].firstMatch
         XCTAssertTrue(resize.exists)
         ratio.tap()
         XCTAssertEqual(ratio.value as? String, "Original")
-        XCTAssertEqual(template.value as? String, "3:2")
+        XCTAssertEqual(template.value as? String, "Original; next preset 5:4")
         XCTAssertFalse(resize.exists)
         ratio.tap()
         XCTAssertEqual(ratio.value as? String, "Lock ratio")

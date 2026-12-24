@@ -14,7 +14,7 @@ before, _, photos = crop.partition("try await PHPhotoLibrary.shared().performCha
 first = before.partition("preflight-rejected")[2].partition("#endif")[0]
 second = before.partition("interrupt-before-dispatch")[2].partition("#endif")[0]
 checks = {
-    "runner creates one disposable simulator, not an actual or existing device": "simctl create" in runner and 'simctl delete "$uuid"' in runner and "Never pass a phone" in runner,
+    "runner creates only disposable simulators, not an actual or existing device": "simctl create" in runner and 'simctl delete "$uuid"' in runner and "Never pass a phone" in runner,
     "both test faults compile only inside debug simulator": before.count("#if DEBUG && targetEnvironment(simulator)") == 2,
     "both faults require explicit disposable Photos flag": before.count('fixture["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] == "1"') == 2,
     "both faults can only divert before any PhotoKit write": bool(photos) and "throw CocoaError(.fileWriteUnknown)" in first and "return false" in second,
@@ -32,7 +32,10 @@ checks = {
     "only newly generated simulator fixture media is involved":
         "try requireDisposablePhotosFixture()" in case and "openSyntheticStillAndCrop" in case and 'targetEnvironment(simulator)' in ui,
     "new named fixture is required last and cannot be skipped for pass":
-        f"fixture_test StillCropReceipt {method}" in runner and "fixture-ui=10 passed, 0 failed, 0 skipped" in runner and
+        f"fixture_test StillCropReceipt {method}" in runner and
+        "ui_count=10" in runner and "fixture-ui=%s passed, 0 failed, 0 skipped" in runner and
+        "close_simulator" in runner.partition(f"fixture_test StillCropReceipt {method}")[2].partition("new_simulator sample")[0] and
+        'expect_ui_count "$name" 1' in runner and
         "MOCK_CROP_RECEIPT_SKIP" in mock and 'self.assertNotIn("fixture-ui=", receipt)' in mock,
 }
 for name,x in checks.items(): print(("PASS " if x else "FAIL ") + name)
