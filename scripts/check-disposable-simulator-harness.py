@@ -23,11 +23,24 @@ if name == "uname":
 elif name == "git":
     if args[0] == "rev-parse": print("a" * 40)
     elif os.environ.get("MOCK_DIRTY"): print("?? untracked")
+elif name == "rm":
+    if os.environ.get("MOCK_ASSERT_NO_RECEIPT_AT_DELETE"):
+        receipt = pathlib.Path(os.environ["TMPDIR"]) / "result/receipt.txt"
+        assert "fixture-ui=" not in receipt.read_text(), "Completion receipt was written before scratch cleanup"
+    if os.environ.get("MOCK_FAIL_SCRATCH_CLEANUP"):
+        sys.exit(87)
+    os.execv("/bin/rm", ["/bin/rm"] + args)
 elif name == "python3":
     if args and args[0] == "-": os.execv(os.environ["MOCK_PYTHON"], [os.environ["MOCK_PYTHON"]] + args)
 elif name == "xcrun":
     if args[:2] == ["simctl", "create"]:
         print(os.environ["MOCK_UDID"])
+    elif args[:2] == ["simctl", "delete"]:
+        if os.environ.get("MOCK_ASSERT_NO_RECEIPT_AT_DELETE"):
+            receipt = pathlib.Path(os.environ["TMPDIR"]) / "result/receipt.txt"
+            assert "fixture-ui=" not in receipt.read_text(), "Completion receipt was written before cleanup"
+        if os.environ.get("MOCK_FAIL_DELETE"):
+            sys.exit(86)
     elif args[:2] == ["simctl", "addmedia"]:
         assert len(args[3:]) == 73 and all(pathlib.Path(f).exists() for f in args[3:])
     elif args[:2] == ["simctl", "get_app_container"]:
@@ -75,13 +88,14 @@ class HarnessContracts(unittest.TestCase):
             temp = Path(temp)
             binpath = temp / "bin"
             binpath.mkdir()
-            for name in ("uname", "git", "python3", "xcrun", "xcodebuild"):
+            for name in ("uname", "git", "python3", "xcrun", "xcodebuild", "rm"):
                 script = binpath / name
                 script.write_text("#!" + sys.executable + "\n" + MOCK)
                 script.chmod(0o755)
             environment = dict(os.environ, PATH=str(binpath) + os.pathsep + os.environ["PATH"],
                                MOCK_LOG=str(temp / "argv.jsonl"), MOCK_PYTHON=sys.executable,
-                               MOCK_UDID=UID, TMPDIR=str(temp), **flags)
+                               MOCK_UDID=UID, TMPDIR=str(temp))
+            environment.update(flags)
             proc = subprocess.run(["bash", str(RUNNER), str(temp / "result")],
                                   text=True, capture_output=True, env=environment)
             self.assertEqual(proc.returncode, status, proc.stdout + proc.stderr)
@@ -98,6 +112,31 @@ class HarnessContracts(unittest.TestCase):
                                "terminate", "get_app_container", "privacy", "terminate", "privacy", "shutdown", "delete"])
         self.assertTrue(all(call[3] == UID for call in calls[1:]))
         self.assertIn("fixture-ui=10 passed, 0 failed, 0 skipped", receipt)
+
+    def test_success_receipt_is_not_written_before_delete(self):
+        calls, receipt = self.invoke(MOCK_ASSERT_NO_RECEIPT_AT_DELETE="1")
+        self.assertEqual(calls[-1], ["xcrun", "simctl", "delete", UID])
+        self.assertEqual(receipt.count("fixture-ui=10 passed, 0 failed, 0 skipped"), 1)
+
+    def test_failed_cleanup_blocks_success_receipt(self):
+        calls, receipt = self.invoke(status=1, MOCK_FAIL_DELETE="1")
+        self.assertEqual(calls[-1], ["xcrun", "simctl", "delete", UID])
+        self.assertNotIn("fixture-ui=", receipt)
+
+    def test_scratch_cleanup_failure_blocks_success_receipt(self):
+        calls, receipt = self.invoke(status=1, MOCK_FAIL_SCRATCH_CLEANUP="1")
+        self.assertEqual(calls[-1], ["xcrun", "simctl", "delete", UID])
+        self.assertNotIn("fixture-ui=", receipt)
+
+    def test_build_failure_preserves_cause_when_cleanup_also_fails(self):
+        calls, receipt = self.invoke(status=85, MOCK_FAIL_BUILD="1", MOCK_FAIL_DELETE="1")
+        self.assertEqual(calls[-1], ["xcrun", "simctl", "delete", UID])
+        self.assertNotIn("fixture-ui=", receipt)
+
+    def test_invalid_simulator_id_never_reaches_mutating_actions(self):
+        calls, receipt = self.invoke(status=65, MOCK_UDID="booted")
+        self.assertEqual([call[2] for call in calls], ["create"])
+        self.assertNotIn("fixture-ui=", receipt)
 
     def test_skip_is_nonpass_and_lifecycle_still_cleans_up(self):
         calls, receipt = self.invoke(status=1, MOCK_SKIP="1")
