@@ -111,6 +111,7 @@ struct GalleryView: View {
     @State private var sheet: GallerySheet?
     @State private var deletionIntent: QueueDeletionIntent?
     @State private var matchedAssetID: String?
+    @State private var reviewPresentation = ReviewPresentationReceipt()
     @State private var browseArrival: (fingerprint: String, direction: ReviewBrowseDirection)?
     @Namespace private var mediaMotion
 
@@ -465,6 +466,18 @@ struct GalleryView: View {
         })
     }
 
+    private func presentationKey(for asset: PHAsset, practiceOnly: Bool) -> String {
+        "\(route):\(asset.fingerprint):\(practiceOnly)"
+    }
+
+    private func canDecideDisplayedAsset(_ asset: PHAsset, practiceOnly: Bool) -> Bool {
+        guard !store.working, route != .grid, crop == nil, inlineMode == nil,
+              displayedAsset?.fingerprint == asset.fingerprint else { return false }
+        if practiceOnly && coachActive { return true }
+        return !coachActive && !practiceOnly
+            && reviewPresentation.isVisible(presentationKey: presentationKey(for: asset, practiceOnly: false))
+    }
+
     private func card(for asset: PHAsset) -> some View {
         let photoCrop: ReviewCropBinding? = crop.flatMap { snapshot in
             guard snapshot.acceptsSource(assetID: asset.localIdentifier, fingerprint: asset.fingerprint) else { return nil }
@@ -472,6 +485,7 @@ struct GalleryView: View {
                                      prepared: cropPreparationBinding(for: snapshot.sessionID))
         }
         let practiceOnly = coachActive
+        let presentedKey = presentationKey(for: asset, practiceOnly: practiceOnly)
         let canCrop = asset.supportsCrop || (asset.mediaType == .video && asset.supportsTransformCopy)
         let canCompare = route == .review && comparison.count >= 2 && !coachActive
         let previewSession = transformRequest?.sessionID
@@ -501,7 +515,16 @@ struct GalleryView: View {
                                  transformRequest?.asset.fingerprint == asset.fingerprint {
                                   transformPreviewReady = ready
                               }
-                          }, disabled: store.working,
+                          }, disabled: store.working, practiceOnly: practiceOnly,
+                          onPresentationAppeared: { token, visible in
+                              guard displayedAsset?.fingerprint == asset.fingerprint,
+                                    presentationKey(for: asset, practiceOnly: coachActive) == presentedKey else { return }
+                              reviewPresentation.begin(presentationKey: presentedKey, token: token, visible: visible)
+                          },
+                          onPresentationChanged: { token, visible in
+                              reviewPresentation.publish(presentationKey: presentedKey, token: token, visible: visible)
+                          },
+                          onPresentationDeparted: { token in reviewPresentation.end(token: token) },
                           stars: practiceOnly ? practiceRating : store.ledger.ratings[asset.localIdentifier, default: 0],
                           panel: $panel, crop: canCrop ? { beginCrop(asset) } : nil,
                           transformCopy: asset.supportsTransformCopy ? { rotateImmediately(asset) } : nil,
@@ -513,9 +536,9 @@ struct GalleryView: View {
                           decide: { action, image in submit(action, asset: asset, image: image, practiceOnly: practiceOnly) },
                           rate: { stars in
                               if practiceOnly || coachActive { practiceRating = stars }
-                              else { store.rate(stars, for: [asset.localIdentifier]) }
+                              else if canDecideDisplayedAsset(asset, practiceOnly: false) { store.rate(stars, for: [asset.localIdentifier]) }
                           })
-            .id(asset.fingerprint + (practiceOnly ? ":coach" : ":review"))
+            .id(presentedKey)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .padding(.horizontal, 6)
     }
@@ -815,11 +838,13 @@ struct GalleryView: View {
 
     @ViewBuilder private func actions(for asset: PHAsset) -> some View {
         let practiceOnly = coachActive
+        let canDecide = canDecideDisplayedAsset(asset, practiceOnly: practiceOnly)
         let canUndo = practiceOnly ? coachProgress.hasKept || coachProgress.hasQueued : store.canReturnLastDecision
         ReviewDockButton(symbol: "xmark", title: "Delete", identifier: "delete", style: .delete,
                          accessibilityTitle: "Queue for deletion") {
             submit(.queued, asset: asset, practiceOnly: practiceOnly)
         }
+        .disabled(!canDecide)
         ReviewDockButton(symbol: "arrow.uturn.backward", title: "Return", identifier: "undo",
                          accessibilityTitle: !practiceOnly && store.canUndoBestShotGroup ? "Return Best Shot group" : "Return last item") {
             if practiceOnly {
@@ -836,9 +861,11 @@ struct GalleryView: View {
                          identifier: "rate", style: .favourite) {
             animate { panel = panel == .rating ? .none : .rating }
         }
+        .disabled(!canDecide)
         ReviewDockButton(symbol: "checkmark", title: "Keep", identifier: "keep", style: .keep) {
             submit(.kept, asset: asset, practiceOnly: practiceOnly)
         }
+        .disabled(!canDecide)
     }
 
     @ViewBuilder private func cropActions(for asset: PHAsset) -> some View {
@@ -1157,6 +1184,7 @@ struct GalleryView: View {
             else { showPractice("Queued in practice", icon: "arrow.left") }
             return
         }
+        guard canDecideDisplayedAsset(asset, practiceOnly: false) else { return }
         if route == .kept {
             guard !store.working, keptPass?.current?.localIdentifier == asset.localIdentifier else { return }
             let id = asset.localIdentifier

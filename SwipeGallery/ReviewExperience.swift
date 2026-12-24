@@ -43,6 +43,33 @@ struct QueueDeletionReceipt: Equatable, Identifiable {
     }
 }
 
+/// A mounted, exact review source is the only owner of its visible-media receipt.
+struct ReviewPresentationReceipt {
+    private var key: String?
+    private var owner: UUID?
+    private var visible = false
+
+    mutating func begin(presentationKey: String, token: UUID, visible: Bool) {
+        key = presentationKey
+        owner = token
+        self.visible = visible
+    }
+
+    mutating func publish(presentationKey: String, token: UUID, visible: Bool) {
+        guard key == presentationKey, owner == token else { return }
+        self.visible = visible
+    }
+
+    mutating func end(token: UUID) {
+        guard owner == token else { return }
+        key = nil
+        owner = nil
+        visible = false
+    }
+
+    func isVisible(presentationKey: String) -> Bool { key == presentationKey && visible }
+}
+
 /// A second pass holds only positions in an ephemeral, already-filtered snapshot.
 /// Advancing, replacing stale display data or leaving does not touch the ledger.
 struct KeptReviewPass<Item> {

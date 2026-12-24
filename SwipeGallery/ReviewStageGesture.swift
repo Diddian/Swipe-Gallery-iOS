@@ -9,9 +9,13 @@ import UIKit
 /// Keeps every single-finger action from publishing once the touch sequence includes a pinch.
 struct ReviewTouchRun {
     private(set) var pinched = false
+    private(set) var reviewReadyAtStart = false
 
-    mutating func begin(activeContacts: Int, newContacts: Int) {
-        if activeContacts == 0 { pinched = false }
+    mutating func begin(activeContacts: Int, newContacts: Int, reviewReady: Bool = true) {
+        if activeContacts == 0 {
+            pinched = false
+            reviewReadyAtStart = reviewReady
+        }
         if activeContacts + newContacts > 1 { pinched = true }
     }
 
@@ -82,6 +86,7 @@ struct ReviewZoomViewport: Equatable {
 struct ReviewStageGesture: UIViewRepresentable {
     let disabled: Bool
     let zoomed: Bool
+    let decisionAvailable: Bool
     let tap: (CGPoint) -> Void
     let hold: () -> Void
     let pinch: (CGFloat, CGPoint) -> Void
@@ -132,7 +137,7 @@ struct ReviewStageGesture: UIViewRepresentable {
         init(_ parent: ReviewStageGesture) { self.parent = parent }
 
         func onTouchStart(_ existing: Int, _ joined: Int) {
-            run.begin(activeContacts: existing, newContacts: joined)
+            run.begin(activeContacts: existing, newContacts: joined, reviewReady: parent.decisionAvailable)
             if run.pinched { parent.reviewDrag(.zero) }
         }
 
@@ -175,11 +180,13 @@ struct ReviewStageGesture: UIViewRepresentable {
             case .began, .changed:
                 if panStartedZoomed {
                     parent.pan(CGSize(width: translation.x - priorPan.x, height: translation.y - priorPan.y))
-                } else if run.acceptsSingleFingerAction(zoomed: parent.zoomed) {
+                } else if run.reviewReadyAtStart, parent.decisionAvailable,
+                          run.acceptsSingleFingerAction(zoomed: parent.zoomed) {
                     parent.reviewDrag(dragged)
                 }
             case .ended:
-                if !panStartedZoomed && run.acceptsSingleFingerAction(zoomed: parent.zoomed) {
+                if !panStartedZoomed, run.reviewReadyAtStart, parent.decisionAvailable,
+                   run.acceptsSingleFingerAction(zoomed: parent.zoomed) {
                     let velocity = recognizer.velocity(in: recognizer.view)
                     let prediction = CGSize(width: dragged.width + velocity.x * 0.16,
                                             height: dragged.height + velocity.y * 0.16)

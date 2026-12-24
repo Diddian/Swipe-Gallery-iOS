@@ -412,10 +412,25 @@ final class GalleryFlowTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["SWIPE_GALLERY_TEST_HOLD_VIDEO"] = "1"
+        app.launchEnvironment["SWIPE_GALLERY_TEST_HOLD_BLANK_VIDEO"] = "1"
         app.launch()
         openSyntheticVideo(in: app)
+        let blankRelease = app.buttons["qa-release-synthetic-poster"]
+        XCTAssertTrue(blankRelease.waitForExistence(timeout: 10))
+        let blankQueueCount = app.buttons["queue"].value as? String
+        for id in ["delete", "keep", "rate"] {
+            XCTAssertFalse(app.buttons[id].isEnabled, "An unseen source must not be decided: \(id)")
+        }
+        let blankMedia = app.descendants(matching: .any)["media"]
+        blankMedia.swipeLeft()
+        blankMedia.swipeRight()
+        XCTAssertTrue(blankRelease.exists)
+        XCTAssertEqual(app.buttons["queue"].value as? String, blankQueueCount)
+        retainScreenshot(app, as: "Blank video: review decisions unavailable")
+        blankRelease.tap()
         let release = app.buttons["qa-release-synthetic-video"]
         XCTAssertTrue(release.waitForExistence(timeout: 10), "A fixture video thumbnail must actually be visible before measurement")
+        for id in ["delete", "keep", "rate"] { waitUntilEnabled(app.buttons[id]) }
         let canvas = app.descendants(matching: .any)["review-canvas"]
         XCTAssertTrue(canvas.exists)
         let initial = canvas.frame

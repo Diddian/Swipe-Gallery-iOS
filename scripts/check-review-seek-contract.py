@@ -32,7 +32,7 @@ contracts = {
         and 'videoTimeline(player).frame(maxWidth: .infinity)' in card
         and card.index('id: "video-playback"') < card.index("videoTimeline(player)") < card.index('id: "video-mute"'),
     "the same review card is fingerprint-scoped for every video entry point":
-        "return ReviewCard(asset: asset" in app and '.id(asset.fingerprint + (practiceOnly ? ":coach" : ":review"))' in app,
+        "return ReviewCard(asset: asset" in app and '.id(presentedKey)' in app and 'presentationKey(for: asset, practiceOnly: practiceOnly)' in app and '\\(route):\\(asset.fingerprint):\\(practiceOnly)' in app,
 }
 for name, passed in contracts.items():
     if not passed:

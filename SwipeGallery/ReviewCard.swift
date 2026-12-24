@@ -39,6 +39,10 @@ struct ReviewCard: View {
     let quickRotationTurns: Int
     let onPreviewReady: (Bool) -> Void
     let disabled: Bool
+    let practiceOnly: Bool
+    let onPresentationAppeared: (UUID, Bool) -> Void
+    let onPresentationChanged: (UUID, Bool) -> Void
+    let onPresentationDeparted: (UUID) -> Void
     let stars: Int
     @Binding var panel: CardPanel
     let crop: (() -> Void)?
@@ -55,6 +59,7 @@ struct ReviewCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @State private var offset: CGFloat = 0
+    @State private var presentationToken = UUID()
     @State private var browseArrived = false
     @State private var zoom = ReviewZoomViewport()
     @State private var photo: UIImage?
@@ -76,6 +81,11 @@ struct ReviewCard: View {
 
     #if DEBUG && targetEnvironment(simulator)
     @State private var simulatorVideoReleased = false
+    @State private var simulatorBlankReleased = false
+    private var simulatorHoldsBlankVideo: Bool {
+        simulatorHoldsVideo && !simulatorBlankReleased
+            && ProcessInfo.processInfo.environment["SWIPE_GALLERY_TEST_HOLD_BLANK_VIDEO"] == "1"
+    }
     private var simulatorHoldsVideo: Bool {
         asset.mediaType == .video && !simulatorVideoReleased
             && ProcessInfo.processInfo.environment["SWIPE_GALLERY_TEST_HOLD_VIDEO"] == "1"
@@ -86,6 +96,7 @@ struct ReviewCard: View {
 
     private var editing: Bool { cropEdit != nil || photoCropWaitingToReload || transformEdit != nil }
     private var hasVisibleMedia: Bool { photo != nil || player != nil || loadingPreview != nil }
+    private var canDecideMedia: Bool { !disabled && !editing && (practiceOnly || hasVisibleMedia) }
     private var arrivalOffset: CGFloat {
         browseArrived ? 0 : GalleryMotion.arrivalOffset(for: browseDirection, reduceMotion: reduceMotion)
     }
@@ -107,7 +118,13 @@ struct ReviewCard: View {
         }
         #if DEBUG && targetEnvironment(simulator)
         .overlay(alignment: .topLeading) {
-            if simulatorHoldsVideo && loadingPreview != nil {
+            if simulatorHoldsBlankVideo {
+                Button("Release synthetic poster") {
+                    simulatorBlankReleased = true
+                    reload += 1
+                }
+                .accessibilityIdentifier("qa-release-synthetic-poster")
+            } else if simulatorHoldsVideo && loadingPreview != nil {
                 Button("Release synthetic video") {
                     simulatorVideoReleased = true
                     reload += 1
@@ -117,7 +134,9 @@ struct ReviewCard: View {
         }
         #endif
         .task(id: reload) { await load() }
+        .onAppear { onPresentationAppeared(presentationToken, hasVisibleMedia) }
         .onChange(of: hasVisibleMedia, initial: true) { _, visible in
+            onPresentationChanged(presentationToken, visible)
             guard visible, !browseArrived else { return }
             withAnimation(reduceMotion || browseDirection == nil ? nil : .easeOut(duration: GalleryMotion.quickFadeSeconds)) {
                 browseArrived = true
@@ -143,6 +162,7 @@ struct ReviewCard: View {
             if let player { updatePlayback(player) }
         }
         .onDisappear {
+            onPresentationDeparted(presentationToken)
             seekQueue.reset()
             scrubTime = nil
             player?.currentItem?.cancelPendingSeeks()
@@ -242,7 +262,7 @@ struct ReviewCard: View {
     }
 
     private func gestureSurface(_ viewport: CGSize) -> some View {
-        let surface = ReviewStageGesture(disabled: disabled || editing, zoomed: zoom.isZoomed, tap: { location in
+        let surface = ReviewStageGesture(disabled: disabled || editing, zoomed: zoom.isZoomed, decisionAvailable: canDecideMedia, tap: { location in
             if let direction = ReviewBrowseDirection.at(x: location.x, width: viewport.width) { navigate(direction) }
         }, hold: presentGrid, pinch: { factor, location in
             guard hasVisibleMedia else { return }
@@ -250,13 +270,16 @@ struct ReviewCard: View {
         }, pan: { delta in
             zoom = zoom.panned(by: delta, in: viewport, media: zoomMediaSize)
         }, reviewDrag: { change in
+            guard canDecideMedia else { offset = 0; return }
             offset = ReviewSwipePolicy.displayOffset(x: change.width, y: change.height)
         }, reviewEnd: { change, prediction in
+            guard canDecideMedia else { return }
             guard let direction = ReviewSwipePolicy.direction(width: viewport.width,
                 x: change.width, y: change.height, predictedX: prediction.width, predictedY: prediction.height) else { return }
             decide(direction == .right ? .kept : .queued, photo)
         })
-        let level = Double(zoom.scale).formatted(.percent.precision(.fractionLength(0)))
+        let level = hasVisibleMedia ? Double(zoom.scale).formatted(.percent.precision(.fractionLength(0)))
+            : (loadingFailed ? String(localized: "Media unavailable") : String(localized: "Loading media"))
         let described = surface
             .onChange(of: viewport) { _, size in
                 guard !editing else { return }
@@ -278,8 +301,12 @@ struct ReviewCard: View {
             .accessibilityAction(named: Text("Zoom in")) { changeZoom(by: 1.5, viewport: viewport) }
             .accessibilityAction(named: Text("Zoom out")) { changeZoom(by: 1 / 1.5, viewport: viewport) }
             .accessibilityAction(named: Text("Reset zoom")) { resetZoom() }
-            .accessibilityAction(named: Text("Keep")) { if !disabled { decide(.kept, photo) } }
-            .accessibilityAction(named: Text("Queue for deletion")) { if !disabled { decide(.queued, photo) } }
+            .accessibilityActions {
+                if canDecideMedia {
+                    Button("Keep") { if canDecideMedia { decide(.kept, photo) } }
+                    Button("Queue for deletion") { if canDecideMedia { decide(.queued, photo) } }
+                }
+            }
     }
 
     private var zoomMediaSize: CGSize {
@@ -709,6 +736,7 @@ struct ReviewCard: View {
     private func load() async {
         details = asset.details
         #if DEBUG && targetEnvironment(simulator)
+        if simulatorHoldsBlankVideo { return }
         if simulatorHoldsVideo {
             let frame = await PhotosMedia.image(asset, edge: 560, download: false, fast: true)
             if !Task.isCancelled { loadingPreview = frame }

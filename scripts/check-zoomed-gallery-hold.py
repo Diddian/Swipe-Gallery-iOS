@@ -14,7 +14,7 @@ checks = {
         "var acceptsGalleryHold: Bool { !pinched }" in gesture and "run.acceptsGalleryHold" in hold and "!zoomed" not in hold and "parent.zoomed" not in hold,
     "only a stationary completed recognizer passes and no inline edit": "recognizer.state == .ended, !parent.disabled" in hold and
         "hold.allowableMovement = 11" in gesture and "guard !disabled, !editing" in present and "disabled: disabled || editing" in card,
-    "new clean touch restores hold but a second contact invalidates it": "if activeContacts == 0 { pinched = false }" in gesture and
+    "new clean touch restores hold but a second contact invalidates it": "pinched = false" in gesture.partition("if activeContacts == 0 {")[2].partition("}")[0] and
         "if activeContacts + newContacts > 1 { pinched = true }" in gesture and "run.cancelReviewActions()" in gesture and "run.acceptsGalleryHold" in hold,
     "edge taps and delete/keep swipe retain the separate zoom guard":
         gesture.count("run.acceptsSingleFingerAction(zoomed: parent.zoomed)") >= 3 and

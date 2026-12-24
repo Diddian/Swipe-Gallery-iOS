@@ -26,6 +26,25 @@ struct ReviewExperienceRegression {
         reversePractice.record(.right)
         check(reversePractice.isComplete, "practice directions can be learned in either order")
 
+        var presentation = ReviewPresentationReceipt()
+        let first = UUID(), second = UUID(), third = UUID()
+        check(!presentation.isVisible(presentationKey: "card:a"), "unmounted source cannot be reviewed")
+        presentation.begin(presentationKey: "card:a", token: first, visible: false)
+        check(!presentation.isVisible(presentationKey: "card:a"), "blank source blocked")
+        presentation.publish(presentationKey: "card:a", token: first, visible: true)
+        check(presentation.isVisible(presentationKey: "card:a"), "real source poster allows decisions")
+        check(!presentation.isVisible(presentationKey: "review:a"), "same asset different route cannot reuse receipt")
+        presentation.begin(presentationKey: "card:b", token: second, visible: false)
+        presentation.publish(presentationKey: "card:a", token: first, visible: true)
+        check(!presentation.isVisible(presentationKey: "card:b"), "old thumbnail cannot authorize next blank source")
+        presentation.begin(presentationKey: "card:b", token: third, visible: true)
+        presentation.end(token: second)
+        check(presentation.isVisible(presentationKey: "card:b"), "stale teardown cannot disable replacement")
+        presentation.publish(presentationKey: "card:b", token: second, visible: false)
+        check(presentation.isVisible(presentationKey: "card:b"), "stale same-key update cannot disable replacement")
+        presentation.end(token: third)
+        check(!presentation.isVisible(presentationKey: "card:b"), "leaving stage invalidates exact receipt")
+
         func receipt(_ count: Int, _ confirmed: Bool, _ saved: Bool, _ remaining: Int) -> QueueDeletionReceipt? {
             QueueDeletionReceipt.cleared(requested: count, photosConfirmed: confirmed,
                                          journalSaved: saved, remaining: remaining)

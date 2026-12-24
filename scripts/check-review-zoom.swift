@@ -65,6 +65,13 @@ struct ReviewZoomRegression {
         touches.begin(activeContacts: 0, newContacts: 1)
         check(touches.acceptsGalleryHold && !touches.acceptsSingleFingerAction(zoomed: true),
               "next independent press opens Gallery without unlocking review decisions")
+        touches.begin(activeContacts: 0, newContacts: 1, reviewReady: false)
+        check(!touches.reviewReadyAtStart && touches.acceptsSingleFingerAction(zoomed: false),
+              "blank touch can browse but cannot become a review decision")
+        touches.begin(activeContacts: 1, newContacts: 0, reviewReady: true)
+        check(!touches.reviewReadyAtStart, "poster arriving during the touch does not retrospectively authorize it")
+        touches.begin(activeContacts: 0, newContacts: 1, reviewReady: true)
+        check(touches.reviewReadyAtStart, "a new touch after poster arrival is review-ready")
         print("PASS \(count) viewport and touch-arbitration checks")
     }
 }
