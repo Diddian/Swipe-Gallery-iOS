@@ -20,26 +20,6 @@ enum CropRatio: String, CaseIterable {
     }
 }
 
-enum CropFrameMode: CaseIterable {
-    case locked, freeform, original
-
-    var label: String {
-        switch self {
-        case .locked: "Lock ratio"
-        case .freeform: "Freeform"
-        case .original: "Original"
-        }
-    }
-
-    var next: Self {
-        switch self {
-        case .locked: .freeform
-        case .freeform: .original
-        case .original: .locked
-        }
-    }
-}
-
 struct CropPlacement: Equatable {
     var ratio: CropRatio = .twoThree
     var mode: CropFrameMode = .locked

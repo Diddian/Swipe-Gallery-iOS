@@ -52,15 +52,15 @@ native() {
   "$scratch/native/$name"
 }
 {
-  native crop SwipeGallery/CropSession.swift SwipeGallery/ReviewStageGesture.swift scripts/check-crop-session.swift
-  native guide SwipeGallery/CropSession.swift SwipeGallery/ReviewStageGesture.swift scripts/check-review-crop-guide.swift
+  native crop SwipeGallery/CropFrameMode.swift SwipeGallery/CropSession.swift SwipeGallery/ReviewStageGesture.swift scripts/check-crop-session.swift
+  native guide SwipeGallery/CropFrameMode.swift SwipeGallery/CropSession.swift SwipeGallery/ReviewStageGesture.swift scripts/check-review-crop-guide.swift
   native copy SwipeGallery/ReviewMediaCopyJob.swift scripts/check-review-copy-failure.swift
   native rotate SwipeGallery/ReviewMediaCopyJob.swift scripts/check-review-quick-rotate.swift
   native zoom SwipeGallery/ReviewStageGesture.swift scripts/check-review-zoom.swift
   native experience SwipeGallery/ReviewExperience.swift SwipeGallery/ReviewLedger.swift SwipeGallery/ReviewSwipePolicy.swift scripts/check-review-experience.swift
   native drag SwipeGallery/GalleryDragSelection.swift scripts/check-gallery-drag-selection.swift
   native seek SwipeGallery/ReviewSwipePolicy.swift SwipeGallery/ReviewExperience.swift scripts/check-review-seek.swift
-  native crop-draft SwipeGallery/ReviewMediaTransform.swift scripts/check-video-crop-draft.swift
+  native crop-draft SwipeGallery/CropFrameMode.swift SwipeGallery/ReviewMediaTransform.swift scripts/check-video-crop-draft.swift
 } | tee "$output/native.log"
 
 uuid="$(xcrun simctl create "SwipeGallery QA ${branch_sha:0:8} $$" "$type" "$runtime")"

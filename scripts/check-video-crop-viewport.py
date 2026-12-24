@@ -19,7 +19,7 @@ class VideoCropViewportTest(unittest.TestCase):
         renderer = (APP / "ReviewMediaRenderer.swift").read_text()
         self.assertIn("func composition(for selection: ReviewMediaTransform)", renderer)
         self.assertIn("session.videoComposition = try composition(for: selection)", renderer)
-        self.assertIn("edit.hasChanges ? try prepared.source.composition(for: edit) : nil", card)
+        self.assertIn("previewEdit.hasChanges ? try prepared.source.composition(for: previewEdit) : nil", card)
         self.assertIn("prepared.demand == demand, demand.itemID == ObjectIdentifier(item)", card)
         self.assertNotIn("ReviewZoomViewport", renderer)
 

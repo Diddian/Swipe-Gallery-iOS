@@ -450,6 +450,21 @@ struct GalleryView: View {
         return request.enteringCrop && asset.mediaType == .video && request.asset.fingerprint == asset.fingerprint
     }
 
+    private func canChangeVideoCrop(session: UUID?, asset: PHAsset) -> Bool {
+        guard let session, transformRequest?.sessionID == session,
+              transformRequest?.asset.fingerprint == asset.fingerprint else { return false }
+        return videoCropEditing(asset) && !store.working && !mediaCopyJob.isActive && !transformCopyBlocked(for: asset)
+    }
+
+    private func transformBinding(for request: ReviewMediaEditRequest) -> Binding<ReviewMediaTransform> {
+        Binding(get: { transformSelection }, set: { updated in
+            guard transformRequest?.sessionID == request.sessionID,
+                  transformRequest?.asset.fingerprint == request.asset.fingerprint,
+                  !mediaCopyJob.isActive, !transformCopyBlocked(for: request.asset) else { return }
+            transformSelection = updated
+        })
+    }
+
     private func card(for asset: PHAsset) -> some View {
         let photoCrop: ReviewCropBinding? = crop.flatMap { snapshot in
             guard snapshot.acceptsSource(assetID: asset.localIdentifier, fingerprint: asset.fingerprint) else { return nil }
@@ -466,8 +481,18 @@ struct GalleryView: View {
                           photoCropFeedback: crop.flatMap { cropFeedback(for: $0) },
                           transformEdit: previewSession == nil ? nil : transformSelection,
                           transformSessionID: previewSession,
-                          onCycleVideoTemplate: videoCropEditing(asset) ? { transformSelection.cycleFraming() } : nil,
-                          onRotateVideoCrop: videoCropEditing(asset) ? { transformSelection.rotateClockwise() } : nil,
+                          onCycleVideoTemplate: videoCropEditing(asset) ? {
+                              guard canChangeVideoCrop(session: previewSession, asset: asset) else { return }
+                              transformSelection.cycleFraming()
+                          } : nil,
+                          onRotateVideoCrop: videoCropEditing(asset) ? {
+                              guard canChangeVideoCrop(session: previewSession, asset: asset) else { return }
+                              transformSelection.rotateClockwise()
+                          } : nil,
+                          onVideoFreeform: videoCropEditing(asset) ? { rect in
+                              guard canChangeVideoCrop(session: previewSession, asset: asset) else { return }
+                              transformSelection.setFreeformRect(rect)
+                          } : nil,
                           videoCropReady: transformPreviewReady && !mediaCopyJob.isActive && !transformCopyBlocked(for: asset),
                           transformCopyBlocked: transformCopyBlocked(for: asset),
                           quickRotationTurns: quickRotation.previewTurns(for: asset.fingerprint),
@@ -743,7 +768,7 @@ struct GalleryView: View {
                                       copyBusy: mediaCopyJob.isActive,
                                       ownCopyBusy: draftLifecycle.active?.session == request.sessionID,
                                       submissionUncertain: draftLifecycle.isBlocked(attempt) || store.transformCopyReceipts?.receipt(for: request.asset.fingerprint) != nil,
-                                      selection: $transformSelection) { asset, source, edit in
+                                      selection: transformBinding(for: request)) { asset, source, edit in
                         startTransformCopy(request: request, asset: asset, source: source, edit: edit)
                     }
                     .id(request.sessionID)

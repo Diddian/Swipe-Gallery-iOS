@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 
 @main
 struct ReviewTransformDraftRegression {
@@ -54,6 +55,69 @@ struct ReviewTransformDraftRegression {
         check(!demand.owns(nil, cancelled: false) && !closed.owns(closed, cancelled: false), "cancel or close rejects success and error alike")
         check(demand == ReviewTransformPreviewDemand(sessionID: first, itemID: ObjectIdentifier(firstItem), attempt: 0, foreground: true),
               "returning with the same already prepared item doesn't require a new asset read")
+        // Mode is independent of remembered preset; freeform uses precisely
+        // the normalized frame that the export consumes.
+        let source = CGSize(width: 320, height: 240)
+        var video = ReviewMediaTransform()
+        check(video.frameMode == .original && video.templateControlLabel == "1:1" &&
+              !video.hasChanges, "initial Original is a no-op and numeric rail previews the next lock")
+        video.cycleFraming()
+        check(video.frameMode == .locked && video.templateControlLabel == "1:1" &&
+              video.cropRect(in: source, evenPixels: true) == CGRect(x: 40, y: 0, width: 240, height: 240),
+              "top rail applies center square preset")
+        video.cycleFrameMode(displaySize: source)
+        check(video.frameMode == .freeform && video.templateControlLabel == "4:5" &&
+              video.freeformRect == CGRect(x: 0.125, y: 0, width: 0.75, height: 1),
+              "bottom Freeform preserves current crop, top rail previews next template")
+        video.setFreeformRect(CGRect(x: 0.1, y: 0.2, width: 0.5, height: 0.4))
+        check(video.cropRect(in: source, evenPixels: true) == CGRect(x: 32, y: 48, width: 160, height: 96),
+              "freeform selection exports exact normalized rectangle in displayed coordinates")
+        check(video.previewPresentation.frameMode == .original && !video.previewPresentation.hasChanges &&
+              video.hasChanges && !video.isRotationOnly, "guide preview shows full source but actual free crop is an edit")
+        let canonicalPreview = video.previewPresentation
+        for index in 1...100 {
+            let width = CGFloat(index) / 200 + 0.1
+            video.setFreeformRect(CGRect(x: 0.1, y: 0.2, width: width, height: 0.4))
+            check(video.previewPresentation == canonicalPreview,
+                  "handle movement only changes guide, not player composition")
+        }
+        video.setFreeformRect(CGRect(x: 0.1, y: 0.2, width: 0.5, height: 0.4))
+        video.rotateClockwise()
+        let turned = video.freeformRect
+        check(abs(turned.minX - 0.4) < 0.000001 && abs(turned.minY - 0.1) < 0.000001 &&
+              turned.width == 0.4 && turned.height == 0.5,
+              "rotation moves selected rectangle with image")
+        check(video.videoGeometry(natural: source, preferred: .identity)?.renderedSize == CGSize(width: 96, height: 160),
+              "rotated freeform output dimensions match the guide")
+        video.cycleFrameMode(displaySize: CGSize(width: 240, height: 320))
+        check(video.frameMode == .original && video.isRotationOnly,
+              "bottom Original removes crop but retains intentional turn and fast metadata route")
+        video.cycleFrameMode(displaySize: CGSize(width: 240, height: 320))
+        check(video.frameMode == .locked && video.templateControlLabel == "1:1",
+              "mode toggle never advances remembered top template")
+        video.cycleFrameMode(displaySize: CGSize(width: 240, height: 320))
+        check(video.frameMode == .freeform && video.freeformRect == turned,
+              "returning Freeform restores user's remembered selection")
+        video.cycleFraming()
+        check(video.frameMode == .locked && video.templateControlLabel == "4:5", "top preset locks the chosen ratio directly")
+        let tiny = ReviewMediaTransform.resizedFreeform(.init(x: 0, y: 0, width: 1, height: 1),
+            corner: .bottomRight, translation: CGSize(width: -3, height: -4))
+        check(abs(tiny.width - 0.06) < 0.000001 && abs(tiny.height - 0.06) < 0.000001,
+              "edge dragging cannot shrink below safe minimum")
+        let moved = ReviewMediaTransform.movedFreeform(.init(x: 0.2, y: 0.2, width: 0.5, height: 0.5),
+                                                       translation: CGSize(width: 5, height: -5))
+        check(moved == CGRect(x: 0.5, y: 0, width: 0.5, height: 0.5),
+              "dragging crop frame stays in the source")
+        var fullFrame = ReviewMediaTransform()
+        fullFrame.cycleFrameMode(displaySize: source)
+        fullFrame.cycleFrameMode(displaySize: source)
+        fullFrame.setFreeformRect(ReviewMediaTransform.unitFrame)
+        check(!fullFrame.hasChanges, "full Freeform with no rotation is not a copy request")
+        fullFrame.rotateClockwise()
+        check(fullFrame.isRotationOnly, "full Freeform with a turn retains lossless rotate eligibility")
+        fullFrame = ReviewMediaTransform()
+        check(!fullFrame.hasChanges && fullFrame.frameMode == .original, "Reset clears rotations, crop and remembered mode")
+
         print("PASS \(passed) inline video crop lifecycle and preview ownership fixtures")
     }
 }

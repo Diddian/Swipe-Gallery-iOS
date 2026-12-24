@@ -456,6 +456,63 @@ final class GalleryFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testVideoCropModeAndTemplateStayIndependent() throws {
+        try requireDisposablePhotosFixture()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launch()
+        openSyntheticVideo(in: app)
+        let identity = try currentSyntheticMedia(in: app)
+        let queueCount = app.buttons["queue"].value as? String
+        let canvas = app.descendants(matching: .any)["review-canvas"]
+        let originalFrame = canvas.frame
+        app.buttons["crop"].tap()
+        let template = app.buttons["video-copy-ratio"]
+        let mode = app.buttons["video-crop-ratio-mode"]
+        let rotate = app.buttons["rotate-media-copy"]
+        let reset = app.buttons["reset-media-copy"]
+        let save = app.buttons["save-media-copy"]
+        waitUntilEnabled(mode)
+        waitUntilEnabled(template)
+        XCTAssertEqual(mode.value as? String, "Original")
+        XCTAssertTrue((template.value as? String)?.contains("1:1") == true)
+        XCTAssertFalse(save.isEnabled, "Original mode needs no copy")
+        mode.tap()
+        XCTAssertEqual(mode.value as? String, "Lock ratio")
+        XCTAssertEqual(template.value as? String, "1:1")
+        template.tap()
+        XCTAssertEqual(mode.value as? String, "Lock ratio")
+        XCTAssertEqual(template.value as? String, "4:5")
+        mode.tap()
+        XCTAssertEqual(mode.value as? String, "Freeform")
+        let guide = app.descendants(matching: .any)["video-freeform-crop-guide"]
+        XCTAssertTrue(guide.waitForExistence(timeout: 5))
+        let handle = app.descendants(matching: .any)["video-freeform-corner-bottomRight"]
+        XCTAssertTrue(handle.exists && handle.isHittable)
+        let before = guide.value as? String
+        let grab = handle.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.5))
+        grab.press(forDuration: 0.05, thenDragTo: grab.withOffset(CGVector(dx: -35, dy: -20)))
+        XCTAssertNotEqual(guide.value as? String, before, "Freeform handle changes the actual normalized crop")
+        retainScreenshot(app, as: "Video Freeform in the same canvas and independent dock")
+        rotate.tap()
+        XCTAssertEqual(canvas.value as? String, "90 degrees clockwise")
+        XCTAssertTrue(guide.exists)
+        mode.tap()
+        XCTAssertEqual(mode.value as? String, "Original")
+        XCTAssertFalse(guide.exists)
+        XCTAssertTrue(save.isEnabled, "Original framing retains intentional rotation")
+        reset.tap()
+        XCTAssertEqual(mode.value as? String, "Original")
+        XCTAssertFalse(save.isEnabled)
+        XCTAssertEqual(canvas.value as? String, "Original orientation")
+        app.buttons["cancel-media-copy"].tap()
+        XCTAssertFalse(mode.exists)
+        XCTAssertEqual(canvas.frame, originalFrame)
+        XCTAssertEqual(try currentSyntheticMedia(in: app), identity)
+        XCTAssertEqual(app.buttons["queue"].value as? String, queueCount)
+    }
+
+    @MainActor
     func testTransformCopyReceiptSurvivesRelaunch() throws {
         try requireDisposablePhotosFixture()
         continueAfterFailure = false

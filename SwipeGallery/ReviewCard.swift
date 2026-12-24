@@ -33,6 +33,7 @@ struct ReviewCard: View {
     let transformSessionID: UUID?
     let onCycleVideoTemplate: (() -> Void)?
     let onRotateVideoCrop: (() -> Void)?
+    let onVideoFreeform: ((CGRect) -> Void)?
     let videoCropReady: Bool
     let transformCopyBlocked: Bool
     let quickRotationTurns: Int
@@ -64,6 +65,7 @@ struct ReviewCard: View {
     @State private var previewFailureDemand: ReviewTransformPreviewDemand?
     @State private var previewAttempt = 0
     @State private var latestTransform: ReviewMediaTransform?
+    @State private var appliedVideoTransform: ReviewMediaTransform?
     @State private var muted = true
     @State private var playing = true
     @State private var scrubTime: Double?
@@ -169,6 +171,17 @@ struct ReviewCard: View {
                         .id(cropEdit.session.wrappedValue.sessionID)
                         .disabled(disabled || photoCropReceiptUnconfirmed)
                         .allowsHitTesting(!disabled && !photoCropReceiptUnconfirmed)
+                }
+                if let edit = transformEdit, edit.frameMode == .freeform,
+                   let update = onVideoFreeform, let prepared = videoPreview,
+                   prepared.demand == transformPreviewDemand,
+                   let full = edit.uncroppedPresentation.videoGeometry(natural: prepared.source.naturalSize,
+                                                                        preferred: prepared.source.preferred) {
+                    VideoFreeformCropGuide(selection: edit.freeformRect, sourceSize: full.renderedSize,
+                                           viewport: geometry.size, update: update)
+                        .id("video-freeform-\(edit.quarterTurns)-\(geometry.size.width)-\(geometry.size.height)")
+                        .disabled(!videoCropReady || disabled)
+                        .allowsHitTesting(videoCropReady && !disabled)
                 }
                 if let feedback = photoCropStageFeedback, !disabled {
                     Text(feedback)
@@ -351,6 +364,7 @@ struct ReviewCard: View {
         previewFailureDemand = nil
         guard demand.sessionID != nil else {
             videoPreview = nil
+            appliedVideoTransform = nil
             player?.currentItem?.videoComposition = nil
             return
         }
@@ -367,6 +381,7 @@ struct ReviewCard: View {
             updateLiveVideo(latestTransform, for: demand)
             return
         }
+        appliedVideoTransform = nil
         onPreviewReady(false)
         do {
             #if DEBUG && targetEnvironment(simulator)
@@ -389,16 +404,23 @@ struct ReviewCard: View {
     private func updateLiveVideo(_ edit: ReviewMediaTransform?, for demand: ReviewTransformPreviewDemand) {
         guard let item = player?.currentItem else { return }
         guard let edit else {
+            appliedVideoTransform = nil
             item.videoComposition = nil
             return
         }
         guard demand.owns(activeVideoPreparation, cancelled: false), let prepared = videoPreview,
               prepared.demand == demand, demand.itemID == ObjectIdentifier(item) else { return }
+        let previewEdit = edit.previewPresentation
+        // Freeform handle changes update only guide geometry. The AV player
+        // composition changes only when presentation/rotation actually changes.
+        if appliedVideoTransform == previewEdit && previewFailureDemand == nil { return }
         do {
-            item.videoComposition = edit.hasChanges ? try prepared.source.composition(for: edit) : nil
+            item.videoComposition = previewEdit.hasChanges ? try prepared.source.composition(for: previewEdit) : nil
+            appliedVideoTransform = previewEdit
             previewFailureDemand = nil
             onPreviewReady(true)
         } catch {
+            appliedVideoTransform = nil
             previewFailureDemand = demand
             onPreviewReady(false)
         }
@@ -437,9 +459,10 @@ struct ReviewCard: View {
                     }
                 }
             } else if let transformEdit, let onCycleVideoTemplate, let onRotateVideoCrop {
-                ratioTool(videoPresetLabel(for: transformEdit), title: "Next video crop ratio",
-                          id: "video-copy-ratio", action: onCycleVideoTemplate)
-                    .accessibilityHint(transformEdit.framing == .original ? "Original framing" : "")
+                ratioTool(videoPresetLabel(for: transformEdit), title: "Next ratio template",
+                          id: "video-copy-ratio",
+                          accessibilityValue: transformEdit.templateControlAccessibilityValue,
+                          previewOnly: transformEdit.frameMode != .locked, action: onCycleVideoTemplate)
                     .disabled(!videoCropReady)
                 tool("rotate.right", title: "Rotate video clockwise", id: "rotate-media-copy",
                      action: onRotateVideoCrop)
@@ -470,15 +493,7 @@ struct ReviewCard: View {
     }
 
     private func videoPresetLabel(for edit: ReviewMediaTransform) -> String {
-        guard edit.framing == .original else { return edit.framing.label }
-        let unturned = edit.quarterTurns.isMultiple(of: 2)
-        let width = unturned ? asset.pixelWidth : asset.pixelHeight
-        let height = unturned ? asset.pixelHeight : asset.pixelWidth
-        guard width > 0, height > 0 else { return edit.framing.label }
-        var a = width
-        var b = height
-        while b != 0 { (a, b) = (b, a % b) }
-        return "\(width / a):\(height / a)"
+        edit.templateControlLabel
     }
 
     private func ratioTool(_ value: String, title: LocalizedStringKey, id: String,
@@ -746,5 +761,138 @@ struct AssetThumbnail: View {
             if !Task.isCancelled { image = result }
         }
         .accessibilityHidden(true)
+    }
+}
+
+/// Exact normalized frame above the full oriented video; its mask never
+/// changes the AV composition, and its drag targets cannot reach review taps.
+private struct VideoFreeformCropGuide: View {
+    let selection: CGRect
+    let sourceSize: CGSize
+    let viewport: CGSize
+    let update: (CGRect) -> Void
+
+    private var full: CGRect {
+        let fit = ReviewZoomViewport.fittedContent(media: sourceSize, in: viewport)
+        return CGRect(x: (viewport.width - fit.width) / 2, y: (viewport.height - fit.height) / 2,
+                      width: fit.width, height: fit.height)
+    }
+
+    private var frame: CGRect {
+        CGRect(x: full.minX + selection.minX * full.width, y: full.minY + selection.minY * full.height,
+               width: selection.width * full.width, height: selection.height * full.height)
+    }
+
+    var body: some View {
+        if full.width > 0, full.height > 0 {
+            ZStack(alignment: .topLeading) {
+                Path { path in
+                    path.addRect(full)
+                    path.addRect(frame)
+                }
+                .fill(.black.opacity(0.52), style: FillStyle(eoFill: true))
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                Rectangle().strokeBorder(.white, lineWidth: 1.5)
+                    .frame(width: frame.width, height: frame.height)
+                    .position(x: frame.midX, y: frame.midY)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+
+                VideoCropDragTarget(selection: selection, sourceFrame: full, transform: ReviewMediaTransform.movedFreeform,
+                                    update: update) {
+                    Rectangle().fill(.clear).contentShape(Rectangle())
+                }
+                .frame(width: frame.width, height: frame.height)
+                .position(x: frame.midX, y: frame.midY)
+                .accessibilityElement(children: .ignore)
+                .accessibilityLabel("Move crop frame")
+                .accessibilityAction(named: Text("Move left")) { move(width: -0.02, height: 0) }
+                .accessibilityAction(named: Text("Move right")) { move(width: 0.02, height: 0) }
+                .accessibilityAction(named: Text("Move up")) { move(width: 0, height: -0.02) }
+                .accessibilityAction(named: Text("Move down")) { move(width: 0, height: 0.02) }
+
+                ForEach(ReviewMediaTransform.Corner.allCases, id: \.self) { corner in
+                    VideoCropDragTarget(selection: selection, sourceFrame: full,
+                                        transform: { rect, translation in
+                                            ReviewMediaTransform.resizedFreeform(rect, corner: corner, translation: translation)
+                                        }, update: update) {
+                        ZStack {
+                            Circle().fill(.black.opacity(0.58)).frame(width: 20, height: 20)
+                            Circle().strokeBorder(.white, lineWidth: 2).frame(width: 16, height: 16)
+                        }
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .position(x: clampedHandle(corner.left ? frame.minX : frame.maxX, extent: viewport.width),
+                              y: clampedHandle(corner.top ? frame.minY : frame.maxY, extent: viewport.height))
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Crop \(corner.top ? "top" : "bottom") \(corner.left ? "left" : "right") corner")
+                    .accessibilityIdentifier("video-freeform-corner-\(corner.rawValue)")
+                    .accessibilityAdjustableAction { direction in
+                        switch direction {
+                        case .increment: resize(corner: corner, amount: 0.02)
+                        case .decrement: resize(corner: corner, amount: -0.02)
+                        @unknown default: break
+                        }
+                    }
+                }
+            }
+            .frame(width: viewport.width, height: viewport.height)
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("video-freeform-crop-guide")
+            .accessibilityValue("\(Int(selection.width * 100))% width, \(Int(selection.height * 100))% height")
+        }
+    }
+
+    private func clampedHandle(_ position: CGFloat, extent: CGFloat) -> CGFloat {
+        let inset = min(22, extent / 2)
+        return min(extent - inset, max(inset, position))
+    }
+
+    private func move(width: CGFloat, height: CGFloat) {
+        update(ReviewMediaTransform.movedFreeform(selection, translation: CGSize(width: width, height: height)))
+    }
+
+    private func resize(corner: ReviewMediaTransform.Corner, amount: CGFloat) {
+        update(ReviewMediaTransform.resizedFreeform(selection, corner: corner,
+            translation: CGSize(width: corner.left ? -amount : amount, height: corner.top ? -amount : amount)))
+    }
+}
+
+/// A gesture captures a stable normalized origin and the global touch travel.
+/// Layout/handle movement during the drag cannot feed back as another delta.
+private struct VideoCropDragTarget<Content: View>: View {
+    let selection: CGRect
+    let sourceFrame: CGRect
+    let transform: (CGRect, CGSize) -> CGRect
+    let update: (CGRect) -> Void
+    let content: () -> Content
+
+    init(selection: CGRect, sourceFrame: CGRect, transform: @escaping (CGRect, CGSize) -> CGRect,
+         update: @escaping (CGRect) -> Void, @ViewBuilder content: @escaping () -> Content) {
+        self.selection = selection
+        self.sourceFrame = sourceFrame
+        self.transform = transform
+        self.update = update
+        self.content = content
+    }
+
+    @State private var origin: CGRect?
+    @GestureState private var dragging = false
+
+    var body: some View {
+        content()
+            .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                .updating($dragging) { _, state, _ in state = true }
+                .onChanged { value in
+                    guard sourceFrame.width > 0, sourceFrame.height > 0 else { return }
+                    if origin == nil { origin = selection }
+                    guard let origin else { return }
+                    update(transform(origin, CGSize(width: value.translation.width / sourceFrame.width,
+                                                    height: value.translation.height / sourceFrame.height)))
+                }
+                .onEnded { _ in origin = nil })
+            .onChange(of: dragging) { _, active in if !active { origin = nil } }
     }
 }

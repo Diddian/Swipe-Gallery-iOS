@@ -18,7 +18,7 @@ checks = [
     ("old preview asset cannot publish geometry after a retry/session change", "videoPreview = (demand, preview)" in prepare and "prepared.demand == demand" in prepare and "previewFailureDemand = nil" in prepare),
     ("real current preview failure gets inline Retry, independently of photo movie load failure", 'Button("Preview unavailable · Retry")' in card and "previewFailureDemand == transformPreviewDemand" in card and "previewAttempt &+= 1" in card and 'Button("Media unavailable · Retry")' in card),
     ("parent only accepts readiness events for the owning editor UUID", "let previewSession = transformRequest?.sessionID" in app and "transformRequest?.sessionID == previewSession" in app),
-    ("preview uses same native player and never imports", "ReviewVideoPreview.prepare(item.asset, audioMix: item.audioMix)" in prepare and "item.videoComposition = edit.hasChanges" in prepare and "performChanges" not in prepare and "replaceCurrentItem" not in card),
+    ("preview uses same native player and never imports", "ReviewVideoPreview.prepare(item.asset, audioMix: item.audioMix)" in prepare and "item.videoComposition = previewEdit.hasChanges" in prepare and "performChanges" not in prepare and "replaceCurrentItem" not in card),
     ("background invalidates work and exact ready source can be reused on return",
      "foreground: scenePhase != .background" in demand and "guard demand.foreground else { return }" in prepare and "if videoPreview?.demand == demand" in prepare),
     ("same stage and draft closed only on actual copy receipt", 'accessibilityIdentifier("review-canvas")' in card and "if outcome == .close { closeInlineMode() }" in app),

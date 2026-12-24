@@ -29,6 +29,11 @@ struct ReviewMediaEditor: View {
         controls.task(id: generation) { await prepare() }
     }
 
+    private var videoDisplaySize: CGSize? {
+        guard case .video(let input)? = preparation else { return nil }
+        return selection.uncroppedPresentation.videoGeometry(natural: input.naturalSize, preferred: input.preferred)?.renderedSize
+    }
+
     private var controls: some View {
         ReviewDockRow {
             ReviewDockButton(symbol: "xmark", title: "Cancel", identifier: "cancel-media-copy", action: close)
@@ -45,7 +50,19 @@ struct ReviewMediaEditor: View {
             ReviewDockButton(symbol: "arrow.counterclockwise", title: "Reset", identifier: "reset-media-copy") {
                 selection = ReviewMediaTransform()
             }
-            .disabled(!selection.hasChanges || copyBusy)
+            .disabled(selection == ReviewMediaTransform() || copyBusy || submissionUncertain)
+            if asset.mediaType == .video && request.enteringCrop {
+                let mode = selection.frameMode
+                ReviewDockButton(symbol: mode == .locked ? "lock" : mode == .freeform ? "crop" : "aspectratio",
+                                 title: LocalizedStringKey(mode.label), identifier: "video-crop-ratio-mode",
+                                 accessibilityTitle: "Crop frame options") {
+                    guard let displaySize = videoDisplaySize else { return }
+                    selection.cycleFrameMode(displaySize: displaySize)
+                }
+                .accessibilityValue(mode.label)
+                .accessibilityHint("Switch to \(mode.next.label)")
+                .disabled(!previewReady || copyBusy || submissionUncertain || videoDisplaySize == nil)
+            }
             ReviewDockButton(symbol: submissionUncertain ? "photo.on.rectangle" : error != nil ? "arrow.clockwise" : "checkmark",
                              title: copyBusy ? "Copy in progress" : submissionUncertain ? "Check Photos"
                                  : error != nil ? "Retry" : preparation == nil ? "Preparing" : "Save copy",

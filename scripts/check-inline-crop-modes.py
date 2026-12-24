@@ -6,9 +6,16 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[1]
 def read(name):
     path = f"SwipeGallery/{name}.swift"
-    return subprocess.check_output(["git", "show", f"{sys.argv[1]}:{path}"], cwd=root, text=True) if len(sys.argv) > 1 else (root / path).read_text()
+    if len(sys.argv) <= 1:
+        return (root / path).read_text()
+    result = subprocess.run(["git", "show", f"{sys.argv[1]}:{path}"], cwd=root, text=True, capture_output=True)
+    if result.returncode != 0 and name == "CropFrameMode":
+        # Historical reference before the shared mode type was split out.
+        return subprocess.check_output(["git", "show", f"{sys.argv[1]}:SwipeGallery/CropSession.swift"], cwd=root, text=True)
+    result.check_returncode()
+    return result.stdout
 
-app, card, model, guide, renderer, store = map(read, ["SwipeGalleryApp", "ReviewCard", "CropSession", "CropEditor", "PhotoCropRenderer", "GalleryStore"])
+app, card, model, guide, renderer, store, mode = map(read, ["SwipeGalleryApp", "ReviewCard", "CropSession", "CropEditor", "PhotoCropRenderer", "GalleryStore", "CropFrameMode"])
 dock = app.partition("private func cropActions")[2].partition("private var rotationNow")[0]
 rail = card.partition("private var toolRail")[2].partition("private func playbackBar")[0]
 checks = {
@@ -17,7 +24,7 @@ checks = {
     "photo numeric aspect is on top and lower switch is mode-only": 'ratioTool(draft.wrappedValue.templateControlLabel' in rail
         and 'Text(verbatim: value)' in rail and '.accessibilityValue(Text(verbatim: accessibilityValue ?? value))' in rail
         and 'title: LocalizedStringKey(mode.label)' in dock and '.accessibilityValue(mode.label)' in dock
-        and 'modeTitle' not in dock and 'case .locked: "Lock ratio"' in model
+        and 'modeTitle' not in dock and 'case .locked: "Lock ratio"' in mode
         and 'if placement.mode == .locked, let index' not in model,
     "video has the same top placement and keeps one save-copy owner": 'ratioTool(videoPresetLabel(for: transformEdit)' in rail
         and 'id: "video-copy-ratio"' in rail and 'id: "rotate-media-copy"' in rail
