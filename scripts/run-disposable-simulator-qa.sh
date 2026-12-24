@@ -24,6 +24,7 @@ mkdir "$requested"
 output="$(cd "$requested" && pwd)"
 scratch="$(mktemp -d "${TMPDIR:-/tmp}/swipeqa.XXXXXX")"
 uuid=""
+qa_passed=0
 cleanup() {
   result=$?
   trap - EXIT
@@ -34,7 +35,16 @@ cleanup() {
       ((result != 0)) || result=1
     fi
   fi
-  rm -rf "$scratch"
+  if ! rm -rf "$scratch"; then
+    printf 'Disposable QA scratch cleanup failed for %s\n' "$scratch" >&2
+    ((result != 0)) || result=1
+  fi
+  # Only the successful exit path can record a green receipt; cleanup is
+  # part of the gate, not a best-effort operation after reporting completion.
+  if ((result == 0 && qa_passed == 1)); then
+    printf 'fixture-ui=10 passed, 0 failed, 0 skipped\n' >> "$output/receipt.txt"
+    printf '%s\n' "QA completed on a disposable simulator; fixture Photos, data and simulator removed. Results: $output"
+  fi
   exit "$result"
 }
 trap cleanup EXIT
@@ -146,5 +156,4 @@ fixture_test QueueFullAccess testQueueCleanupFullAccessRequiresConfirmationAndOn
 # blocked until the disposable simulator is destroyed.
 fixture_test StillCropReceipt testStillCropReceiptSurvivesRelaunchWithoutPhotosWrite
 
-printf 'fixture-ui=10 passed, 0 failed, 0 skipped\n' >> "$output/receipt.txt"
-printf '%s\n' "QA completed on a disposable simulator; fixture Photos, data and simulator are being removed. Results: $output"
+qa_passed=1
