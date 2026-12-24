@@ -15,12 +15,18 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     @Published private(set) var deletionReceipt: QueueDeletionReceipt?
     @Published var message: String?
     @Published private(set) var photoCropReceipts: PhotoCropReceipts?
+    @Published private(set) var transformCopyReceipts: TransformCopyReceipts?
     @Published private(set) var photoCropIssue: (sessionID: UUID, text: String)?
 
     @Published private(set) var library: PHFetchResult<PHAsset>?
     private var window = ReviewLibraryWindow()
     private var archive: URL?
     private var photoCropReceiptFile: URL?
+    private var transformCopyReceiptFile: URL?
+    private var transformCopyReceiptHasExisted = false
+    // WindowGroup can create more than one GalleryStore. Every operation is
+    // main-actor serialized, and another window must not resolve live work.
+    private static var activeTransformReceipts = Set<UUID>()
     private let similarity = PhotoSimilarity()
     private var observing = false
     private enum KeptCheckpoint { case write(String?) }
@@ -63,6 +69,11 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                 photoCropReceipts = nil
             }
         }
+        if transformCopyReceiptFile == nil, let archive {
+            transformCopyReceiptFile = archive.deletingLastPathComponent().appendingPathComponent("transform-copy-receipts.json")
+        }
+        // Reopening/re-foregrounding rechecks the durable source of truth.
+        _ = try? reloadTransformCopyReceipts()
         refresh()
         loaded = true
     }
@@ -374,7 +385,38 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         refresh()
     }
 
+    @discardableResult
+    private func reloadTransformCopyReceipts() throws -> TransformCopyReceipts {
+        guard let transformCopyReceiptFile else { throw ReviewMediaRenderError.copyReceiptUnavailable }
+        let receipts: TransformCopyReceipts
+        do {
+            let bytes = try Data(contentsOf: transformCopyReceiptFile)
+            transformCopyReceiptHasExisted = true
+            receipts = try JSONDecoder().decode(TransformCopyReceipts.self, from: bytes)
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            // Missing only is initially a fresh ledger. A disappeared known
+            // file is a storage failure, not permission to re-import.
+            guard !transformCopyReceiptHasExisted else {
+                transformCopyReceipts = nil
+                throw ReviewMediaRenderError.copyReceiptUnavailable
+            }
+            receipts = TransformCopyReceipts()
+        } catch {
+            transformCopyReceiptHasExisted = true
+            transformCopyReceipts = nil
+            throw ReviewMediaRenderError.copyReceiptUnavailable
+        }
+        if receipts != transformCopyReceipts { transformCopyReceipts = receipts }
+        return receipts
+    }
+
     func verifyTransformSource(_ asset: PHAsset) throws {
+        try verifyTransformSourceIdentity(asset)
+        let receipts = try reloadTransformCopyReceipts()
+        guard receipts.receipt(for: asset.fingerprint) == nil else { throw ReviewMediaRenderError.copyReceiptPending }
+    }
+
+    private func verifyTransformSourceIdentity(_ asset: PHAsset) throws {
         guard canRead, let latest = find([asset.localIdentifier]).first,
               latest.fingerprint == asset.fingerprint else {
             refresh()
@@ -383,7 +425,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         guard latest.supportsTransformCopy else { throw ReviewMediaRenderError.unsupported }
     }
 
-    func saveTransformCopy(for asset: PHAsset, file: URL, willSubmit: @MainActor () -> Void) async throws {
+    func saveTransformCopy(for asset: PHAsset, file: URL, selection: ReviewMediaTransform, quickRotation: Bool, willSubmit: @MainActor () -> Void) async throws {
         let video = asset.mediaType == .video
         let kind: PHAssetResourceType = video ? .video : .photo
         guard let ownedCopy = ReviewCopyScratch.ownedRegularFile(
@@ -391,9 +433,43 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         ) else { throw ReviewMediaRenderError.invalidExport }
         try verifyTransformSource(asset)
         try Task.checkCancellation()
+        guard selection.hasChanges, var pending = transformCopyReceipts else {
+            throw ReviewMediaRenderError.copyReceiptUnavailable
+        }
+        guard let receipt = pending.reserve(asset.fingerprint, quarterTurns: selection.quarterTurns,
+                                            rotationOnly: selection.isRotationOnly, quickRotation: quickRotation) else {
+            throw ReviewMediaRenderError.copyReceiptPending
+        }
+        #if DEBUG && targetEnvironment(simulator)
+        let fixture = ProcessInfo.processInfo.environment
+        if fixture["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] == "1",
+           fixture["SWIPE_GALLERY_TEST_TRANSFORM_RECEIPT"] == "preflight-rejected" {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        #endif
+        // Durably reserve before any PhotoKit submission. A process could die
+        // immediately after dispatch; the next launch must fail closed.
+        try persistTransformCopyReceipts(pending)
+        #if DEBUG && targetEnvironment(simulator)
+        if fixture["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] == "1",
+           fixture["SWIPE_GALLERY_TEST_TRANSFORM_RECEIPT"] == "interrupt-before-dispatch" {
+            throw ReviewMediaRenderError.copyReceiptPending
+        }
+        #endif
+        do {
+            try Task.checkCancellation()
+            try verifyTransformSourceIdentity(asset)
+        } catch {
+            // Definitely rejected before dispatch. If clearing fails the
+            // conservative receipt remains in place.
+            _ = clearTransformCopyReceipt(receipt)
+            throw error
+        }
         // Only the app-created scratch file can move. Photos avoids a second
         // intermediate copy, and no change request ever targets the original.
         // Do not advance the receipt state for a rejected preflight.
+        Self.activeTransformReceipts.insert(receipt.id)
+        defer { Self.activeTransformReceipts.remove(receipt.id) }
         willSubmit()
         try await PHPhotoLibrary.shared().performChanges {
             let options = PHAssetResourceCreationOptions()
@@ -401,6 +477,45 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
             let request = PHAssetCreationRequest.forAsset()
             request.addResource(with: kind, fileURL: ownedCopy, options: options)
         }
+        // Only a confirmed completion clears without user reconciliation.
+        // On import error/termination this line cannot execute.
+        _ = clearTransformCopyReceipt(receipt)
+    }
+
+    private func persistTransformCopyReceipts(_ receipts: TransformCopyReceipts) throws {
+        guard let transformCopyReceiptFile else { throw ReviewMediaRenderError.copyReceiptUnavailable }
+        try JSONEncoder().encode(receipts).write(to: transformCopyReceiptFile,
+                                                 options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        transformCopyReceiptHasExisted = true
+        transformCopyReceipts = receipts
+    }
+
+    @discardableResult
+    private func clearTransformCopyReceipt(_ receipt: TransformCopyReceipts.Receipt) -> Bool {
+        guard var receipts = try? reloadTransformCopyReceipts(), receipts.clear(receipt) else { return false }
+        do {
+            try persistTransformCopyReceipts(receipts)
+            return true
+        } catch {
+            // No in-memory clearing without the atomic disk write.
+            return false
+        }
+    }
+
+    func canResolveTransformCopyReceipt(_ receipt: TransformCopyReceipts.Receipt) -> Bool {
+        !Self.activeTransformReceipts.contains(receipt.id)
+    }
+
+    func resolveTransformCopyReceipt(_ receipt: TransformCopyReceipts.Receipt, for asset: PHAsset) -> Bool {
+        guard canResolveTransformCopyReceipt(receipt), canRead, let latest = find([asset.localIdentifier]).first,
+              latest.fingerprint == receipt.sourceFingerprint, asset.fingerprint == receipt.sourceFingerprint,
+              let receipts = try? reloadTransformCopyReceipts(),
+              receipts.receipt(for: receipt.sourceFingerprint) == receipt else { return false }
+        guard clearTransformCopyReceipt(receipt) else {
+            message = "Copy safety record couldn’t be updated. No new copy will be sent."
+            return false
+        }
+        return true
     }
 
     func keptAssets() -> [PHAsset] {

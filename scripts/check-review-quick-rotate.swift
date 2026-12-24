@@ -214,6 +214,58 @@ struct QuickRotationRegression {
               supersededFailure.previewTurns(for: "A:1") == 2, "stale pre-import failure cannot replace newer A")
         check(supersededFailure.takeDue(at: .seconds(5))?.turns == 2, "the newer deliberate A burst still executes")
 
+        // The persisted write-ahead model is independent of PhotoKit,
+        // media bytes and the app's in-memory rotation states.
+        var receipts = TransformCopyReceipts()
+        let reserved = receipts.reserve("A:1", quarterTurns: 2, rotationOnly: true, quickRotation: true)!
+        check(receipts.reserve("A:1", quarterTurns: 1, rotationOnly: true, quickRotation: true) == nil,
+              "an unresolved source cannot reserve a second dispatch")
+        let cropReceipt = receipts.reserve("B:1", quarterTurns: 0, rotationOnly: false, quickRotation: false)!
+        check(receipts.reserve("C:1", quarterTurns: 4, rotationOnly: true, quickRotation: true) == nil &&
+              receipts.reserve("C:1", quarterTurns: 0, rotationOnly: true, quickRotation: true) == nil,
+              "invalid saved edit cannot become a dispatch receipt")
+        let encoded = try! JSONEncoder().encode(receipts)
+        var reopened = try! JSONDecoder().decode(TransformCopyReceipts.self, from: encoded)
+        check(reopened.receipt(for: "A:1") == reserved && reopened.receipt(for: "B:1") == cropReceipt,
+              "both unresolved copies survive a process reload")
+        let unrelated = TransformCopyReceipts.Receipt(id: UUID(), sourceFingerprint: "A:1",
+                                                        quarterTurns: 2, rotationOnly: true, quickRotation: true)
+        check(!reopened.clear(unrelated) && reopened.receipt(for: "A:1") == reserved,
+              "a stale receipt cannot clear a later exact source reservation")
+        var corrupt = try! JSONSerialization.jsonObject(with: encoded) as! [String: Any]
+        var pending = corrupt["pending"] as! [String: Any]
+        let originalEntry = pending.removeValue(forKey: "A:1")
+        pending["wrong-key"] = originalEntry
+        corrupt["pending"] = pending
+        let wrongKey = try! JSONSerialization.data(withJSONObject: corrupt)
+        check((try? JSONDecoder().decode(TransformCopyReceipts.self, from: wrongKey)) == nil,
+              "malformed identity blocks loading rather than silently discarding")
+        check((try? JSONDecoder().decode(TransformCopyReceipts.self, from: Data("{}".utf8))) == nil,
+              "missing pending field is corruption, not an empty ledger")
+
+        var freshSession = ReviewQuickRotation<Source>()
+        freshSession.reconcileReceipt(reserved, snapshot: a, copyFound: true)
+        check(freshSession.previewTurns(for: "A:1") == 2 && freshSession.nextDeadline == nil,
+              "user-confirmed existing copy restores confirmed angle after restart without another copy")
+        check(freshSession.takeDue(at: .seconds(300)) == nil, "reconciliation is never an auto-retry")
+        freshSession.tap("A:1", snapshot: a, at: .seconds(301))
+        check(freshSession.takeDue(at: .seconds(303))?.turns == 3,
+              "new deliberate rotation starts from the user-confirmed angle")
+        var noCopySession = ReviewQuickRotation<Source>()
+        noCopySession.reconcileReceipt(reserved, snapshot: a, copyFound: false)
+        check(noCopySession.previewTurns(for: "A:1") == 0 && noCopySession.nextDeadline == nil,
+              "missing-copy confirmation clears receipt without queueing or inventing angle")
+        let explicitRotation = receipts.reserve("A:2", quarterTurns: 2, rotationOnly: true, quickRotation: false)!
+        noCopySession.reconcileReceipt(explicitRotation, snapshot: aUpdated, copyFound: true)
+        check(noCopySession.previewTurns(for: "A:2") == 0 && noCopySession.nextDeadline == nil,
+              "an explicitly edited copy never changes the original's review angle")
+        check(reopened.clear(reserved) && reopened.receipt(for: "A:1") == nil &&
+              reopened.receipt(for: "B:1") == cropReceipt, "resolution affects only exact durable receipt")
+        let cleared = try! JSONEncoder().encode(reopened)
+        let reopenedAgain = try! JSONDecoder().decode(TransformCopyReceipts.self, from: cleared)
+        check(reopenedAgain.receipt(for: "A:1") == nil && reopenedAgain.receipt(for: "B:1") == cropReceipt,
+              "clearing one receipt persists independently across second restart")
+
         print("PASS \(passed) deterministic quick-rotation ledger cases")
     }
 }

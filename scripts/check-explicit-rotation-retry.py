@@ -18,7 +18,7 @@ class RetryGate(unittest.TestCase):
         failure_ui = APP.split("private var visibleRotationFailure:", 1)[1].split("private var visibleRotationRetry:", 1)[0]
         self.assertIn("crop == nil, inlineMode == nil", failure_ui)
         self.assertIn("failure.retryable", visible)
-        self.assertIn("quickRotation.failure(for: fingerprint)", failure_ui)
+        self.assertIn("quickRotation.failure(for: asset.fingerprint)", failure_ui)
         self.assertIn("entry.order == intent.claim", JOB)
         self.assertIn("entry.inFlight == nil && entry.deadline == nil", JOB)
 

@@ -34,6 +34,7 @@ struct ReviewCard: View {
     let onCycleVideoTemplate: (() -> Void)?
     let onRotateVideoCrop: (() -> Void)?
     let videoCropReady: Bool
+    let transformCopyBlocked: Bool
     let quickRotationTurns: Int
     let onPreviewReady: (Bool) -> Void
     let disabled: Bool
@@ -451,9 +452,13 @@ struct ReviewCard: View {
                     tool("arrow.down.right.and.arrow.up.left", title: "Reset zoom",
                          id: "reset-review-zoom", action: resetZoom)
                 }
-                if let crop { tool("crop", title: "Crop", id: "crop", action: crop) }
+                if let crop {
+                    tool("crop", title: "Crop", id: "crop", action: crop)
+                        .disabled(asset.mediaType == .video && transformCopyBlocked)
+                }
                 if let transformCopy {
                     tool("rotate.right", title: "Rotate", id: "transform-media-copy", action: transformCopy)
+                        .disabled(transformCopyBlocked)
                 }
             }
         }

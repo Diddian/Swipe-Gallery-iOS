@@ -456,6 +456,54 @@ final class GalleryFlowTests: XCTestCase {
     }
 
     @MainActor
+    func testTransformCopyReceiptSurvivesRelaunch() throws {
+        try requireDisposablePhotosFixture()
+        continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] = "1"
+        app.launchEnvironment["SWIPE_GALLERY_TEST_TRANSFORM_RECEIPT"] = "interrupt-before-dispatch"
+        app.launch()
+        openSyntheticVideo(in: app)
+        let identity = try currentSyntheticMedia(in: app)
+        let queueCount = app.buttons["queue"].value as? String
+        let rotate = app.buttons["transform-media-copy"]
+        waitUntilEnabled(rotate)
+        rotate.tap()
+        let receipt = app.descendants(matching: .any)["media-transform-receipt"]
+        XCTAssertTrue(receipt.waitForExistence(timeout: 20), "Durable fixture reserved before dispatch but did not call Photos")
+        XCTAssertFalse(rotate.isEnabled)
+        XCTAssertFalse(app.buttons["crop"].isEnabled)
+        XCTAssertFalse(app.descendants(matching: .any)["media-copy-saved"].exists)
+        retainScreenshot(app, as: "Transform receipt held: copy cannot repeat")
+        app.terminate()
+
+        // Real app relaunch without injection. Receipt must still block the source.
+        let relaunched = XCUIApplication()
+        relaunched.launch()
+        openSyntheticVideo(in: relaunched)
+        XCTAssertEqual(try currentSyntheticMedia(in: relaunched), identity)
+        XCTAssertTrue(relaunched.descendants(matching: .any)["media-transform-receipt"].waitForExistence(timeout: 5))
+        XCTAssertFalse(relaunched.buttons["transform-media-copy"].isEnabled)
+        XCTAssertFalse(relaunched.buttons["crop"].isEnabled)
+        XCTAssertEqual(relaunched.buttons["queue"].value as? String, queueCount)
+        relaunched.buttons["media-transform-no-copy-found"].tap()
+        XCTAssertFalse(relaunched.descendants(matching: .any)["media-transform-receipt"].exists)
+        XCTAssertEqual(relaunched.descendants(matching: .any)["review-canvas"].value as? String, "Original orientation")
+        waitUntilEnabled(relaunched.buttons["transform-media-copy"])
+        XCTAssertFalse(relaunched.descendants(matching: .any)["media-copy-saved"].exists)
+        relaunched.terminate()
+
+        let again = XCUIApplication()
+        again.launch()
+        openSyntheticVideo(in: again)
+        XCTAssertEqual(try currentSyntheticMedia(in: again), identity)
+        XCTAssertFalse(again.descendants(matching: .any)["media-transform-receipt"].exists)
+        waitUntilEnabled(again.buttons["transform-media-copy"])
+        XCTAssertEqual(again.buttons["queue"].value as? String, queueCount)
+        retainScreenshot(again, as: "Resolved receipt persists without re-submission")
+    }
+
+    @MainActor
     func testVideoRotationFailureSurvivesAnotherAssetCopy() throws {
         try requireDisposablePhotosFixture()
         continueAfterFailure = false

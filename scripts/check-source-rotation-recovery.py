@@ -8,7 +8,7 @@ ledger = j.partition("struct ReviewQuickRotation<Snapshot>")[2].partition("#if c
 complete = ledger.partition("mutating func complete(")[2]
 tap = ledger.partition("mutating func tap(")[2].partition("func canRetry(")[0]
 dismiss = ledger.partition("mutating func dismissFailure(")[2].partition("mutating func resolveUncertain(")[0]
-resolve = ledger.partition("mutating func resolveUncertain(")[2].partition("mutating func tap(")[0]
+resolve = ledger.partition("mutating func resolveUncertain(")[2].partition("mutating func reconcileReceipt(")[0]
 finish = a.partition("finished: { saved in")[2].partition("if !started")[0]
 show = a.partition("private var visibleRotationFailure:")[2].partition("private func retryQuickRotation(")[0]
 checks = {
@@ -20,7 +20,7 @@ checks = {
     "uncertain receipt is not pruned from recent preview cache": "$0.value.failure == nil" in tap,
     "ordinary dismissal cannot unblock uncertain handoff": "entry.failure?.retryable == true" in dismiss,
     "checking Photos only clears its guard, without scheduling a copy": "entry.failure = nil" in resolve and "deadline" not in resolve and "entry.lastSavedTurns = intent.turns" in resolve,
-    "receipt shown against source fingerprint, not most recent global job": "quickRotation.failure(for: fingerprint)" in show and "failure.intent.snapshot.fingerprint == fingerprint" in show,
+    "receipt shown against source fingerprint, not most recent global job": "quickRotation.failure(for: asset.fingerprint)" in show and "failure.intent.snapshot.fingerprint == asset.fingerprint" in show,
     "native 44pt inline recovery without popups": 'Button("Copy found")' in a and 'Button("No copy found")' in a and 'Button("Retry rotation")' in a and 'resolveRotationReceipt(failure, copyFound: true)' in a and 'resolveRotationReceipt(failure, copyFound: false)' in a,
     "other pending assets use previous single worker": "scheduleQuickRotation()" in finish and "let original = intent.snapshot" in a,
     "unchanged no duplicate PHPhotoKit import guard": "var allowsExplicitRetry: Bool { self != .addingToPhotos }" in j and "sourceUnavailable" in finish,

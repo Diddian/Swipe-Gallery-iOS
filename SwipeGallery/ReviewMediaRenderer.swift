@@ -3,11 +3,13 @@ import CoreImage
 import ImageIO
 
 enum ReviewMediaRenderError: LocalizedError, Equatable {
-    case unavailable, unsupported, invalidExport, sourceChanged
+    case unavailable, unsupported, invalidExport, sourceChanged, copyReceiptUnavailable, copyReceiptPending
 
     var errorDescription: String? {
         switch self {
         case .unavailable: "The original couldn’t be loaded."
+        case .copyReceiptUnavailable: "Copy safety records couldn’t be opened. No new copy was sent to Photos."
+        case .copyReceiptPending: "A previous copy needs checking in Photos before another copy can be made."
         case .sourceChanged: "The original changed or is no longer available. Open it again to edit."
         case .unsupported: "This format can’t be safely copied with these edits."
         case .invalidExport: "The copy could not be verified. Your original is unchanged."

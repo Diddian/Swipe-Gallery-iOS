@@ -276,7 +276,41 @@ struct GalleryView: View {
     private func openSample() { inlineMode = .bestShot(.sample) }
 
     @ViewBuilder private var copyStatus: some View {
-        if let failure = visibleRotationFailure {
+        if let receipt = visibleTransformReceipt {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Photos didn’t confirm the prior copy. Check Photos before choosing. Your original is unchanged.")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(GalleryTheme.delete)
+                HStack {
+                    Button("Copy found") { resolveTransformReceipt(receipt, copyFound: true) }
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("media-transform-copy-found")
+                        .disabled(!store.canResolveTransformCopyReceipt(receipt))
+                    Spacer(minLength: 4)
+                    Button("No copy found") { resolveTransformReceipt(receipt, copyFound: false) }
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("media-transform-no-copy-found")
+                        .disabled(!store.canResolveTransformCopyReceipt(receipt))
+                }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 4)
+            .galleryPlate(in: RoundedRectangle(cornerRadius: 8), fill: GalleryTheme.surface)
+            .padding(.horizontal, 16)
+            .accessibilityIdentifier("media-transform-receipt")
+        } else if store.loaded, displayedAsset?.supportsTransformCopy == true,
+                  store.transformCopyReceipts == nil, !mediaCopyJob.isActive {
+            HStack(spacing: 8) {
+                Text("Copy safety records unavailable. No new copy can be sent.")
+                    .font(.footnote.weight(.medium))
+                Spacer(minLength: 4)
+                Button("Check again") { store.open() }
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("media-transform-recheck-storage")
+            }
+            .padding(.horizontal, 12).padding(.vertical, 4)
+            .galleryPlate(in: RoundedRectangle(cornerRadius: 8), fill: GalleryTheme.surface)
+            .padding(.horizontal, 16)
+        } else if let failure = visibleRotationFailure {
             // The currently viewed asset owns this receipt, not the last job.
             VStack(alignment: .leading, spacing: 2) {
                 Text(failure.message).font(.footnote).foregroundStyle(GalleryTheme.delete)
@@ -434,7 +468,8 @@ struct GalleryView: View {
                           transformSessionID: previewSession,
                           onCycleVideoTemplate: videoCropEditing(asset) ? { transformSelection.cycleFraming() } : nil,
                           onRotateVideoCrop: videoCropEditing(asset) ? { transformSelection.rotateClockwise() } : nil,
-                          videoCropReady: transformPreviewReady && !mediaCopyJob.isActive,
+                          videoCropReady: transformPreviewReady && !mediaCopyJob.isActive && !transformCopyBlocked(for: asset),
+                          transformCopyBlocked: transformCopyBlocked(for: asset),
                           quickRotationTurns: quickRotation.previewTurns(for: asset.fingerprint),
                           onPreviewReady: { ready in
                               if let previewSession, transformRequest?.sessionID == previewSession,
@@ -703,10 +738,11 @@ struct GalleryView: View {
             ZStack {
                 if let request = transformRequest {
                     let attempt = ReviewTransformDraftLifecycle.Attempt(session: request.sessionID, edit: transformSelection)
-                    ReviewMediaEditor(request: request, close: closeInlineMode, previewReady: transformPreviewReady,
+                    ReviewMediaEditor(request: request, close: closeInlineMode,
+                                      previewReady: transformPreviewReady && !transformCopyBlocked(for: request.asset),
                                       copyBusy: mediaCopyJob.isActive,
                                       ownCopyBusy: draftLifecycle.active?.session == request.sessionID,
-                                      submissionUncertain: draftLifecycle.isBlocked(attempt),
+                                      submissionUncertain: draftLifecycle.isBlocked(attempt) || store.transformCopyReceipts?.receipt(for: request.asset.fingerprint) != nil,
                                       selection: $transformSelection) { asset, source, edit in
                         startTransformCopy(request: request, asset: asset, source: source, edit: edit)
                     }
@@ -845,11 +881,29 @@ struct GalleryView: View {
 
     private var rotationNow: Duration { rotationClockOrigin.duration(to: ContinuousClock().now) }
 
+    private func transformCopyBlocked(for asset: PHAsset) -> Bool {
+        guard let receipts = store.transformCopyReceipts else { return true }
+        return receipts.receipt(for: asset.fingerprint) != nil
+    }
+
+    private var visibleTransformReceipt: TransformCopyReceipts.Receipt? {
+        guard !mediaCopyJob.isActive, !store.working, let asset = displayedAsset else { return nil }
+        return store.transformCopyReceipts?.receipt(for: asset.fingerprint)
+    }
+
+    private func resolveTransformReceipt(_ receipt: TransformCopyReceipts.Receipt, copyFound: Bool) {
+        guard let visible = visibleTransformReceipt, visible == receipt, let asset = displayedAsset,
+              store.resolveTransformCopyReceipt(receipt, for: asset) else { return }
+        quickRotation.reconcileReceipt(receipt, snapshot: asset, copyFound: copyFound)
+        if transformRequest?.asset.fingerprint == receipt.sourceFingerprint { closeInlineMode() }
+        dismissCopyStatus()
+    }
+
     private var visibleRotationFailure: ReviewQuickRotation<PHAsset>.Failure? {
         guard !mediaCopyJob.isActive, !store.working, crop == nil, inlineMode == nil,
-              let fingerprint = displayedAsset?.fingerprint,
-              let failure = quickRotation.failure(for: fingerprint),
-              failure.intent.snapshot.fingerprint == fingerprint else { return nil }
+              let asset = displayedAsset, !transformCopyBlocked(for: asset),
+              let failure = quickRotation.failure(for: asset.fingerprint),
+              failure.intent.snapshot.fingerprint == asset.fingerprint else { return nil }
         return failure
     }
 
@@ -889,7 +943,7 @@ struct GalleryView: View {
             return
         }
         guard !store.working, crop == nil, inlineMode == nil, asset.supportsTransformCopy,
-              displayedAsset?.fingerprint == asset.fingerprint else { return }
+              !transformCopyBlocked(for: asset), displayedAsset?.fingerprint == asset.fingerprint else { return }
         // Only the rendered angle changes now. No route or dock state is mutated.
         // An uncertain copy stays blocked by the source ledger until explicitly checked.
         quickRotation.tap(asset.fingerprint, snapshot: asset, at: rotationNow)
@@ -918,7 +972,9 @@ struct GalleryView: View {
             let started = mediaCopyJob.start(asset: original, selection: edit, prepare: {
                 // Capture the tapped source, never the currently displayed card.
                 try await ReviewCopySource.prepare(original)
-            }, verifySource: store.verifyTransformSource, save: saveAssetCopy, finished: { saved in
+            }, verifySource: store.verifyTransformSource, save: { asset, file, selection, willSubmit in
+                try await saveAssetCopy(asset, file, selection, willSubmit, quickRotation: true)
+            }, finished: { saved in
                 if mediaCopyJob.status == .stopped || mediaCopyJob.sourceUnavailable {
                     quickRotation.cancel(intent)
                 } else {
@@ -945,9 +1001,11 @@ struct GalleryView: View {
                                     source: ReviewCopySource, edit: ReviewMediaTransform) {
         let attempt = ReviewTransformDraftLifecycle.Attempt(session: request.sessionID, edit: edit)
         guard !mediaCopyJob.isActive, transformRequest?.sessionID == attempt.session,
-              displayedAsset?.fingerprint == asset.fingerprint, draftLifecycle.begin(attempt) else { return }
+              !transformCopyBlocked(for: asset), displayedAsset?.fingerprint == asset.fingerprint, draftLifecycle.begin(attempt) else { return }
         let started = mediaCopyJob.start(asset: asset, source: source, selection: edit,
-                                         verifySource: store.verifyTransformSource, save: saveAssetCopy) { saved in
+                                         verifySource: store.verifyTransformSource, save: { asset, file, selection, willSubmit in
+            try await saveAssetCopy(asset, file, selection, willSubmit, quickRotation: false)
+        }) { saved in
             let outcome = draftLifecycle.complete(attempt, currentSession: transformRequest?.sessionID,
                                                   saved: saved, submitted: mediaCopyJob.didSubmitToPhotos)
             if outcome == .close { closeInlineMode() }
@@ -962,8 +1020,9 @@ struct GalleryView: View {
         }
     }
 
-    private func saveAssetCopy(_ asset: PHAsset, _ file: URL, _ willSubmit: @MainActor () -> Void) async throws {
-        try await store.saveTransformCopy(for: asset, file: file, willSubmit: willSubmit)
+    private func saveAssetCopy(_ asset: PHAsset, _ file: URL, _ selection: ReviewMediaTransform,
+                               _ willSubmit: @MainActor () -> Void, quickRotation: Bool) async throws {
+        try await store.saveTransformCopy(for: asset, file: file, selection: selection, quickRotation: quickRotation, willSubmit: willSubmit)
     }
 
     private func beginTransformCopy(_ asset: PHAsset, enteringCrop: Bool = false) {
@@ -971,7 +1030,7 @@ struct GalleryView: View {
             showPractice("Skip practice to edit", icon: "rotate.right")
             return
         }
-        guard !store.working, asset.supportsTransformCopy else { return }
+        guard !store.working, asset.supportsTransformCopy, !transformCopyBlocked(for: asset) else { return }
         transformSelection = ReviewMediaTransform()
         transformPreviewReady = false
         animate { inlineMode = .transform(ReviewMediaEditRequest(asset: asset, enteringCrop: enteringCrop)) }

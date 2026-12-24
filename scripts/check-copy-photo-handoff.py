@@ -6,7 +6,7 @@ root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().pare
 def read(name): return (root / "SwipeGallery" / (name + ".swift")).read_text()
 job, store, app, renderer = map(read, ["ReviewMediaCopyJob", "GalleryStore", "SwipeGalleryApp", "ReviewMediaRenderer"])
 work = job.partition("func start(asset: PHAsset, selection:")[2].partition("func stopBeforeImport")[0]
-before, _, after = work.partition("try await save(asset, url) {")
+before, _, after = work.partition("try await save(asset, url, selection) {")
 save = store.partition("func saveTransformCopy(")[2].partition("func keptAssets")[0]
 preflight, called, photos = save.partition("willSubmit()")
 verify = store.partition("func verifyTransformSource(_ asset: PHAsset)")[2].partition("func saveTransformCopy(")[0]

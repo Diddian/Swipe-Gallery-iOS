@@ -18,7 +18,7 @@ checks = [
     ("only a matching confirmed save may close the editor", "currentSession == attempt.session" in complete and "if saved { return .close }" in complete and "if outcome == .close { closeInlineMode() }" in done),
     ("stop and pre-import failure preserve the original draft with an enabled explicit retry", "if submitted" in complete and "return .keep" in complete and "transformSelection =" not in done),
     ("duplicate exact edit is blocked after an uncertain Photos submission", "blocked.append(attempt)" in complete and "blocked.contains(attempt)" in model and "submissionUncertain" in editor),
-    ("Photos boundary is marked only via the store’s handoff gateway", "try await save(asset, url) {\n                    phase = .addingToPhotos\n                    didSubmitToPhotos = true" in copy and "willSubmit: willSubmit" in app),
+    ("Photos boundary is marked only via the store’s handoff gateway", "try await save(asset, url, selection) {\n                    phase = .addingToPhotos\n                    didSubmitToPhotos = true" in copy and "willSubmit: willSubmit" in app),
     ("review navigation and copy status still reflect quick rotation elsewhere", "quickRotation.complete(intent, saved: saved)" in quick and "case .stopped:" in app),
     ("Cancel label cannot pretend to cancel a submission; explicit Stop still shared", ".disabled(ownCopyBusy)" in editor and 'Button(action: mediaCopyJob.stopBeforeImport)' in app),
     ("closing one session discards only its duplicate protections", "draftLifecycle.discard(session:" in app and "blocked.removeAll { $0.session == session }" in model),

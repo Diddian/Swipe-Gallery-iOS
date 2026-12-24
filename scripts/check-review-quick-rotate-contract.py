@@ -15,7 +15,7 @@ checks = {
     "claims become saved only after confirmed Photos completion": "var lastSavedTurns = 0" in job
         and "entry.inFlight = Claim" in job and "entry.inFlight?.id == intent.claim" in job
         and "entry.lastSavedTurns = intent.turns" in job
-        and job.index("try await save(asset, url) {") < job.index("saved = true")
+        and job.index("try await save(asset, url, selection) {") < job.index("saved = true")
         and "finished(saved)" in job,
     "failed preview recovers without overwriting a newer pending angle": "entry.deadline == nil && entry.turns == intent.turns" in job
         and "entry.turns = entry.lastSavedTurns" in job and "if !started" in app,

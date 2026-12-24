@@ -106,6 +106,54 @@ enum ReviewCopyScratch {
     }
 }
 
+/// Small write-ahead receipts: no media bytes, names, paths, URLs or snapshots.
+struct TransformCopyReceipts: Codable, Equatable {
+    struct Receipt: Codable, Equatable {
+        let id: UUID
+        let sourceFingerprint: String
+        let quarterTurns: Int
+        let rotationOnly: Bool
+        let quickRotation: Bool
+
+        var valid: Bool {
+            !sourceFingerprint.isEmpty && (0...3).contains(quarterTurns)
+                && (!rotationOnly || quarterTurns != 0) && (!quickRotation || rotationOnly)
+        }
+    }
+
+    private var pending: [String: Receipt] = [:]
+    private enum CodingKeys: String, CodingKey { case pending }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        let entries = try container.decode([String: Receipt].self, forKey: .pending)
+        guard entries.allSatisfy({ $0.key == $0.value.sourceFingerprint && $0.value.valid }) else {
+            throw DecodingError.dataCorruptedError(forKey: .pending, in: container,
+                                                   debugDescription: "Invalid transform-copy receipt")
+        }
+        pending = entries
+    }
+
+    func receipt(for fingerprint: String) -> Receipt? { pending[fingerprint] }
+
+    mutating func reserve(_ fingerprint: String, quarterTurns: Int, rotationOnly: Bool, quickRotation: Bool) -> Receipt? {
+        let receipt = Receipt(id: UUID(), sourceFingerprint: fingerprint, quarterTurns: quarterTurns,
+                              rotationOnly: rotationOnly, quickRotation: quickRotation)
+        guard receipt.valid, pending[fingerprint] == nil else { return nil }
+        pending[fingerprint] = receipt
+        return receipt
+    }
+
+    @discardableResult
+    mutating func clear(_ receipt: Receipt) -> Bool {
+        guard pending[receipt.sourceFingerprint] == receipt else { return false }
+        pending.removeValue(forKey: receipt.sourceFingerprint)
+        return true
+    }
+}
+
 /// Short-lived preview and confirmed save state for each immutable source.
 struct ReviewQuickRotation<Snapshot> {
     static var delay: Duration { .milliseconds(1500) }
@@ -171,6 +219,22 @@ struct ReviewQuickRotation<Snapshot> {
         entry.order = order
         entry.failure = nil
         entries[intent.fingerprint] = entry
+    }
+
+    /// Reconcile a verified on-disk receipt with this process's transient
+    /// rotation state. A receipt can predate this app process.
+    mutating func reconcileReceipt(_ receipt: TransformCopyReceipts.Receipt, snapshot: Snapshot, copyFound: Bool) {
+        var entry = entries[receipt.sourceFingerprint] ?? Entry(snapshot: snapshot)
+        guard entry.inFlight == nil else { return }
+        if copyFound && receipt.quickRotation && receipt.rotationOnly {
+            entry.lastSavedTurns = receipt.quarterTurns
+        }
+        entry.turns = entry.lastSavedTurns
+        entry.deadline = nil
+        entry.failure = nil
+        order &+= 1
+        entry.order = order
+        entries[receipt.sourceFingerprint] = entry
     }
 
     mutating func tap(_ fingerprint: String, snapshot: Snapshot, at now: Duration) {
@@ -300,7 +364,7 @@ final class ReviewMediaCopyJob: ObservableObject {
     private var injectedFirstCopyFailure = false
     #endif
 
-    typealias Save = @MainActor (PHAsset, URL, @MainActor () -> Void) async throws -> Void
+    typealias Save = @MainActor (PHAsset, URL, ReviewMediaTransform, @MainActor () -> Void) async throws -> Void
 
     func start(asset: PHAsset, source: ReviewCopySource, selection: ReviewMediaTransform,
                verifySource: @escaping @MainActor (PHAsset) throws -> Void, save: @escaping Save,
@@ -382,7 +446,7 @@ final class ReviewMediaCopyJob: ObservableObject {
                 phase = .checkingBeforePhotos
                 // The store invokes this synchronously after source/file/cancel
                 // preflight, immediately before submitting its Photos transaction.
-                try await save(asset, url) {
+                try await save(asset, url, selection) {
                     phase = .addingToPhotos
                     didSubmitToPhotos = true
                     status = .addingToPhotos
