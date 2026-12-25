@@ -74,15 +74,44 @@ struct DisposableGalleryMedia {
             throw Failure.photo
         }
         let verifiedTIFF = properties[kCGImagePropertyTIFFDictionary as String] as? [String: Any]
-        let readDescription = verifiedTIFF?[kCGImagePropertyTIFFImageDescription as String] as? String
+        let iptc = properties[kCGImagePropertyIPTCDictionary as String] as? [String: Any]
+        // ImageIO normalizes JPEG IFD0 tag 270 to IPTC Caption/Abstract and
+        // XMP dc:description[x-default] on the actual Xcode 26.3 runner. A
+        // TIFF dictionary key is not a portable read-back oracle for JPEG.
+        // Accept only known description aliases, never arbitrary metadata text.
+        var descriptions = [
+            verifiedTIFF?[kCGImagePropertyTIFFImageDescription as String] as? String,
+            iptc?[kCGImagePropertyIPTCCaptionAbstract as String] as? String
+        ].compactMap { $0 }.filter { !$0.isEmpty }
+        var tiffDates = [verifiedTIFF?[kCGImagePropertyTIFFDateTime as String] as? String].compactMap { $0 }
+        var digitizedDates = [exif[kCGImagePropertyExifDateTimeDigitized as String] as? String].compactMap { $0 }
+        if let metadata = CGImageSourceCopyMetadataAtIndex(source, 0, nil) {
+            let options = [kCGImageMetadataEnumerateRecursively as String: true] as CFDictionary
+            CGImageMetadataEnumerateTagsUsingBlock(metadata, nil, options) { path, tag in
+                guard let value = CGImageMetadataTagCopyValue(tag) as? String, !value.isEmpty else { return true }
+                switch path as String {
+                case "dc:description", "dc:description[x-default]": descriptions.append(value)
+                case "tiff:DateTime", "xmp:ModifyDate": tiffDates.append(value)
+                case "exif:DateTimeDigitized", "xmp:CreateDate": digitizedDates.append(value)
+                default: break
+                }
+                return true
+            }
+        }
         if index == 71 {
-            guard verifiedTIFF?[kCGImagePropertyTIFFDateTime as String] as? String == stamp,
-                  exif[kCGImagePropertyExifDateTimeDigitized as String] as? String == stamp else {
+            // The raw APP1 read-back in addSyntheticExif verifies every encoded
+            // byte and date pointer. When ImageIO exposes alternate timestamps,
+            // require exact equivalent values too; it may omit or normalize tags.
+            let iso = String(stamp.prefix(10)).replacingOccurrences(of: ":", with: "-") + "T" + String(stamp.suffix(8))
+            let acceptedDates = Set([stamp, iso, iso + "Z", iso + "+00:00", iso + ".000", iso + ".000Z", iso + ".000+00:00"])
+            guard tiffDates.allSatisfy(acceptedDates.contains),
+                  digitizedDates.allSatisfy(acceptedDates.contains) else {
                 print("Synthetic JPEG alternate date read-back failed at index \(index).")
                 throw Failure.photo
             }
         }
-        guard index == 71 ? readDescription == description : readDescription == nil else {
+        let matchesDescription = !descriptions.isEmpty && descriptions.allSatisfy { $0 == description }
+        guard index == 71 ? matchesDescription : descriptions.isEmpty else {
             print("Synthetic JPEG description read-back failed at index \(index).")
             throw Failure.photo
         }
@@ -165,6 +194,10 @@ struct DisposableGalleryMedia {
         }
         guard sawScan else { throw Failure.photo }
         try jpeg.write(to: url, options: .atomic)
+        // The deterministic TIFF IFD offsets, ImageDescription and all three
+        // date tags are part of these exact bytes. This independent file
+        // read-back also guards against a metadata-normalizing disk writer.
+        guard try Data(contentsOf: url) == jpeg else { throw Failure.photo }
     }
 
     private static func writeVideo(to url: URL) throws {
