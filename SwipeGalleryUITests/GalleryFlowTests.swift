@@ -325,8 +325,13 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertFalse(grid.exists, "Magnified pinch returns only to fit")
         XCTAssertEqual(photoMedia.value as? String, originalScale)
         photoMedia.pinch(withScale: 0.55, velocity: -1)
-        XCTAssertTrue(grid.waitForExistence(timeout: 5), "Fresh deliberate inward pinch at fit opens Gallery")
-        retainScreenshot(app, as: "Gallery reached by inward pinch from fit")
+        XCTAssertFalse(grid.exists, "Fresh inward pinch at fit stays in Review")
+        XCTAssertEqual(photoMedia.value as? String, originalScale)
+        XCTAssertEqual(try currentSyntheticMedia(in: app), identity)
+        XCTAssertEqual(app.buttons["queue"].value as? String, queueCount)
+        try openGalleryFromReviewTools(app)
+        XCTAssertTrue(grid.waitForExistence(timeout: 5))
+        retainScreenshot(app, as: "Gallery reached by explicit right-side tool")
         let sameStill = grid.descendants(matching: .any).matching(identifier: "grid-item")
             .matching(NSPredicate(format: "label BEGINSWITH %@", "Photo,")).firstMatch
         XCTAssertTrue(sameStill.waitForExistence(timeout: 5))
@@ -497,8 +502,13 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertFalse(gallery.exists, "Zoomed video returns to fit without leaving review")
         XCTAssertEqual(media.value as? String, originalScale)
         media.pinch(withScale: 0.55, velocity: -1)
-        XCTAssertTrue(gallery.waitForExistence(timeout: 5), "Fresh inward pinch from video fit opens Gallery")
-        retainScreenshot(app, as: "Gallery reached by inward pinch from video fit")
+        XCTAssertFalse(gallery.exists, "Fresh inward pinch from video fit stays in Review")
+        XCTAssertEqual(media.value as? String, originalScale)
+        XCTAssertEqual(try currentSyntheticMedia(in: app), identity)
+        XCTAssertEqual(app.buttons["queue"].value as? String, queueCount)
+        try openGalleryFromReviewTools(app)
+        XCTAssertTrue(gallery.waitForExistence(timeout: 5))
+        retainScreenshot(app, as: "Video Gallery reached by explicit right-side tool")
         let sameVideo = gallery.descendants(matching: .any).matching(identifier: "grid-item")
             .matching(NSPredicate(format: "label BEGINSWITH %@", "Video,")).firstMatch
         XCTAssertTrue(sameVideo.waitForExistence(timeout: 5))
@@ -1318,7 +1328,10 @@ final class GalleryFlowTests: XCTestCase {
         app.buttons["media-details-close"].tap()
         XCTAssertTrue(media.waitForExistence(timeout: 5))
         media.pinch(withScale: 0.55, velocity: -1)
-        XCTAssertTrue(grid.waitForExistence(timeout: 8), "A fresh inward pinch at fit opens Gallery")
+        XCTAssertFalse(grid.exists, "A fresh inward pinch at fit stays in Review")
+        XCTAssertEqual(app.buttons["queue"].value as? String, queue)
+        try openGalleryFromReviewTools(app)
+        XCTAssertTrue(grid.waitForExistence(timeout: 8))
         let photos = app.descendants(matching: .any).matching(identifier: "grid-item")
             .matching(NSPredicate(format: "label BEGINSWITH 'Photo,'"))
         let positive = photos.element(boundBy: 0), negative = photos.element(boundBy: 1)
@@ -1399,6 +1412,9 @@ final class GalleryFlowTests: XCTestCase {
         app.buttons["media-details-close"].tap()
         XCTAssertTrue(stillMedia.waitForExistence(timeout: 5))
         stillMedia.pinch(withScale: 0.55, velocity: -1)
+        XCTAssertFalse(grid.exists, "Repeated inward pinch must never leave Review")
+        XCTAssertEqual(app.buttons["queue"].value as? String, queue)
+        try openGalleryFromReviewTools(app)
         XCTAssertTrue(grid.waitForExistence(timeout: 8))
         XCTAssertTrue(negative.waitForExistence(timeout: 5) && negative.isHittable)
         negative.tap()
@@ -1432,15 +1448,29 @@ final class GalleryFlowTests: XCTestCase {
     }
 
     @MainActor
+    private func openGalleryFromReviewTools(_ app: XCUIApplication) throws {
+        let rail = app.descendants(matching: .any)["review-tool-rail"]
+        let gallery = rail.buttons["open-grid"]
+        XCTAssertTrue(rail.waitForExistence(timeout: 5))
+        XCTAssertTrue(gallery.waitForExistence(timeout: 5) && gallery.isEnabled && gallery.isHittable)
+        XCTAssertEqual(app.buttons.matching(identifier: "open-grid").count, 1)
+        XCTAssertGreaterThanOrEqual(gallery.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(gallery.frame.height, 44)
+        for id in ["crop", "transform-media-copy"] {
+            let item = rail.buttons[id]
+            if item.exists { XCTAssertGreaterThan(gallery.frame.midX, item.frame.midX) }
+        }
+        gallery.tap()
+    }
+
+    @MainActor
     func testGalleryNavigationDragCommitCancelAndOrdinaryTap() throws {
         try requireDisposablePhotosFixture(); continueAfterFailure = false
         let app = XCUIApplication()
         app.launchEnvironment["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] = "1"
         app.launch()
         let queue = openReviewForComparisonFollowup(app)
-        let headerGallery = app.buttons["open-grid"]
-        XCTAssertTrue(headerGallery.waitForExistence(timeout: 5) && headerGallery.isEnabled && headerGallery.isHittable)
-        headerGallery.tap()
+        try openGalleryFromReviewTools(app)
         let grid = app.scrollViews["photo-grid"]
         XCTAssertTrue(grid.waitForExistence(timeout: 8))
         let dock = app.descendants(matching: .any)["gallery-navigation-dock"]
@@ -1472,7 +1502,7 @@ final class GalleryFlowTests: XCTestCase {
                        "Released drag must commit the selected destination route")
         XCTAssertEqual(app.buttons["queue"].value as? String, queue)
         // Accessible ordinary tap works independently of the continuous gesture.
-        headerGallery.tap()
+        try openGalleryFromReviewTools(app)
         XCTAssertTrue(grid.waitForExistence(timeout: 5) && gallery.isSelected)
         // The lazy grid only exposes a moving accessibility window, and the
         // disposable simulator also has stock Photos. A global ordinal 71
@@ -1526,6 +1556,7 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(back.frame.width, 44)
         XCTAssertGreaterThanOrEqual(back.frame.height, 44)
         XCTAssertFalse(queue.isEnabled, "Other header actions stay disabled during an edit")
+        XCTAssertFalse(app.buttons["open-grid"].exists, "Gallery is unavailable while a crop draft owns Review")
         cropRatio.tap()
         back.tap()
         XCTAssertTrue(app.buttons["Back to gallery"].waitForExistence(timeout: 5))
@@ -1568,6 +1599,7 @@ final class GalleryFlowTests: XCTestCase {
         let stop = app.buttons["media-copy-stop"]
         XCTAssertTrue(stop.waitForExistence(timeout: 10), "Fixture holds the copy before Photos import")
         XCTAssertFalse(back.isEnabled, "Back cannot bypass explicit Stop while this editor owns a copy")
+        XCTAssertFalse(app.buttons["open-grid"].exists, "Gallery cannot bypass the active copy owner")
         XCTAssertFalse(app.buttons["cancel-media-copy"].isEnabled)
         stop.tap()
         XCTAssertTrue(app.descendants(matching: .any)["media-copy-stopped"].waitForExistence(timeout: 5))

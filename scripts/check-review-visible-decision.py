@@ -17,7 +17,7 @@ checks={
 "accessibility Keep and Queue use same gate": surface.count("if canDecideMedia { decide(")==2 and ".accessibilityActions {" in surface,
 "dock blocks Delete Keep and Favourite while source absent":dock.count("enabled: canDecide") == 3 and "enabled: canUndo" in dock,
 "practice stays nonmutating and live submit rechecks current receipt": "SwipeTourProgress.blocksLiveAction" in submit and "guard canDecideDisplayedAsset(asset, practiceOnly: false)" in submit,
-"browse and explicit gallery escape stay available on absent media without implicit pinch navigation": 'Text("Open gallery grid")) { presentGrid() }' in surface and 'identifier: "open-grid"' in app and "navigate(direction)" in surface and "guard !disabled, !editing, panel == .none else { return }" in card and "galleryAvailable: hasVisibleMedia" in surface and "hold: openCompactInformation" in surface,
+"browse and explicit gallery escape stay available on absent media without implicit pinch navigation": 'Text("Open gallery grid")) { presentGrid() }' in surface and 'identifier: "open-grid"' in card and "navigate(direction)" in surface and "guard !disabled, !editing, panel == .none else { return }" in card and "metadataAvailable: hasVisibleMedia" in surface and "hold: openCompactInformation" in surface,
 }
 for name,ok in checks.items():print(("PASS " if ok else "FAIL ")+name)
 print(f"{sum(checks.values())}/{len(checks)} visible review decision contracts")

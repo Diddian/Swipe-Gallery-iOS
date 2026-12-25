@@ -49,14 +49,14 @@ final class PhotoComparisonFlowTests: XCTestCase {
         }
         let gallery = app.buttons["open-grid"]
         XCTAssertTrue(gallery.waitForExistence(timeout: 10) && gallery.isEnabled && gallery.isHittable,
-                      "Real header gallery entry must be ready after loading fixture media")
+                      "Real review tool gallery entry must be ready after loading fixture media")
         XCTAssertEqual(app.buttons.matching(identifier: "open-grid").count, 1)
         gallery.tap()
         let open = app.buttons["open-fade-comparison"]
         XCTAssertTrue(open.waitForExistence(timeout: 10) && open.isEnabled)
         XCTAssertTrue(app.scrollViews["photo-grid"].exists, "Use the existing gallery")
         // In the grid (without bulk selection), the floating navigation dock
-        // replaces the review action dock. The header gallery button is absent
+        // replaces the review action dock. The review tool gallery button is absent
         // and the Gallery navigation button intentionally uses the same ID.
         let navigation = app.descendants(matching: .any)["gallery-navigation-dock"]
         XCTAssertTrue(navigation.waitForExistence(timeout: 10))

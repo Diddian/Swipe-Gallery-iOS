@@ -4,6 +4,7 @@ import sys
 
 root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[1]
 app = (root / "SwipeGallery/SwipeGalleryApp.swift").read_text()
+card = (root / "SwipeGallery/ReviewCard.swift").read_text()
 ui = (root / "SwipeGallery/GalleryExperienceViews.swift").read_text()
 burst = (root / "SwipeGallery/BestShotView.swift").read_text()
 history = app.split("private var history: some View", 1)[-1]
@@ -16,9 +17,9 @@ demo = settings.split("private struct GallerySamplePhotoReview:", 1)[-1] if (
 ) else ""
 history_pos = app.find('title: "Review history", identifier: "gallery-history"')
 gear_pos = app.find('title: "Settings", identifier: "gallery-settings"')
-grid_pos = app.find('title: "Open gallery grid", identifier: "open-grid"')
+grid_pos = card.find('title: "Open gallery grid", identifier: "open-grid"')
 checks = {
-    "gear follows History and precedes Grid": 0 <= history_pos < gear_pos < grid_pos,
+    "gear follows History; Gallery moved to media tool rail": 0 <= history_pos < gear_pos and grid_pos >= 0 and 'identifier: "open-grid"' not in app,
     "Settings available without Photos gate": "if route == .settings {" in app and
         'identifier: "gallery-settings"' in app and 'GallerySlidingActions(items: headerActions(gallery: false)' in app and 'if !keptOnly {' in app,
     "native Settings form retains existing preference":

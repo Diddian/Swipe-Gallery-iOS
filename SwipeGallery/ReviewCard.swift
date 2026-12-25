@@ -51,6 +51,7 @@ struct ReviewCard: View {
     let bestShot: (() -> Void)?
     let browseDirection: ReviewBrowseDirection?
     let browse: (ReviewBrowseDirection) -> Bool
+    let galleryNavigationAllowed: Bool
     let showGrid: () -> Void
     let motion: Namespace.ID?
     let nudge: CGFloat
@@ -63,7 +64,6 @@ struct ReviewCard: View {
     @State private var presentationToken = UUID()
     @State private var browseArrived = false
     @State private var zoom = ReviewZoomViewport()
-    @State private var galleryPinchScale: CGFloat = 1
     @State private var photo: UIImage?
     @State private var loadingPreview: UIImage?
     @State private var player: AVPlayer?
@@ -188,7 +188,6 @@ struct ReviewCard: View {
             metadataFingerprint = fingerprint
         }
         .onChange(of: panel) { _, _ in
-            galleryPinchScale = 1
             metadataCopyReceipt = false
             metadataExpanded = false
         }
@@ -202,7 +201,6 @@ struct ReviewCard: View {
         }
         .onChange(of: asset.fingerprint) { _, _ in
             resetZoom()
-            galleryPinchScale = 1
             details = []
             detailsFingerprint = nil
             embeddedDetails = nil
@@ -225,9 +223,7 @@ struct ReviewCard: View {
                   scrubTime == nil, !seekQueue.isSeeking else { return }
             requestSeek(0, precision: .exact, player: player)
         }
-        .onChange(of: disabled) { _, blocked in if blocked { galleryPinchScale = 1 } }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { galleryPinchScale = 1 }
             if let player { updatePlayback(player) }
         }
         .onDisappear {
@@ -248,7 +244,6 @@ struct ReviewCard: View {
                     CropGuideGeometry(session: $0.session.wrappedValue, media: zoomMediaSize, in: geometry.size)
                 }
                 mountedMedia(in: geometry.size, crop: cropGeometry)
-                    .scaleEffect(editing || reduceMotion ? 1 : galleryPinchScale)
                     .galleryMediaMotion(id: asset.localIdentifier, in: motion)
                     .offset(x: editing ? 0 : nudge + (hasVisibleMedia ? arrivalOffset : 0))
                     .accessibilityHidden(true)
@@ -334,11 +329,9 @@ struct ReviewCard: View {
     private func gestureSurface(_ viewport: CGSize) -> some View {
         let surface = ReviewStageGesture(disabled: disabled || editing || panel != .none || scenePhase != .active,
             zoomed: zoom.isZoomed, decisionAvailable: canDecideMedia, contextID: asset.fingerprint,
-            galleryAvailable: hasVisibleMedia && !practiceOnly, tap: { location in
+            metadataAvailable: hasVisibleMedia && !practiceOnly, tap: { location in
             if let direction = ReviewBrowseDirection.at(x: location.x, width: viewport.width) { navigate(direction) }
-        }, hold: openCompactInformation, galleryPinch: presentGrid, pinchPreview: { scale in
-            if galleryPinchScale != scale { galleryPinchScale = scale }
-        }, pinch: { factor, location in
+        }, hold: openCompactInformation, pinch: { factor, location in
             guard hasVisibleMedia else { return }
             zoom = zoom.magnified(by: factor, around: location, in: viewport, media: zoomMediaSize)
         }, pan: { delta in
@@ -415,6 +408,7 @@ struct ReviewCard: View {
 
     private func presentGrid() {
         guard !disabled, !editing, panel == .none else { return }
+        guard galleryNavigationAllowed else { return }
         player?.pause()
         showGrid()
     }
@@ -586,6 +580,9 @@ struct ReviewCard: View {
         if zoom.isZoomed { result.append(.init(symbol: "arrow.down.right.and.arrow.up.left", title: "Reset zoom", identifier: "reset-review-zoom", iconOnly: true, action: resetZoom)) }
         if let crop { result.append(.init(symbol: "crop", title: "Crop", identifier: "crop", enabled: !(asset.mediaType == .video && transformCopyBlocked), iconOnly: true, action: crop)) }
         if let transformCopy { result.append(.init(symbol: "rotate.right", title: "Rotate", identifier: "transform-media-copy", enabled: !transformCopyBlocked, iconOnly: true, action: transformCopy)) }
+        if !editing {
+            result.append(.init(symbol: "square.grid.2x2", title: "Open gallery grid", identifier: "open-grid", enabled: galleryNavigationAllowed, iconOnly: true, action: presentGrid))
+        }
         return result
     }
 

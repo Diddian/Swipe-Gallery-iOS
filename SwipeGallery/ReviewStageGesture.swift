@@ -40,52 +40,22 @@ struct ReviewTouchRun {
     }
 }
 
-/// A fit-origin inward pinch is a distinct, release-committed route intent.
-/// A gesture beginning magnified, or one that zooms outwards past 1.01,
-/// remains a viewing zoom for the entire contact run.
-struct ReviewGalleryPinchIntent {
-    static let commitScale: CGFloat = 0.80
-    enum Update: Equatable {
-        case none
-        case preview(CGFloat)
-        case zoom(CGFloat)
-    }
+/// A two-contact gesture owns viewing zoom only. Cancellation, changed
+/// context, and additional contacts cannot revive the same gesture.
+struct ReviewPinchSession {
     private(set) var active = false
-    private(set) var galleryCandidate = false
-    private(set) var cumulative: CGFloat = 1
 
-    mutating func begin(atFit: Bool, eligible: Bool) {
-        active = true
-        galleryCandidate = atFit && eligible
-        cumulative = 1
+    mutating func begin(eligible: Bool) { active = eligible }
+    mutating func factor(_ value: CGFloat) -> CGFloat? {
+        guard active else { return nil }
+        guard value.isFinite, value > 0 else { invalidate(); return nil }
+        return value
     }
-
-    mutating func update(factor: CGFloat) -> Update {
-        guard active else { return .none }
-        guard factor.isFinite && factor > 0 else { invalidate(); return .none }
-        guard galleryCandidate else { return .zoom(factor) }
-        let next = cumulative * factor
-        guard next.isFinite, next > 0 else { invalidate(); return .none }
-        cumulative = max(0.01, next)
-        if cumulative > 1.01 {
-            galleryCandidate = false
-            // Resume the normal zoom owner from the true cumulative fit scale,
-            // not the latest reverse delta after the inward preview.
-            return .zoom(cumulative)
-        }
-        return .preview(max(0.84, min(1, cumulative)))
-    }
-
-    mutating func finish(stillEligible: Bool, atFit: Bool) -> Bool {
-        let commit = active && galleryCandidate && stillEligible && atFit && cumulative <= Self.commitScale
+    mutating func invalidate() { active = false }
+    mutating func finish() -> Bool {
+        let completed = active
         invalidate()
-        return commit
-    }
-
-    mutating func invalidate() {
-        active = false
-        galleryCandidate = false
-        cumulative = 1
+        return completed
     }
 }
 
@@ -150,11 +120,9 @@ struct ReviewStageGesture: UIViewRepresentable {
     let zoomed: Bool
     let decisionAvailable: Bool
     let contextID: String
-    let galleryAvailable: Bool
+    let metadataAvailable: Bool
     let tap: (CGPoint) -> Void
     let hold: () -> Void
-    let galleryPinch: () -> Void
-    let pinchPreview: (CGFloat) -> Void
     let pinch: (CGFloat, CGPoint) -> Void
     let pan: (CGSize) -> Void
     let reviewDrag: (CGSize) -> Void
@@ -197,15 +165,15 @@ struct ReviewStageGesture: UIViewRepresentable {
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var parent: ReviewStageGesture
         private var run = ReviewTouchRun()
-        private var galleryIntent = ReviewGalleryPinchIntent()
+        private var pinchSession = ReviewPinchSession()
         private var priorPan = CGPoint.zero
         private var panStartedZoomed = false
 
         init(_ parent: ReviewStageGesture) { self.parent = parent }
 
         func updateParent(_ next: ReviewStageGesture) {
-            if next.contextID != parent.contextID || next.disabled || (!next.galleryAvailable && galleryIntent.galleryCandidate) {
-                galleryIntent.invalidate()
+            if next.contextID != parent.contextID || next.disabled {
+                pinchSession.invalidate()
             }
             parent = next
         }
@@ -213,7 +181,7 @@ struct ReviewStageGesture: UIViewRepresentable {
         func onTouchStart(_ existing: Int, _ joined: Int) {
             run.begin(activeContacts: existing, newContacts: joined, reviewReady: parent.decisionAvailable)
             if run.pinched { parent.reviewDrag(.zero) }
-            if run.maximumContacts > 2 { galleryIntent.invalidate(); parent.pinchPreview(1) }
+            if run.maximumContacts > 2 { pinchSession.invalidate() }
         }
 
         @objc func didTap(_ recognizer: UITapGestureRecognizer) {
@@ -223,7 +191,7 @@ struct ReviewStageGesture: UIViewRepresentable {
 
         @objc func didHold(_ recognizer: UILongPressGestureRecognizer) {
             guard recognizer.state == .began, !parent.disabled,
-                  recognizer.numberOfTouches == 1, parent.galleryAvailable, run.reviewReadyAtStart, run.claimMetadataHold() else { return }
+                  recognizer.numberOfTouches == 1, parent.metadataAvailable, run.reviewReadyAtStart, run.claimMetadataHold() else { return }
             parent.reviewDrag(.zero)
             parent.hold()
             #if DEBUG && targetEnvironment(simulator)
@@ -235,44 +203,31 @@ struct ReviewStageGesture: UIViewRepresentable {
 
         @objc func didPinch(_ recognizer: UIPinchGestureRecognizer) {
             guard !parent.disabled, !run.metadataHoldClaimed else {
-                galleryIntent.invalidate(); parent.pinchPreview(1); return
+                pinchSession.invalidate(); return
             }
-            // Do not infer a second gesture from returning a magnified view to fit.
-            // Every route intent is tied to one newly begun two-contact run.
             if recognizer.state == .began {
-                galleryIntent.begin(atFit: !parent.zoomed,
-                    eligible: parent.galleryAvailable && run.reviewReadyAtStart && run.maximumContacts <= 2 && recognizer.numberOfTouches == 2)
+                pinchSession.begin(eligible: run.reviewReadyAtStart &&
+                    run.maximumContacts <= 2 && recognizer.numberOfTouches == 2)
             }
             switch recognizer.state {
             case .began, .changed, .ended:
                 run.cancelReviewActions()
                 parent.reviewDrag(.zero)
-                if run.maximumContacts > 2 || (!parent.galleryAvailable && galleryIntent.galleryCandidate) {
-                    galleryIntent.invalidate(); parent.pinchPreview(1)
-                }
-                let location = recognizer.location(in: recognizer.view)
-                switch galleryIntent.update(factor: recognizer.scale) {
-                case .preview(let scale): parent.pinchPreview(scale)
-                case .zoom(let factor): parent.pinchPreview(1); parent.pinch(factor, location)
-                case .none: parent.pinchPreview(1)
+                if run.maximumContacts > 2 { pinchSession.invalidate() }
+                if let factor = pinchSession.factor(recognizer.scale) {
+                    parent.pinch(factor, recognizer.location(in: recognizer.view))
                 }
                 recognizer.scale = 1
                 if recognizer.state == .ended {
-                    let commit = galleryIntent.finish(stillEligible: parent.galleryAvailable && run.maximumContacts == 2,
-                                                       atFit: !parent.zoomed)
-                    if commit {
-                        parent.galleryPinch()
-                        #if DEBUG && targetEnvironment(simulator)
-                        if ProcessInfo.processInfo.environment["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] == "1" {
-                            GalleryDiagnostics.record("review.gallery-pinch.ended")
-                        }
-                        #endif
+                    let completed = pinchSession.finish()
+                    #if DEBUG && targetEnvironment(simulator)
+                    if completed && ProcessInfo.processInfo.environment["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] == "1" {
+                        GalleryDiagnostics.record("review.pinch-zoom.ended")
                     }
-                    parent.pinchPreview(1)
+                    #endif
                 }
             case .cancelled, .failed:
-                galleryIntent.invalidate()
-                parent.pinchPreview(1)
+                pinchSession.invalidate()
                 parent.reviewDrag(.zero)
             default: break
             }

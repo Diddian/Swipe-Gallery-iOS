@@ -642,6 +642,7 @@ struct GalleryView: View {
                           bestShot: canCompare ? openBestShot : nil,
                           browseDirection: browseArrival?.fingerprint == asset.fingerprint ? browseArrival?.direction : nil,
                           browse: { direction in browse(direction, from: asset) },
+                          galleryNavigationAllowed: store.canRead && !store.working && !headerEditing && !mediaCopyJob.isActive,
                           showGrid: { openGrid(from: asset) }, motion: reduceMotion ? nil : mediaMotion,
                           nudge: coachActive && !reduceMotion ? coachNudge : 0,
                           decide: { action, image in submit(action, asset: asset, image: image, practiceOnly: practiceOnly) },
@@ -826,9 +827,6 @@ struct GalleryView: View {
         if !keptOnly {
             result.append(.init(symbol: "clock.arrow.circlepath", title: "Review history", identifier: "gallery-history", iconOnly: true) { sheet = .history })
             result.append(.init(symbol: "gearshape", title: "Settings", identifier: "gallery-settings", iconOnly: true) { sheet = .settings })
-            if !gallery && displayedAsset != nil {
-                result.append(.init(symbol: "square.grid.2x2", title: "Open gallery grid", identifier: "open-grid", enabled: store.canRead && !store.working, iconOnly: true, action: openGrid))
-            }
         }
         return result
     }

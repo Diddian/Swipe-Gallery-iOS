@@ -19,7 +19,7 @@ checks = {
         and navigation_component.count('identifier: "Back to review", index: 0') == 1
         and '.accessibilityIdentifier(identifier)' in navigation_component
         and '.accessibilityAddTraits(selected == index ? .isSelected : [])' in navigation_component
-        and app.count('identifier: "open-grid"') == 1 and '.accessibilityIdentifier(item.identifier)' in dock
+        and app.count('identifier: "open-grid"') == 0 and card.count('identifier: "open-grid"') == 1 and '.accessibilityIdentifier(item.identifier)' in dock
         and 'if !fadePicking && !showsActions && showsNavigation' in app and 'else if showsNavigation && route != .grid' in app
         and 'else if showsActions' in app,
     "coach group does not replace its actionable Skip identifier":
