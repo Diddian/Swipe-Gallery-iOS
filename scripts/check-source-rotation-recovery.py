@@ -21,7 +21,7 @@ checks = {
     "ordinary dismissal cannot unblock uncertain handoff": "entry.failure?.retryable == true" in dismiss,
     "checking Photos only clears its guard, without scheduling a copy": "entry.failure = nil" in resolve and "deadline" not in resolve and "entry.lastSavedTurns = intent.turns" in resolve,
     "receipt shown against source fingerprint, not most recent global job": "quickRotation.failure(for: asset.fingerprint)" in show and "failure.intent.snapshot.fingerprint == asset.fingerprint" in show,
-    "native 44pt inline recovery without popups": 'Button("Copy found")' in a and 'Button("No copy found")' in a and 'Button("Retry rotation")' in a and 'resolveRotationReceipt(failure, copyFound: true)' in a and 'resolveRotationReceipt(failure, copyFound: false)' in a,
+    "native 44pt inline recovery without popups": 'title: "Copy found", identifier: "media-rotation-copy-found"' in a and 'title: "No copy found", identifier: "media-rotation-no-copy-found"' in a and 'title: "Retry rotation", identifier: "media-rotation-retry"' in a and "GallerySlidingActions(items: rotationFailureActions(failure)" in a and 'resolveRotationReceipt(failure, copyFound: true)' in a and 'resolveRotationReceipt(failure, copyFound: false)' in a,
     "other pending assets use previous single worker": "scheduleQuickRotation()" in finish and "let original = intent.snapshot" in a,
     "unchanged no duplicate PHPhotoKit import guard": "var allowsExplicitRetry: Bool { self != .addingToPhotos }" in j and "sourceUnavailable" in finish,
 }

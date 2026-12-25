@@ -14,13 +14,13 @@ settings = ui.split("struct GallerySettingsView:", 1)[-1] if "struct GallerySett
 demo = settings.split("private struct GallerySamplePhotoReview:", 1)[-1] if (
     "private struct GallerySamplePhotoReview:" in settings
 ) else ""
-history_pos = app.find('label: "Review history"')
-gear_pos = app.find('label: "Settings") { sheet = .settings }')
-grid_pos = app.find('label: "Open gallery grid"')
+history_pos = app.find('title: "Review history", identifier: "gallery-history"')
+gear_pos = app.find('title: "Settings", identifier: "gallery-settings"')
+grid_pos = app.find('title: "Open gallery grid", identifier: "open-grid"')
 checks = {
     "gear follows History and precedes Grid": 0 <= history_pos < gear_pos < grid_pos,
     "Settings available without Photos gate": "if route == .settings {" in app and
-        'accessibilityIdentifier("gallery-settings")' in app,
+        'identifier: "gallery-settings"' in app and 'GallerySlidingActions(items: headerActions(gallery: false)' in app and 'if !keptOnly {' in app,
     "native Settings form retains existing preference":
         "NavigationStack {" in settings and "Form {" in settings and
         'Toggle("Show swipe guide", isOn: $showSwipeGuide)' in settings and

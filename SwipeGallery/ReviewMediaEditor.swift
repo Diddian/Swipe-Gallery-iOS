@@ -35,44 +35,35 @@ struct ReviewMediaEditor: View {
     }
 
     private var controls: some View {
-        ReviewDockRow {
-            ReviewDockButton(symbol: "xmark", title: "Cancel", identifier: "cancel-media-copy", action: close)
-                .disabled(ownCopyBusy)
-            if !(asset.mediaType == .video && request.enteringCrop) {
-                ReviewDockButton(symbol: "rotate.right", title: "Rotate", identifier: "rotate-media-copy",
-                                 accessibilityTitle: "Rotate clockwise") {
-                    withAnimation(reduceMotion || asset.mediaType == .video ? nil : .easeInOut(duration: 0.18)) {
-                        selection.rotateClockwise()
-                    }
-                }
-                .disabled(!previewReady || copyBusy)
-            }
-            ReviewDockButton(symbol: "arrow.counterclockwise", title: "Reset", identifier: "reset-media-copy") {
-                selection = ReviewMediaTransform()
-            }
-            .disabled(selection == ReviewMediaTransform() || copyBusy || submissionUncertain)
-            if asset.mediaType == .video && request.enteringCrop {
-                let mode = selection.frameMode
-                ReviewDockButton(symbol: mode == .locked ? "lock" : mode == .freeform ? "crop" : "aspectratio",
-                                 title: LocalizedStringKey(mode.label), identifier: "video-crop-ratio-mode",
-                                 accessibilityTitle: "Crop frame options") {
-                    guard let displaySize = videoDisplaySize else { return }
-                    selection.cycleFrameMode(displaySize: displaySize)
-                }
-                .accessibilityValue(mode.label)
-                .accessibilityHint("Switch to \(mode.next.label)")
-                .disabled(!previewReady || copyBusy || submissionUncertain || videoDisplaySize == nil)
-            }
-            ReviewDockButton(symbol: submissionUncertain ? "photo.on.rectangle" : error != nil ? "arrow.clockwise" : "checkmark",
-                             title: copyBusy ? "Copy in progress" : submissionUncertain ? "Check Photos"
-                                 : error != nil ? "Retry" : preparation == nil ? "Preparing" : "Save copy",
-                             identifier: "save-media-copy", style: .keep) {
-                if error != nil { generation += 1 }
-                else { apply() }
-            }
-            .accessibilityHint(submissionUncertain ? "Photos did not confirm the copy. Check Photos before trying again." : error ?? "")
-            .disabled(copyBusy || submissionUncertain || (error == nil && (preparation == nil || !previewReady || !selection.hasChanges)))
+        GallerySlidingActions(items: editorItems, context: "transform-\(request.sessionID)-\(selection.frameMode.label)-\(selection.quarterTurns)-\(copyBusy)")
+    }
+
+    private var editorItems: [GalleryActionItem] {
+        var result: [GalleryActionItem] = [
+            .init(symbol: "xmark", title: "Cancel", identifier: "cancel-media-copy", style: .delete, enabled: !ownCopyBusy, glyphOnlyTint: true, action: close)
+        ]
+        if !(asset.mediaType == .video && request.enteringCrop) {
+            result.append(.init(symbol: "rotate.right", title: "Rotate", identifier: "rotate-media-copy", enabled: previewReady && !copyBusy, accessibilityTitle: "Rotate clockwise") {
+                withAnimation(reduceMotion || asset.mediaType == .video ? nil : .easeInOut(duration: 0.18)) { selection.rotateClockwise() }
+            })
         }
+        result.append(.init(symbol: "arrow.counterclockwise", title: "Reset", identifier: "reset-media-copy", enabled: selection != ReviewMediaTransform() && !copyBusy && !submissionUncertain) { selection = ReviewMediaTransform() })
+        if asset.mediaType == .video && request.enteringCrop {
+            let mode = selection.frameMode
+            result.append(.init(symbol: mode == .locked ? "lock" : mode == .freeform ? "crop" : "aspectratio", title: LocalizedStringKey(mode.label), identifier: "video-crop-ratio-mode", style: mode == .locked ? .favourite : .standard,
+                                enabled: previewReady && !copyBusy && !submissionUncertain && videoDisplaySize != nil, accessibilityTitle: "Crop frame options", value: mode.label, hint: "Switch to \(mode.next.label)", glyphOnlyTint: true) {
+                guard let displaySize = videoDisplaySize else { return }
+                selection.cycleFrameMode(displaySize: displaySize)
+            })
+        }
+        result.append(.init(symbol: submissionUncertain ? "photo.on.rectangle" : error != nil ? "arrow.clockwise" : "checkmark",
+                            title: copyBusy ? "Copy in progress" : submissionUncertain ? "Check Photos" : error != nil ? "Retry" : preparation == nil ? "Preparing" : "Save copy",
+                            identifier: "save-media-copy", style: .keep,
+                            enabled: !copyBusy && !submissionUncertain && (error != nil || (preparation != nil && previewReady && selection.hasChanges)),
+                            hint: submissionUncertain ? "Photos did not confirm the copy. Check Photos before trying again." : error ?? "") {
+                if error != nil { generation += 1 } else { apply() }
+            })
+        return result
     }
 
     private func prepare() async {

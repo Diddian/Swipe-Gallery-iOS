@@ -16,20 +16,20 @@ def read(name):
     return result.stdout
 
 app, card, model, guide, renderer, store, mode = map(read, ["SwipeGalleryApp", "ReviewCard", "CropSession", "CropEditor", "PhotoCropRenderer", "GalleryStore", "CropFrameMode"])
-dock = app.partition("private func cropActions")[2].partition("private var rotationNow")[0]
+dock = app.partition("private func cropItems")[2].partition("private var rotationNow")[0]
 rail = card.partition("private var toolRail")[2].partition("private func playbackBar")[0]
 checks = {
     "mode control cycles in the four-button dock without menu": "crop?.cycleFrameMode()" in dock
-        and 'identifier: "crop-ratio"' in dock and "Menu {" not in dock and ".accessibilityHint(" in dock,
-    "photo numeric aspect is on top and lower switch is mode-only": 'ratioTool(draft.wrappedValue.templateControlLabel' in rail
-        and 'Text(verbatim: value)' in rail and '.accessibilityValue(Text(verbatim: accessibilityValue ?? value))' in rail
-        and 'title: LocalizedStringKey(mode.label)' in dock and '.accessibilityValue(mode.label)' in dock
+        and 'identifier: "crop-ratio"' in dock and "Menu {" not in dock and "hint: " in dock,
+    "photo numeric aspect is on top and lower switch is mode-only": 'textIcon: draft.wrappedValue.templateControlLabel' in rail
+        and 'value: draft.wrappedValue.templateControlAccessibilityValue' in rail
+        and 'title: LocalizedStringKey(mode.label)' in dock and 'value: mode.label' in dock
         and 'modeTitle' not in dock and 'case .locked: "Lock ratio"' in mode
         and 'if placement.mode == .locked, let index' not in model,
-    "video has the same top placement and keeps one save-copy owner": 'ratioTool(videoPresetLabel(for: transformEdit)' in rail
-        and 'id: "video-copy-ratio"' in rail and 'id: "rotate-media-copy"' in rail
+    "video has the same top placement and keeps one save-copy owner": 'textIcon: transformEdit.templateControlLabel' in rail
+        and 'identifier: "video-copy-ratio"' in rail and 'identifier: "rotate-media-copy"' in rail
         and 'transformSelection.cycleFraming()' in app,
-    "template and rotate are quiet retained circular tools": 'id: "crop-template"' in rail and 'id: "rotate-crop"' in rail
+    "template and rotate are quiet retained shared controls": 'identifier: "crop-template"' in rail and 'identifier: "rotate-crop"' in rail
         and "draft.wrappedValue.cycleTemplate()" in rail and "draft.wrappedValue.rotateClockwise()" in rail,
     "end-to-end rotate stays in draft and renders before crop": "cropEdit?.session.wrappedValue.placement.quarterTurns" in card
         and ".rotationEffect(.degrees(Double(turns) * 90))" in card and "crop.placement.quarterTurns" in renderer
@@ -41,7 +41,7 @@ checks = {
     "one placement owner preserves undo, real mode math and photo gestures": "var customAspect: CGFloat?" in model
         and "func cycleFrameMode()" in model and "if placement.mode == .freeform, let custom" in model
         and "session.finishStep(from: origin)" in guide and "MagnifyGesture()" in guide,
-    "persist via old explicit save and non-destructive Photos adjustment": "endCrop(\"cancel\")" in dock
+    "persist via old explicit save and non-destructive Photos adjustment": "action: cancelCurrentEdit" in dock and 'else { endCrop("cancel") }' in app.partition("private func cancelCurrentEdit")[2].partition("private func editBackButton")[0]
         and "await store.saveCrop(crop, for: asset, preparation: cropInput)" in dock
         and "contentEditingOutput = output" in store and "beginTransformCopy(asset, enteringCrop: true)" in app,
 }

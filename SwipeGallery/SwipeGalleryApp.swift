@@ -260,7 +260,7 @@ struct GalleryView: View {
 
     private var galleryLayout: some View {
         VStack(spacing: 8) {
-            header.disabled(store.working || crop != nil || inlineMode != nil)
+            header.disabled(store.working)
             if coachActive {
                 HStack(spacing: 8) {
                     Text("Practice here. Left queues, right keeps.")
@@ -360,6 +360,35 @@ struct GalleryView: View {
     }
     private func openSample() { inlineMode = .bestShot(.sample) }
 
+    private var headerEditing: Bool { crop != nil || inlineMode != nil }
+
+    private var canCancelCurrentEdit: Bool {
+        guard !store.working, headerEditing else { return false }
+        if let request = transformRequest {
+            return draftLifecycle.active?.session != request.sessionID
+        }
+        return true
+    }
+
+    /// The Back arrow and dock Cancel/Skip share the same user exit policy.
+    /// Completion and recovery still own closeInlineMode independently.
+    private func cancelCurrentEdit() {
+        guard canCancelCurrentEdit else { return }
+        if crop != nil {
+            if batch != nil { endCrop("skip"); advanceBatch() }
+            else { endCrop("cancel") }
+        } else if inlineMode != nil {
+            closeInlineMode()
+        }
+    }
+
+    private var editBackButton: some View {
+        iconButton("chevron.left", label: crop != nil && batch != nil ? "Skip crop" : showingBestShot ? "Close Best Shot" : "Cancel edit", action: cancelCurrentEdit)
+            .galleryGlass(in: Circle(), interactive: true)
+            .disabled(!canCancelCurrentEdit)
+            .accessibilityIdentifier("edit-back")
+    }
+
     @ViewBuilder private var copyStatus: some View {
         if let receipt = visibleTransformReceipt {
             VStack(alignment: .leading, spacing: 2) {
@@ -367,15 +396,12 @@ struct GalleryView: View {
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(GalleryTheme.delete)
                 HStack {
-                    Button("Copy found") { resolveTransformReceipt(receipt, copyFound: true) }
-                        .frame(minHeight: 44)
-                        .accessibilityIdentifier("media-transform-copy-found")
-                        .disabled(!store.canResolveTransformCopyReceipt(receipt))
-                    Spacer(minLength: 4)
-                    Button("No copy found") { resolveTransformReceipt(receipt, copyFound: false) }
-                        .frame(minHeight: 44)
-                        .accessibilityIdentifier("media-transform-no-copy-found")
-                        .disabled(!store.canResolveTransformCopyReceipt(receipt))
+                    GalleryControlGroup {
+                        GallerySlidingActions(items: [
+                            .init(symbol: "checkmark.circle", title: "Copy found", identifier: "media-transform-copy-found", enabled: store.canResolveTransformCopyReceipt(receipt)) { resolveTransformReceipt(receipt, copyFound: true) },
+                            .init(symbol: "xmark.circle", title: "No copy found", identifier: "media-transform-no-copy-found", enabled: store.canResolveTransformCopyReceipt(receipt)) { resolveTransformReceipt(receipt, copyFound: false) }
+                        ], context: "copy-receipt-\(receipt.sourceFingerprint)")
+                    }
                 }
             }
             .padding(.horizontal, 12).padding(.vertical, 4)
@@ -399,25 +425,8 @@ struct GalleryView: View {
             // The currently viewed asset owns this receipt, not the last job.
             VStack(alignment: .leading, spacing: 2) {
                 Text(failure.message).font(.footnote).foregroundStyle(GalleryTheme.delete)
-                HStack {
-                    if failure.retryable {
-                        if let intent = visibleRotationRetry {
-                            Button("Retry rotation") { retryQuickRotation(intent) }
-                                .frame(minHeight: 44)
-                                .accessibilityIdentifier("media-rotation-retry")
-                        }
-                        Spacer(minLength: 4)
-                        Button("Dismiss") { dismissRotationFailure(failure) }
-                            .frame(minHeight: 44)
-                    } else {
-                        Button("Copy found") { resolveRotationReceipt(failure, copyFound: true) }
-                            .frame(minHeight: 44)
-                            .accessibilityIdentifier("media-rotation-copy-found")
-                        Spacer(minLength: 4)
-                        Button("No copy found") { resolveRotationReceipt(failure, copyFound: false) }
-                            .frame(minHeight: 44)
-                            .accessibilityIdentifier("media-rotation-no-copy-found")
-                    }
+                GalleryControlGroup {
+                    GallerySlidingActions(items: rotationFailureActions(failure), context: "rotation-receipt-\(failure.intent.snapshot.fingerprint)-\(failure.retryable)")
                 }
             }
             .padding(.horizontal, 12).padding(.vertical, 4)
@@ -465,6 +474,21 @@ struct GalleryView: View {
                 .accessibilityIdentifier("media-copy-error")
             }
         }
+    }
+
+    private func rotationFailureActions(_ failure: ReviewQuickRotation<PHAsset>.Failure) -> [GalleryActionItem] {
+        if failure.retryable {
+            var result: [GalleryActionItem] = []
+            if let intent = visibleRotationRetry {
+                result.append(.init(symbol: "arrow.clockwise", title: "Retry rotation", identifier: "media-rotation-retry") { retryQuickRotation(intent) })
+            }
+            result.append(.init(symbol: "xmark", title: "Dismiss", identifier: "media-rotation-dismiss") { dismissRotationFailure(failure) })
+            return result
+        }
+        return [
+            .init(symbol: "checkmark.circle", title: "Copy found", identifier: "media-rotation-copy-found") { resolveRotationReceipt(failure, copyFound: true) },
+            .init(symbol: "xmark.circle", title: "No copy found", identifier: "media-rotation-no-copy-found") { resolveRotationReceipt(failure, copyFound: false) }
+        ]
     }
 
     private func copyReceipt(_ text: LocalizedStringKey, symbol: String, tint: Color,
@@ -665,51 +689,38 @@ struct GalleryView: View {
     private var header: some View {
         HStack(spacing: 5) {
             if case .bestShot(.sample) = inlineMode {
+                editBackButton
                 Text("Sample burst").font(.title2.weight(.semibold))
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("inline-review-title")
                 Spacer(minLength: 4)
             } else if let batch {
+                if headerEditing { editBackButton }
                 Text("Crop \(batch.position) of \(batch.count)")
                     .font(.title2.weight(.semibold).monospacedDigit())
                     .tracking(-0.45)
                     .accessibilityAddTraits(.isHeader)
                     .accessibilityIdentifier("batch-crop-progress")
                 Spacer(minLength: 4)
-                headerTextButton("Done", action: openGrid)
+                headerTextButton("Done", action: openGrid).disabled(headerEditing)
             } else if route == .grid {
-                Text(fadePicking ? (fadeAssets.isEmpty ? "Choose photo A" : fadeAssets.count == 1 ? "Choose photo B" : "Compare photos") : (displayedSelection.map { "\($0.count) selected" } ?? "Gallery"))
-                    .font(.title2.weight(.bold).monospacedDigit())
-                    .accessibilityIdentifier("gallery-selection-count")
-                    .tracking(-0.45)
-                    .minimumScaleFactor(0.58)
-                    .lineLimit(1)
-                    .accessibilityAddTraits(.isHeader)
-                Spacer(minLength: 4)
-                if fadePicking {
-                    headerTextButton("Cancel", action: cancelFade)
-                } else if selection == nil {
-                    Button {
-                        guard fadePresentedAssets.isEmpty else { return }
-                        selectionPreview.invalidate()
-                        fadeAssets = []
-                        fadePicking = true
-                    } label: {
-                        FadeBlendIcon().frame(width: 28, height: 28)
-                            .frame(minWidth: 44, minHeight: 44)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 5) { gridHeaderTitle.fixedSize(horizontal: true, vertical: false); Spacer(minLength: 4); gridHeaderControls }
+                    VStack(alignment: .leading, spacing: 4) {
+                        gridHeaderTitle
+                        HStack(spacing: 5) { Spacer(minLength: 0); gridHeaderControls }
                     }
-                    .accessibilityLabel("Blend photos")
-                    .accessibilityIdentifier("open-fade-comparison")
-                    .disabled(store.working || !store.canRead || store.library?.count == 0 || !fadePresentedAssets.isEmpty)
-                    headerTextButton("Select") { animate { selectionPreview.invalidate(); selection = [] } }
-                        .disabled(store.library?.count == 0)
-                } else {
-                    headerTextButton("Cancel") { animate { selectionPreview.invalidate(); selection = nil } }
                 }
+                .frame(maxWidth: .infinity)
+                .disabled(headerEditing)
             } else if route == .kept, let keptPass {
-                iconButton("chevron.left", label: "Leave kept review", action: closeKeptReview)
-                    .galleryGlass(in: Circle(), interactive: true)
-                    .accessibilityIdentifier("end-kept-review")
+                if headerEditing {
+                    editBackButton
+                } else {
+                    iconButton("chevron.left", label: "Leave kept review", action: closeKeptReview)
+                        .galleryGlass(in: Circle(), interactive: true)
+                        .accessibilityIdentifier("end-kept-review")
+                }
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Review kept")
                         .font(.title2.weight(.bold))
@@ -722,83 +733,104 @@ struct GalleryView: View {
                 }
                 Spacer(minLength: 4)
                 GalleryControlGroup {
-                    infoButton
-                    queueButton
+                    GallerySlidingActions(items: headerActions(gallery: false, keptOnly: true), context: "kept-header-\(displayedAsset?.fingerprint ?? "none")", compact: true)
                 }
+                .disabled(headerEditing)
             } else {
-                if route == .card {
-                    iconButton("chevron.left", label: "Back to gallery", action: openGrid)
-                        .galleryGlass(in: Circle(), interactive: true)
-                        .disabled(store.working)
-                }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Review")
-                        .font(.title2.weight(.bold))
-                        .tracking(-0.45)
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.6)
-                        .accessibilityAddTraits(.isHeader)
-                    if let asset = displayedAsset {
-                        Text(asset.creationLabel)
-                            .font(.caption.monospacedDigit())
-                            .foregroundStyle(GalleryTheme.secondary)
-                            .lineLimit(1)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 5) { reviewHeaderTitle.fixedSize(horizontal: true, vertical: false); Spacer(minLength: 4); reviewHeaderControls }
+                    VStack(alignment: .leading, spacing: 4) {
+                        reviewHeaderTitle
+                        HStack(spacing: 5) { Spacer(minLength: 0); reviewHeaderControls }
                     }
                 }
-                Spacer(minLength: 4)
-                GalleryControlGroup {
-                    if store.status == .limited {
-                        iconButton("photo.stack", label: "Manage selected photos", action: presentLimitedLibrary)
-                    }
-                    if displayedAsset != nil { infoButton }
-                    queueButton
-                    iconButton("clock.arrow.circlepath", label: "Review history") { sheet = .history }
-                    iconButton("gearshape", label: "Settings") { sheet = .settings }
-                        .accessibilityIdentifier("gallery-settings")
-                    if displayedAsset != nil {
-                        iconButton("square.grid.2x2", label: "Open gallery grid", action: openGrid)
-                            .accessibilityIdentifier("open-grid")
-                            .disabled(!store.canRead || store.working)
-                    }
-                }
-                .fixedSize(horizontal: true, vertical: false)
+                .frame(maxWidth: .infinity)
+
             }
         }
         .padding(.horizontal, 16)
         .padding(.top, 5)
     }
 
-    private var infoButton: some View {
-        iconButton("info.circle", label: panel == .details ? "Hide information" : "Show information") {
-            animate { panel = panel == .details ? .none : .details }
-        }
-        .accessibilityIdentifier("metadata")
+    private var gridHeaderTitle: some View {
+        Text(fadePicking ? (fadeAssets.isEmpty ? "Choose photo A" : fadeAssets.count == 1 ? "Choose photo B" : "Compare photos") : (displayedSelection.map { "\($0.count) selected" } ?? "Gallery"))
+            .font(.title2.weight(.bold).monospacedDigit())
+            .accessibilityIdentifier("gallery-selection-count")
+            .tracking(-0.45).lineLimit(1).minimumScaleFactor(0.58)
+            .accessibilityAddTraits(.isHeader)
     }
 
-    private var queueButton: some View {
-        Button {
-            if coachActive {
-                showPractice("Practice won’t change your queue", icon: "info")
-                return
+    @ViewBuilder private var gridHeaderControls: some View {
+        if fadePicking {
+            headerTextButton("Cancel", action: cancelFade)
+        } else if selection == nil {
+            GalleryControlGroup {
+                GallerySlidingActions(items: headerActions(gallery: true), context: "gallery-header", compact: true)
             }
-            sheet = .queue
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "trash")
-                    .foregroundStyle(store.ledger.pending.isEmpty ? GalleryTheme.ink : GalleryTheme.delete)
-                if !store.ledger.pending.isEmpty {
-                    Text(store.ledger.pending.count, format: .number)
-                        .font(.caption.weight(.semibold).monospacedDigit())
-                        .foregroundStyle(GalleryTheme.delete)
+            .fixedSize(horizontal: true, vertical: false)
+            headerTextButton("Select") { animate { selectionPreview.invalidate(); selection = [] } }
+                .disabled(store.library?.count == 0)
+        } else {
+            headerTextButton("Cancel") { animate { selectionPreview.invalidate(); selection = nil } }
+        }
+    }
+
+    private var reviewHeaderTitle: some View {
+        HStack(spacing: 5) {
+            if headerEditing {
+                editBackButton
+            } else if route == .card {
+                iconButton("chevron.left", label: "Back to gallery", action: openGrid)
+                    .galleryGlass(in: Circle(), interactive: true).disabled(store.working)
+            }
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Review").font(.title2.weight(.bold)).tracking(-0.45).lineLimit(1)
+                    .minimumScaleFactor(0.6).accessibilityAddTraits(.isHeader)
+                if let asset = displayedAsset {
+                    Text(asset.creationLabel).font(.caption.monospacedDigit())
+                        .foregroundStyle(GalleryTheme.secondary).lineLimit(1).minimumScaleFactor(0.65)
                 }
             }
-            .frame(minWidth: 44, minHeight: 44)
-            .contentShape(Rectangle())
         }
-        .buttonStyle(GalleryPressStyle())
-        .accessibilityLabel("Deletion queue")
-        .accessibilityValue(store.ledger.pending.count.formatted())
-        .accessibilityIdentifier("queue")
+    }
+
+    private var reviewHeaderControls: some View {
+        GalleryControlGroup {
+            GallerySlidingActions(items: headerActions(gallery: false), context: "review-header-\(displayedAsset?.fingerprint ?? "none")", compact: true)
+        }
+        .fixedSize(horizontal: true, vertical: false)
+        .disabled(headerEditing)
+    }
+
+    private func headerActions(gallery: Bool, keptOnly: Bool = false) -> [GalleryActionItem] {
+        var result: [GalleryActionItem] = []
+        if !gallery && !keptOnly && store.status == .limited {
+            result.append(.init(symbol: "photo.stack", title: "Manage selected photos", identifier: "manage-selected-photos", iconOnly: true, action: presentLimitedLibrary))
+        }
+        if gallery {
+            result.append(.init(symbol: "circle.lefthalf.filled", title: "Blend photos", identifier: "open-fade-comparison", enabled: !store.working && store.canRead && store.library?.count != 0 && fadePresentedAssets.isEmpty, iconOnly: true) {
+                guard fadePresentedAssets.isEmpty, !store.working, store.canRead else { return }
+                selectionPreview.invalidate(); fadeAssets = []; fadePicking = true
+            })
+        } else if displayedAsset != nil {
+            result.append(.init(symbol: "info.circle", title: panel == .details ? "Hide information" : "Show information", identifier: "metadata", iconOnly: true) {
+                animate { panel = panel == .details ? .none : .details }
+            })
+        }
+        result.append(.init(symbol: "trash", title: "Deletion queue", identifier: "queue", style: store.ledger.pending.isEmpty ? .standard : .delete,
+                            value: store.ledger.pending.count.formatted(), iconOnly: true,
+                            badge: store.ledger.pending.isEmpty ? nil : store.ledger.pending.count.formatted()) {
+            if coachActive { showPractice("Practice won’t change your queue", icon: "info"); return }
+            sheet = .queue
+        })
+        if !keptOnly {
+            result.append(.init(symbol: "clock.arrow.circlepath", title: "Review history", identifier: "gallery-history", iconOnly: true) { sheet = .history })
+            result.append(.init(symbol: "gearshape", title: "Settings", identifier: "gallery-settings", iconOnly: true) { sheet = .settings })
+            if !gallery && displayedAsset != nil {
+                result.append(.init(symbol: "square.grid.2x2", title: "Open gallery grid", identifier: "open-grid", enabled: store.canRead && !store.working, iconOnly: true, action: openGrid))
+            }
+        }
+        return result
     }
 
     private func headerTextButton(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
@@ -894,7 +926,7 @@ struct GalleryView: View {
             ZStack {
                 if let request = transformRequest {
                     let attempt = ReviewTransformDraftLifecycle.Attempt(session: request.sessionID, edit: transformSelection)
-                    ReviewMediaEditor(request: request, close: closeInlineMode,
+                    ReviewMediaEditor(request: request, close: cancelCurrentEdit,
                                       previewReady: transformPreviewReady && !transformCopyBlocked(for: request.asset),
                                       copyBusy: mediaCopyJob.isActive,
                                       ownCopyBusy: draftLifecycle.active?.session == request.sessionID,
@@ -905,11 +937,15 @@ struct GalleryView: View {
                     .id(request.sessionID)
                     .transition(dockTransition)
                 } else {
-                    ReviewDockRow {
-                        if route == .grid { bulkActions }
-                        else if let asset = displayedAsset {
-                            if crop == nil { actions(for: asset) }
-                            else { cropActions(for: asset) }
+                    Group {
+                        if route == .grid {
+                            GallerySlidingActions(items: bulkItems, context: "bulk-\(displayedSelection?.sorted().joined(separator: "|") ?? "none")")
+                        } else if let asset = displayedAsset {
+                            if crop == nil {
+                                GallerySlidingActions(items: reviewItems(for: asset), context: "review-\(asset.fingerprint)-\(panel)")
+                            } else {
+                                GallerySlidingActions(items: cropItems(for: asset), context: "crop-\(crop?.sessionID.uuidString ?? "none")-\(asset.fingerprint)-\(crop?.placement.mode.label ?? "none")")
+                            }
                         }
                     }
                     .id(crop?.sessionID)
@@ -922,98 +958,69 @@ struct GalleryView: View {
 
     private var dockTransition: AnyTransition { reduceMotion ? .identity : .opacity }
 
-    private var bulkActions: some View {
-        Group {
-            actionButton("xmark", text: "Remove", id: "bulk-delete") {
-                submitSelection(.queued)
-            }
-            actionButton("crop", text: "Crop", id: "bulk-crop", action: startBatch)
-            actionButton("star", text: "Rate", id: "bulk-rate") { if canSubmitSelection { showBatchRating = true } }
-            actionButton("checkmark", text: "Keep", id: "bulk-keep", emphasized: true) {
-                submitSelection(.kept)
-            }
-        }
-        .disabled(!canSubmitSelection)
-        .opacity(canSubmitSelection ? 1 : 0.4)
+    private var bulkItems: [GalleryActionItem] {
+        [
+            .init(symbol: "xmark", title: "Remove", identifier: "bulk-delete", style: .delete, enabled: canSubmitSelection) { submitSelection(.queued) },
+            .init(symbol: "crop", title: "Crop", identifier: "bulk-crop", enabled: canSubmitSelection, action: startBatch),
+            .init(symbol: "star", title: "Rate", identifier: "bulk-rate", style: .favourite, enabled: canSubmitSelection) { if canSubmitSelection { showBatchRating = true } },
+            .init(symbol: "checkmark", title: "Keep", identifier: "bulk-keep", style: .keep, enabled: canSubmitSelection) { submitSelection(.kept) }
+        ]
     }
 
-    @ViewBuilder private func actions(for asset: PHAsset) -> some View {
+    private func reviewItems(for asset: PHAsset) -> [GalleryActionItem] {
         let practiceOnly = coachActive
         let canDecide = canDecideDisplayedAsset(asset, practiceOnly: practiceOnly)
         let canUndo = practiceOnly ? coachProgress.hasKept || coachProgress.hasQueued : store.canReturnLastDecision
-        ReviewDockButton(symbol: "xmark", title: "Delete", identifier: "delete", style: .delete,
-                         accessibilityTitle: "Queue for deletion") {
-            submit(.queued, asset: asset, practiceOnly: practiceOnly)
-        }
-        .disabled(!canDecide)
-        ReviewDockButton(symbol: "arrow.uturn.backward", title: "Return", identifier: "undo",
-                         accessibilityTitle: !practiceOnly && store.canUndoBestShotGroup ? "Return Best Shot group" : "Return last item") {
-            if practiceOnly {
-                coachProgress.undoLast()
-                showPractice("Returned in practice", icon: "arrow.uturn.backward")
-            } else if let restored = store.undo() {
-                if route == .card { inspectedAsset = restored }
-                if route == .kept { refreshKeptCurrent() }
-            }
-        }
-        .disabled(!canUndo)
         let rated = store.ledger.ratings[asset.localIdentifier] != nil
-        ReviewDockButton(symbol: rated || panel == .rating ? "star.fill" : "star", title: "Favourite",
-                         identifier: "rate", style: .favourite) {
-            animate { panel = panel == .rating ? .none : .rating }
-        }
-        .disabled(!canDecide)
-        ReviewDockButton(symbol: "checkmark", title: "Keep", identifier: "keep", style: .keep) {
-            submit(.kept, asset: asset, practiceOnly: practiceOnly)
-        }
-        .disabled(!canDecide)
+        return [
+            .init(symbol: "xmark", title: "Delete", identifier: "delete", style: .delete, enabled: canDecide, accessibilityTitle: "Queue for deletion") {
+                submit(.queued, asset: asset, practiceOnly: practiceOnly)
+            },
+            .init(symbol: "arrow.uturn.backward", title: "Return", identifier: "undo", enabled: canUndo,
+                  accessibilityTitle: !practiceOnly && store.canUndoBestShotGroup ? "Return Best Shot group" : "Return last item") {
+                if practiceOnly {
+                    coachProgress.undoLast(); showPractice("Returned in practice", icon: "arrow.uturn.backward")
+                } else if let restored = store.undo() {
+                    if route == .card { inspectedAsset = restored }
+                    if route == .kept { refreshKeptCurrent() }
+                }
+            },
+            .init(symbol: rated || panel == .rating ? "star.fill" : "star", title: "Favourite", identifier: "rate", style: .favourite, enabled: canDecide) {
+                guard canDecideDisplayedAsset(asset, practiceOnly: practiceOnly) else { return }
+                animate { panel = panel == .rating ? .none : .rating }
+            },
+            .init(symbol: "checkmark", title: "Keep", identifier: "keep", style: .keep, enabled: canDecide) {
+                submit(.kept, asset: asset, practiceOnly: practiceOnly)
+            }
+        ]
     }
 
-    @ViewBuilder private func cropActions(for asset: PHAsset) -> some View {
-        ReviewDockButton(symbol: "xmark", title: batch == nil ? "Cancel" : "Skip", identifier: "cancel-crop") {
-            guard !store.working else { return }
-            if batch != nil {
-                endCrop("skip")
-                advanceBatch()
-            } else {
-                endCrop("cancel")
-            }
-        }
+    private func cropItems(for asset: PHAsset) -> [GalleryActionItem] {
+        var result: [GalleryActionItem] = [
+            .init(symbol: "xmark", title: batch == nil ? "Cancel" : "Skip", identifier: "cancel-crop", style: .delete, glyphOnlyTint: true, action: cancelCurrentEdit)
+        ]
         if let crop, !crop.acceptsSource(assetID: asset.localIdentifier, fingerprint: asset.fingerprint) {
-            ReviewDockButton(symbol: "arrow.clockwise", title: "Reload photo", identifier: "reload-crop-source") {
+            result.append(.init(symbol: "arrow.clockwise", title: "Reload photo", identifier: "reload-crop-source", enabled: asset.supportsCrop && asset.pixelWidth > 0 && asset.pixelHeight > 0,
+                                hint: "Starts a new crop on the current photo. The previous crop will not be applied.") {
                 guard !store.working, self.crop?.sessionID == crop.sessionID,
                       displayedAsset?.fingerprint == asset.fingerprint else { return }
                 beginCrop(asset)
-            }
-            .accessibilityHint("Starts a new crop on the current photo. The previous crop will not be applied.")
-            .disabled(!asset.supportsCrop || asset.pixelWidth <= 0 || asset.pixelHeight <= 0)
+            })
         } else if !store.working, let crop, store.photoCropReceipts?.blocks(crop.sourceFingerprint) == true {
-            ReviewDockButton(symbol: "photo.on.rectangle", title: "Check again", identifier: "check-photo-crop-receipt") {
-                store.checkPhotoCropInPhotos()
-                reconcileLibrary()
-            }
-            .accessibilityHint("Rechecks the Photos version without saving or changing anything.")
+            result.append(.init(symbol: "photo.on.rectangle", title: "Check again", identifier: "check-photo-crop-receipt", hint: "Rechecks the Photos version without saving or changing anything.") {
+                store.checkPhotoCropInPhotos(); reconcileLibrary()
+            })
         } else {
-            currentCropActions(for: asset)
-        }
-    }
-
-    @ViewBuilder private func currentCropActions(for asset: PHAsset) -> some View {
-        ReviewDockButton(symbol: "arrow.uturn.backward", title: "Return", identifier: "undo-crop") {
-            crop?.undo()
-            GalleryDiagnostics.record("crop.undo")
-        }
-        .disabled(crop?.canUndo != true)
-        let mode = crop?.placement.mode ?? .locked
-        ReviewDockButton(symbol: mode == .locked ? "lock" : mode == .freeform ? "crop" : "aspectratio",
-                         title: LocalizedStringKey(mode.label), identifier: "crop-ratio",
-                         accessibilityTitle: "Crop frame options") {
-            animate { crop?.cycleFrameMode() }
-            if let crop { GalleryDiagnostics.record("crop.frame \(crop.placement.mode.label)") }
-        }
-        .accessibilityValue(mode.label)
-        .accessibilityHint("Switch to \(mode.next.label)")
-        ReviewDockButton(symbol: "checkmark", title: store.working ? "Saving" : "Save", identifier: "save-crop", style: .keep) {
+            let mode = crop?.placement.mode ?? .locked
+            result.append(.init(symbol: "arrow.uturn.backward", title: "Return", identifier: "undo-crop", enabled: crop?.canUndo == true) {
+                crop?.undo(); GalleryDiagnostics.record("crop.undo")
+            })
+            result.append(.init(symbol: mode == .locked ? "lock" : mode == .freeform ? "crop" : "aspectratio", title: LocalizedStringKey(mode.label), identifier: "crop-ratio", style: mode == .locked ? .favourite : .standard,
+                                accessibilityTitle: "Crop frame options", value: mode.label, hint: "Switch to \(mode.next.label)", glyphOnlyTint: true) {
+                animate { crop?.cycleFrameMode() }
+                if let crop { GalleryDiagnostics.record("crop.frame \(crop.placement.mode.label)") }
+            })
+            result.append(.init(symbol: "checkmark", title: store.working ? "Saving" : "Save", identifier: "save-crop", style: .keep, enabled: cropInput != nil && store.photoCropReceipts != nil) {
             guard let crop, let cropInput, !store.working,
                   store.photoCropReceipts?.blocks(crop.sourceFingerprint) == false,
                   crop.acceptsSource(assetID: asset.localIdentifier, fingerprint: asset.fingerprint),
@@ -1035,8 +1042,9 @@ struct GalleryView: View {
                     reconcileLibrary()
                 }
             }
+            })
         }
-        .disabled(cropInput == nil || store.photoCropReceipts == nil)
+        return result
     }
 
     private var rotationNow: Duration { rotationClockOrigin.duration(to: ContinuousClock().now) }
@@ -1227,13 +1235,6 @@ struct GalleryView: View {
         cropInput = nil
         GalleryDiagnostics.record("crop.close.end \(reason)")
         scheduleQuickRotation()
-    }
-
-    private func actionButton(_ symbol: String, text: String, id: String,
-                              emphasized: Bool = false, action: @escaping () -> Void) -> some View {
-        ReviewDockButton(symbol: symbol, title: LocalizedStringKey(text), identifier: id,
-                         style: emphasized ? .keep : (id == "bulk-delete" ? .delete : (id == "bulk-rate" ? .favourite : .standard)),
-                         action: action)
     }
 
     private func iconButton(_ symbol: String, label: String, action: @escaping () -> Void) -> some View {
@@ -1770,26 +1771,41 @@ private struct GallerySheetView: View {
 }
 
 
-private struct FadeBlendIcon: View {
+/// The comparison command uses a checkerboard transparency symbol rather than a generic dot grid.
+struct FadeBlendIcon: View {
+    private static let opticalSize: CGFloat = 17
+
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 5)
-                .strokeBorder(style: StrokeStyle(lineWidth: 1.8, lineJoin: .round))
-            VStack(spacing: 2) {
-                Spacer(minLength: 0)
-                ForEach(0..<3) { row in
-                    HStack(spacing: 2) {
-                        ForEach(0..<3) { _ in
-                            RoundedRectangle(cornerRadius: 1)
-                                .frame(width: CGFloat(2 + row), height: CGFloat(2 + row))
-                        }
-                    }
-                }
-            }
-            .padding(.bottom, 4)
+            RoundedRectangle(cornerRadius: 3.6)
+                .strokeBorder(style: StrokeStyle(lineWidth: 1.65, lineJoin: .round))
+            FadeBlendPattern()
         }
-        .aspectRatio(1, contentMode: .fit)
+        .frame(width: Self.opticalSize, height: Self.opticalSize)
         .accessibilityHidden(true)
+    }
+}
+
+/// Normalized vector cells; no raster screenshot, background color, or image asset.
+private struct FadeBlendPattern: Shape {
+    func path(in rect: CGRect) -> Path {
+        var path = Path()
+        let rows: [(y: CGFloat, size: CGFloat, centers: [CGFloat])] = [
+            (0.50, 0.058, [0.28, 0.50, 0.72]),
+            (0.61, 0.085, [0.17, 0.39, 0.61, 0.83]),
+            (0.72, 0.105, [0.28, 0.50, 0.72]),
+            (0.85, 0.145, [0.17, 0.39, 0.61, 0.83])
+        ]
+        for row in rows {
+            for x in row.centers {
+                let w = rect.width * row.size
+                let h = rect.height * row.size
+                path.addRect(CGRect(x: rect.minX + rect.width * x - w / 2,
+                                    y: rect.minY + rect.height * row.y - h / 2,
+                                    width: w, height: h))
+            }
+        }
+        return path
     }
 }
 
@@ -1876,17 +1892,18 @@ private struct FadeComparisonScreen: View {
                             .disabled(busy)
                             Spacer(minLength: 0)
                             if ready {
-                                control("Reset zoom", icon: "arrow.up.left.and.arrow.down.right", identifier: "comparison-reset-zoom") {
-                                    heldOpacity = nil; zoomReset = UUID()
+                                GalleryControlGroup {
+                                    GallerySlidingActions(items: [
+                                        .init(symbol: "arrow.up.left.and.arrow.down.right", title: "Reset zoom", identifier: "comparison-reset-zoom", iconOnly: true) { heldOpacity = nil; zoomReset = UUID() },
+                                        .init(symbol: "arrow.left.arrow.right", title: "Swap A and B", identifier: "comparison-stage-swap", enabled: !busy, value: swappedOrder ? "Original B then A" : "Original A then B", iconOnly: true) {
+                                            let previousA = a
+                                            a = b; b = previousA
+                                            swappedOrder.toggle()
+                                            stopPreview(); zoomReset = UUID(); discardTemp(); if !uncertainSave { status = nil }
+                                        }
+                                    ], context: "comparison-header-\(swappedOrder)-\(busy)", compact: true)
                                 }
-                                control("Swap A and B", icon: "arrow.left.arrow.right", identifier: "comparison-stage-swap") {
-                                    let previousA = a
-                                    a = b; b = previousA
-                                    swappedOrder.toggle()
-                                    stopPreview(); zoomReset = UUID(); discardTemp(); if !uncertainSave { status = nil }
-                                }
-                                .accessibilityValue(swappedOrder ? "Original B then A" : "Original A then B")
-                                .disabled(busy)
+                                .fixedSize(horizontal: true, vertical: false)
                             }
                         }
                         .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
@@ -1913,9 +1930,9 @@ private struct FadeComparisonScreen: View {
                 .overlay {
                     if ready && !hidesHUD {
                         GeometryReader { proxy in
-                            let width = min(CGFloat(84), max(1, proxy.size.width - 208))
+                            let width = min(CGFloat(84), max(1, proxy.size.width - 214))
                             let centerX = min(max(proxy.size.width / 2, 52 + width / 2),
-                                              proxy.size.width - 156 - width / 2)
+                                              proxy.size.width - 162 - width / 2)
                             Text(previewStart != nil ? "Preview" :
                                  (heldOpacity.map { $0 > 0.99 ? "B" : $0 < 0.01 ? "A" : "Blend" }
                                   ?? (accessibleOverlay ? "B" : "A")))
@@ -2026,36 +2043,16 @@ private struct FadeComparisonScreen: View {
                 }
                 .frame(maxHeight: 300)
             }
-            HStack(spacing: 6) {
-                Button { toggleComparison() } label: {
-                    bottomLabel(accessibleOverlay ? "Show A" : "Compare", icon: "circle.lefthalf.filled")
-                }
-                .accessibilityIdentifier("comparison-toggle")
-                .disabled(busy || previewStart != nil)
-                Button { togglePreview() } label: {
-                    bottomLabel(previewStart == nil ? "Preview" : "Stop",
-                                icon: previewStart == nil ? "play.fill" : "stop.fill")
-                }
-                .accessibilityIdentifier("comparison-preview")
-                .disabled(busy)
-                Button {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
-                        showOptions.toggle()
-                    }
-                } label: {
-                    bottomLabel("Video", icon: "slider.horizontal.3")
-                }
-                .accessibilityIdentifier("comparison-options")
-                .disabled(busy)
-                Button { beginExport() } label: {
-                    bottomLabel(pendingVideo == nil ? "Save video" : "Retry save", icon: "square.and.arrow.down")
-                }
-                .accessibilityIdentifier("comparison-export")
-                .disabled(busy || saved || uncertainSave)
-            }
-            .buttonStyle(.plain)
+            GallerySlidingActions(items: [
+                .init(symbol: "circle.lefthalf.filled", title: accessibleOverlay ? "Show A" : "Compare", identifier: "comparison-toggle", enabled: !busy && previewStart == nil, action: toggleComparison),
+                .init(symbol: previewStart == nil ? "play.fill" : "stop.fill", title: previewStart == nil ? "Preview" : "Stop", identifier: "comparison-preview", enabled: !busy, action: togglePreview),
+                .init(symbol: "slider.horizontal.3", title: "Video", identifier: "comparison-options", enabled: !busy) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) { showOptions.toggle() }
+                },
+                .init(symbol: "square.and.arrow.down", title: pendingVideo == nil ? "Save video" : "Retry save", identifier: "comparison-export", enabled: !busy && !saved && !uncertainSave, action: beginExport)
+            ], context: "comparison-\(swappedOrder)-\(showOptions)-\(previewStart != nil)-\(busy)")
             .padding(6)
-            .galleryGlass(in: RoundedRectangle(cornerRadius: 24))
+            .galleryGlass(in: RoundedRectangle(cornerRadius: 24), interactive: true)
             if !showOptions && !busy {
                 Text("Hold and drag to blend · Pinch to zoom")
                     .font(.caption).foregroundStyle(GalleryTheme.secondary)

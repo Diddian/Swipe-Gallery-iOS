@@ -13,8 +13,8 @@ source = (root / "SwipeGallery.xcodeproj/project.pbxproj").read_text()
 checks = {
     "one shared mode enum and identical Lock Freeform Original labels/order": "enum CropFrameMode" in mode and "enum CropFrameMode" not in still and all(x in mode for x in ['case .locked: "Lock ratio"', 'case .freeform: "Freeform"', 'case .original: "Original"', 'case .locked: .freeform', 'case .freeform: .original', 'case .original: .locked']),
     "shared mode added to actual app build": "CropFrameMode.swift in Sources" in source,
-    "top uses exclusively numeric template and actual mode hint": "edit.templateControlLabel" in rail and "transformEdit.templateControlAccessibilityValue" in rail and "previewOnly: transformEdit.frameMode != .locked" in rail and 'id: "video-copy-ratio"' in rail,
-    "independent bottom mode switch uses shared icon, mode-only label and next action": 'identifier: "video-crop-ratio-mode"' in editor and "title: LocalizedStringKey(mode.label)" in editor and ".accessibilityValue(mode.label)" in editor and "mode.next.label" in editor and "selection.cycleFrameMode(displaySize:" in editor,
+    "top uses exclusively numeric template and actual mode hint": "transformEdit.templateControlLabel" in rail and "transformEdit.templateControlAccessibilityValue" in rail and "hint: transformEdit.frameMode != .locked" in rail and 'identifier: "video-copy-ratio"' in rail,
+    "independent bottom mode switch uses shared icon, mode-only label and next action": 'identifier: "video-crop-ratio-mode"' in editor and "title: LocalizedStringKey(mode.label)" in editor and "value: mode.label" in editor and "mode.next.label" in editor and "selection.cycleFrameMode(displaySize:" in editor,
     "video has four stable dock controls, no popups": all(f'identifier: "{x}"' in editor for x in ["cancel-media-copy", "reset-media-copy", "video-crop-ratio-mode", "save-media-copy"]) and "Menu {" not in editor and ".sheet" not in editor,
     "top cycle locks preset, bottom mode does not advance it": "template = nextTemplate" in model and "frameMode = .locked" in model and "let next = frameMode.next" in model,
     "original or full freeform with zero rotation is no copy; rotate-only keeps prior route": "frameMode == .freeform && freeformRect != Self.unitFrame" in model and "isRotationOnly: Bool { quarterTurns != 0 && !activeCrop }" in model,
@@ -24,7 +24,7 @@ checks = {
     "guide has four 44pt accessible corners and stable drag origin": "Corner.allCases" in card and "width: 44, height: 44" in card and "VideoCropDragTarget" in card and "coordinateSpace: .global" in card and "if origin == nil { origin = selection }" in card and ".accessibilityAdjustableAction" in card,
     "review swipe disabled during edit or overlay and actual export uses exact selection": ".allowsHitTesting(!editing && panel == .none)" in stage and "startCopy(asset, preparation, selection)" in editor,
     "stale gesture and dock writes reject different editor or receipt-blocked source": app.count("canChangeVideoCrop(session: previewSession, asset: asset)") == 3 and "transformRequest?.sessionID == request.sessionID" in app and "selection: transformBinding(for: request)" in app and "!transformCopyBlocked(for: asset)" in app,
-    "full reset may clear mode-only changes, Cancel still closes without saving": "selection == ReviewMediaTransform()" in editor and "selection = ReviewMediaTransform()" in editor and 'identifier: "cancel-media-copy", action: close' in editor,
+    "full reset may clear mode-only changes, Cancel still closes without saving": "selection != ReviewMediaTransform()" in editor and "selection = ReviewMediaTransform()" in editor and 'identifier: "cancel-media-copy", style: .delete, enabled: !ownCopyBusy, glyphOnlyTint: true, action: close' in editor,
 }
 for name, passed in checks.items():
     print(("PASS " if passed else "FAIL ") + name)

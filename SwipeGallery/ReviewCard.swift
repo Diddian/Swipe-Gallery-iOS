@@ -82,6 +82,10 @@ struct ReviewCard: View {
     @State private var embeddedDetails: MediaMetadataReport?
     @State private var metadataFingerprint: String?
     @State private var metadataCopyReceipt = false
+    @State private var metadataExpanded = false
+    @AppStorage(MediaMetadataPreferences.storageKey) private var metadataPreferenceStorage = ""
+    @Environment(\.accessibilityReduceTransparency) private var metadataReduceTransparency
+    @Environment(\.colorSchemeContrast) private var metadataContrast
     @State private var reload = 0
 
     #if DEBUG && targetEnvironment(simulator)
@@ -131,7 +135,7 @@ struct ReviewCard: View {
                             VStack(spacing: 0) {
                                 Spacer(minLength: 0)
                                 metadata
-                                    .frame(height: max(1, area.size.height * 0.82))
+                                    .frame(height: max(1, metadataExpanded ? area.size.height * 0.82 : min(178, area.size.height * 0.38)))
                                     .padding(8)
                             }
                         }
@@ -167,15 +171,25 @@ struct ReviewCard: View {
                 details = asset.metadataSummary
                 detailsFingerprint = fingerprint
             }
+        }
+        // Basic Photos library details appear without reading the original.
+        // Read embedded metadata only once the user asks for More; cancellation
+        // on collapse or asset change cannot leak a previous result into this panel.
+        .task(id: panel == .details && metadataExpanded ? asset.fingerprint : nil) {
+            guard panel == .details, metadataExpanded else { return }
+            let fingerprint = asset.fingerprint
             guard metadataFingerprint != fingerprint else { return }
             metadataCopyReceipt = false
             embeddedDetails = nil
             let result = await PhotosMedia.localMetadata(asset)
-            guard !Task.isCancelled, panel == .details, asset.fingerprint == fingerprint else { return }
+            guard !Task.isCancelled, panel == .details, metadataExpanded, asset.fingerprint == fingerprint else { return }
             embeddedDetails = result
             metadataFingerprint = fingerprint
         }
-        .onChange(of: panel) { _, _ in metadataCopyReceipt = false }
+        .onChange(of: panel) { _, _ in
+            metadataCopyReceipt = false
+            metadataExpanded = false
+        }
         .onAppear { onPresentationAppeared(presentationToken, hasVisibleMedia) }
         .onChange(of: hasVisibleMedia, initial: true) { _, visible in
             onPresentationChanged(presentationToken, visible)
@@ -191,6 +205,7 @@ struct ReviewCard: View {
             embeddedDetails = nil
             metadataFingerprint = nil
             metadataCopyReceipt = false
+            metadataExpanded = false
         }
         .task(id: transformPreviewDemand) {
             await synchronizeTransformPreparation(transformPreviewDemand)
@@ -503,62 +518,13 @@ struct ReviewCard: View {
     }
 
     private var toolRail: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 0) {
             Spacer(minLength: 0)
-            if let cropEdit, !photoCropReceiptUnconfirmed {
-                let draft = cropEdit.session
-                let canFlip = draft.wrappedValue.canFlipOrientation
-                tool(draft.wrappedValue.placement.landscape ? "rectangle.portrait" : "rectangle",
-                     title: "Switch crop to \(draft.wrappedValue.nextOrientationLabel)", id: "crop-orientation") {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: GalleryMotion.quickFadeSeconds)) {
-                        draft.wrappedValue.flipOrientation()
-                    }
+            if !toolItems.isEmpty {
+                GalleryControlGroup {
+                    GallerySlidingActions(items: toolItems, context: "review-tools-\(asset.fingerprint)-\(cropEdit?.session.wrappedValue.sessionID.uuidString ?? "none")-\(transformSessionID?.uuidString ?? "none")", compact: true)
                 }
-                .accessibilityValue(draft.wrappedValue.orientationLabel)
-                .opacity(canFlip ? 1 : 0)
-                .disabled(!canFlip)
-                .allowsHitTesting(canFlip)
-                .accessibilityHidden(!canFlip)
-                ratioTool(draft.wrappedValue.templateControlLabel, title: "Next ratio template", id: "crop-template",
-                          accessibilityValue: draft.wrappedValue.templateControlAccessibilityValue,
-                          previewOnly: draft.wrappedValue.placement.mode != .locked) {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: GalleryMotion.quickFadeSeconds)) {
-                        draft.wrappedValue.cycleTemplate()
-                    }
-                }
-                .accessibilityAction(named: Text("Flip template orientation")) {
-                    if draft.wrappedValue.canFlipOrientation { draft.wrappedValue.flipOrientation() }
-                }
-                tool("rotate.right", title: "Rotate crop clockwise", id: "rotate-crop") {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: GalleryMotion.quickFadeSeconds)) {
-                        draft.wrappedValue.rotateClockwise()
-                    }
-                }
-            } else if let transformEdit, let onCycleVideoTemplate, let onRotateVideoCrop {
-                ratioTool(videoPresetLabel(for: transformEdit), title: "Next ratio template",
-                          id: "video-copy-ratio",
-                          accessibilityValue: transformEdit.templateControlAccessibilityValue,
-                          previewOnly: transformEdit.frameMode != .locked, action: onCycleVideoTemplate)
-                    .disabled(!videoCropReady)
-                tool("rotate.right", title: "Rotate video clockwise", id: "rotate-media-copy",
-                     action: onRotateVideoCrop)
-                    .disabled(!videoCropReady)
-            } else if !photoCropWaitingToReload && !photoCropReceiptUnconfirmed {
-                if let bestShot {
-                    tool("square.on.square", title: "Best Shot", id: "open-best-shot", action: bestShot)
-                }
-                if zoom.isZoomed {
-                    tool("arrow.down.right.and.arrow.up.left", title: "Reset zoom",
-                         id: "reset-review-zoom", action: resetZoom)
-                }
-                if let crop {
-                    tool("crop", title: "Crop", id: "crop", action: crop)
-                        .disabled(asset.mediaType == .video && transformCopyBlocked)
-                }
-                if let transformCopy {
-                    tool("rotate.right", title: "Rotate", id: "transform-media-copy", action: transformCopy)
-                        .disabled(transformCopyBlocked)
-                }
+                .fixedSize(horizontal: true, vertical: false)
             }
         }
         .padding(.horizontal, 16)
@@ -568,44 +534,41 @@ struct ReviewCard: View {
         .accessibilityIdentifier("review-tool-rail")
     }
 
-    private func videoPresetLabel(for edit: ReviewMediaTransform) -> String {
-        edit.templateControlLabel
-    }
-
-    private func ratioTool(_ value: String, title: LocalizedStringKey, id: String,
-                           accessibilityValue: String? = nil, previewOnly: Bool = false,
-                           action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(verbatim: value)
-                .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                .lineLimit(1)
-                .minimumScaleFactor(0.65)
-                .padding(.horizontal, 3)
-                .frame(width: 44, height: 44)
-                .foregroundStyle(GalleryTheme.ink.opacity(previewOnly ? 0.76 : 1))
-                .contentShape(Circle())
+    private var toolItems: [GalleryActionItem] {
+        if let cropEdit, !photoCropReceiptUnconfirmed {
+            let draft = cropEdit.session
+            let canFlip = draft.wrappedValue.canFlipOrientation
+            return [
+                canFlip ? .init(symbol: draft.wrappedValue.placement.landscape ? "rectangle.portrait" : "rectangle", title: "Switch crop to \(draft.wrappedValue.nextOrientationLabel)", identifier: "crop-orientation", value: draft.wrappedValue.orientationLabel, iconOnly: true) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: GalleryMotion.quickFadeSeconds)) { draft.wrappedValue.flipOrientation() }
+                } : .space,
+                .init(symbol: "aspectratio", title: "Next ratio template", identifier: "crop-template", value: draft.wrappedValue.templateControlAccessibilityValue,
+                      hint: draft.wrappedValue.placement.mode != .locked ? "Applies this preset and locks the crop" : nil,
+                      iconOnly: true, textIcon: draft.wrappedValue.templateControlLabel, alternateTitle: "Flip template orientation", alternateAction: {
+                          if draft.wrappedValue.canFlipOrientation { draft.wrappedValue.flipOrientation() }
+                      }) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: GalleryMotion.quickFadeSeconds)) { draft.wrappedValue.cycleTemplate() }
+                },
+                .init(symbol: "rotate.right", title: "Rotate crop clockwise", identifier: "rotate-crop", iconOnly: true) {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: GalleryMotion.quickFadeSeconds)) { draft.wrappedValue.rotateClockwise() }
+                }
+            ]
         }
-        .buttonStyle(GalleryPressStyle())
-        .galleryGlass(in: Circle(), interactive: true)
-        .accessibilityLabel(Text(title))
-        .accessibilityValue(Text(verbatim: accessibilityValue ?? value))
-        .accessibilityHint(previewOnly ? Text("Applies this preset and locks the crop") : Text(""))
-        .accessibilityIdentifier(id)
-    }
-
-    private func tool(_ symbol: String, title: LocalizedStringKey, id: String,
-                      action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: symbol)
-                .font(.body.weight(.medium))
-                .frame(width: 44, height: 44)
-                .foregroundStyle(GalleryTheme.ink)
-                .contentShape(Circle())
+        if let transformEdit, let onCycleVideoTemplate, let onRotateVideoCrop {
+            return [
+                .init(symbol: "aspectratio", title: "Next ratio template", identifier: "video-copy-ratio", enabled: videoCropReady,
+                      value: transformEdit.templateControlAccessibilityValue, hint: transformEdit.frameMode != .locked ? "Applies this preset and locks the crop" : nil,
+                      iconOnly: true, textIcon: transformEdit.templateControlLabel, action: onCycleVideoTemplate),
+                .init(symbol: "rotate.right", title: "Rotate video clockwise", identifier: "rotate-media-copy", enabled: videoCropReady, iconOnly: true, action: onRotateVideoCrop)
+            ]
         }
-        .buttonStyle(GalleryPressStyle())
-        .galleryGlass(in: Circle(), interactive: true)
-        .accessibilityLabel(Text(title))
-        .accessibilityIdentifier(id)
+        guard !photoCropWaitingToReload, !photoCropReceiptUnconfirmed else { return [] }
+        var result: [GalleryActionItem] = []
+        if let bestShot { result.append(.init(symbol: "square.on.square", title: "Best Shot", identifier: "open-best-shot", iconOnly: true, action: bestShot)) }
+        if zoom.isZoomed { result.append(.init(symbol: "arrow.down.right.and.arrow.up.left", title: "Reset zoom", identifier: "reset-review-zoom", iconOnly: true, action: resetZoom)) }
+        if let crop { result.append(.init(symbol: "crop", title: "Crop", identifier: "crop", enabled: !(asset.mediaType == .video && transformCopyBlocked), iconOnly: true, action: crop)) }
+        if let transformCopy { result.append(.init(symbol: "rotate.right", title: "Rotate", identifier: "transform-media-copy", enabled: !transformCopyBlocked, iconOnly: true, action: transformCopy)) }
+        return result
     }
 
     /// Reserve the same row while the incoming video's thumbnail is visible,
@@ -764,45 +727,122 @@ struct ReviewCard: View {
         .accessibilityIdentifier("rating-panel")
     }
 
+    private var metadataSummaryRows: [MediaMetadataField] {
+        detailsFingerprint == asset.fingerprint ? details : []
+    }
+
     private var metadataRows: [MediaMetadataField] {
         let embedded = metadataFingerprint == asset.fingerprint ? embeddedDetails?.fields ?? [] : []
-        // Put actual descriptive tags before the technical dump. Display
-        // neither inferred AI provenance nor generated descriptions.
-        func descriptive(_ field: MediaMetadataField) -> Bool {
-            let key = field.title.lowercased()
-            return ["description", "comment", "caption", "prompt", "parameters", "title", "keyword"].contains { key.contains($0) }
+        return MediaMetadataPresentation.expandedRows(summary: metadataSummaryRows, embedded: embedded,
+            preferences: MediaMetadataPreferences.decode(metadataPreferenceStorage))
+    }
+
+    private var metadataBasicRows: [MediaMetadataField] {
+        MediaMetadataPresentation.basicRows(metadataSummaryRows)
+    }
+
+    private func basicMetadataValue(_ title: String) -> String? {
+        metadataBasicRows.first { $0.title == title }?.value
+    }
+
+    private func setMetadataExpanded(_ expanded: Bool) {
+        guard metadataExpanded != expanded else { return }
+        withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.85)) {
+            metadataExpanded = expanded
+            if !expanded { metadataCopyReceipt = false }
         }
-        let summary = detailsFingerprint == asset.fingerprint ? details : []
-        return summary + embedded.filter(descriptive) + embedded.filter { !descriptive($0) }
     }
 
     private var metadata: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 5) {
+            Capsule()
+                .fill(GalleryTheme.secondary.opacity(0.55))
+                .frame(width: 32, height: 4)
+                .frame(maxWidth: .infinity, minHeight: 12)
+                .contentShape(Rectangle())
+                .accessibilityHidden(true)
+                .gesture(DragGesture(minimumDistance: 12).onEnded { value in
+                    if value.translation.height < -24 { setMetadataExpanded(true) }
+                    else if value.translation.height > 24 { setMetadataExpanded(false) }
+                })
             HStack(spacing: 6) {
                 Text("Information").font(.headline)
                 Spacer(minLength: 4)
-                Button {
-                    copyMetadata(metadataRows.map { $0.title + ": " + $0.value }.joined(separator: "\n"))
-                } label: {
-                    Label("Copy all", systemImage: "doc.on.doc")
-                        .font(.footnote.weight(.medium))
-                        .frame(minHeight: 44)
-                }
-                .buttonStyle(.plain)
-                .disabled(metadataRows.isEmpty)
-                .accessibilityIdentifier("media-details-copy-all")
-                Button {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: GalleryMotion.quickFadeSeconds)) { panel = .none }
-                } label: {
-                    Image(systemName: "xmark")
-                        .frame(width: 44, height: 44)
-                        .galleryGlass(in: Circle(), interactive: true)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Close information")
-                .accessibilityIdentifier("media-details-close")
+                GallerySlidingActions(items: metadataHeaderItems,
+                    context: "metadata-\(asset.fingerprint)-\(metadataExpanded)-\(metadataFingerprint == asset.fingerprint)", compact: true)
+                .padding(GalleryDockMetrics.navigationPadding)
+                .fixedSize(horizontal: true, vertical: false)
             }
+            if metadataExpanded {
+                expandedMetadata
+            } else {
+                compactMetadata
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .modifier(MetadataInformationSurface(reduceTransparency: metadataReduceTransparency,
+                                             contrast: metadataContrast))
+        .contentShape(Rectangle())
+        .simultaneousGesture(DragGesture(minimumDistance: 18).onEnded { value in
+            guard !metadataExpanded, value.translation.height < -24,
+                  abs(value.translation.height) > abs(value.translation.width) else { return }
+            setMetadataExpanded(true)
+        })
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("media-details-panel")
+    }
+
+    private var metadataHeaderItems: [GalleryActionItem] {
+        var items: [GalleryActionItem] = []
+        if metadataExpanded {
+            items.append(.init(symbol: "doc.on.doc", title: "Copy all", identifier: "media-details-copy-all",
+                enabled: !metadataRows.isEmpty && metadataFingerprint == asset.fingerprint,
+                accessibilityTitle: "Copy all information", iconOnly: true) {
+                    copyMetadata(metadataRows.map { $0.title + ": " + $0.value }.joined(separator: "\n"))
+                })
+        }
+        items.append(.init(symbol: metadataExpanded ? "chevron.down" : "chevron.up",
+            title: metadataExpanded ? "Less" : "More", identifier: metadataExpanded ? "media-details-less" : "media-details-more",
+            accessibilityTitle: metadataExpanded ? "Less information" : "More information") {
+                setMetadataExpanded(!metadataExpanded)
+            })
+        items.append(.init(symbol: "xmark", title: "Close", identifier: "media-details-close",
+            accessibilityTitle: "Close information", iconOnly: true) {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: GalleryMotion.quickFadeSeconds)) { panel = .none }
+            })
+        return items
+    }
+
+    private var compactMetadata: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(verbatim: basicMetadataValue("Filename") ?? (asset.mediaType == .video ? "Video" : "Photo"))
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(GalleryTheme.ink)
+                .lineLimit(1)
+                .accessibilityIdentifier("media-details-filename")
+            Text(verbatim: basicMetadataValue("Created") ?? asset.creationLabel)
+                .font(.caption)
+                .foregroundStyle(GalleryTheme.secondary)
+                .lineLimit(1)
+                .accessibilityIdentifier("media-details-created")
+            HStack(spacing: 9) {
+                Text(verbatim: basicMetadataValue("Dimensions") ?? "\(asset.pixelWidth) × \(asset.pixelHeight) px")
+                    .accessibilityIdentifier("media-details-dimensions")
+                if let type = basicMetadataValue("File type") { Text(verbatim: type) }
+                if let duration = basicMetadataValue("Duration") { Text(verbatim: duration) }
+            }
+            .font(.caption.monospacedDigit())
+            .foregroundStyle(GalleryTheme.secondary)
+            .lineLimit(1)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("media-details-compact")
+    }
+
+    private var expandedMetadata: some View {
+        VStack(alignment: .leading, spacing: 8) {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 12) {
                     ForEach(Array(metadataRows.enumerated()), id: \.offset) { index, field in
@@ -811,8 +851,7 @@ struct ReviewCard: View {
                                 Text(verbatim: field.title)
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(GalleryTheme.secondary)
-                                // Render bounded text; a very large embedded
-                                // value still copies in full on explicit tap.
+                                // Bound rendering, not the explicitly copied original.
                                 let preview = String(field.value.prefix(16_384))
                                 Text(verbatim: preview)
                                     .font(.footnote)
@@ -859,11 +898,6 @@ struct ReviewCard: View {
                     .accessibilityIdentifier("media-details-copy-status")
             }
         }
-        .padding(12)
-        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .galleryPlate(in: RoundedRectangle(cornerRadius: 18), fill: GalleryTheme.surface)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("media-details-panel")
     }
 
     private func copyMetadata(_ text: String) {
@@ -1065,5 +1099,24 @@ private struct VideoCropDragTarget<Content: View>: View {
                 }
                 .onEnded { _ in origin = nil })
             .onChange(of: dragging) { _, active in if !active { origin = nil } }
+    }
+}
+
+
+// Information uses the same native glass renderer as navigation, with a
+// system-material fallback rather than the previous opaque purple plate.
+private struct MetadataInformationSurface: ViewModifier {
+    let reduceTransparency: Bool
+    let contrast: ColorSchemeContrast
+
+    @ViewBuilder func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 22)
+        if #available(iOS 26, *), !reduceTransparency, contrast != .increased {
+            content.galleryGlass(in: shape)
+        } else if reduceTransparency || contrast == .increased {
+            content.background(Color(uiColor: .secondarySystemBackground), in: shape)
+        } else {
+            content.background(.regularMaterial, in: shape)
+        }
     }
 }

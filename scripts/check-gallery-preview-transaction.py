@@ -10,11 +10,11 @@ preview = g.partition("struct GallerySelectionPreview")[2].partition("#if canImp
 interrupt = g.partition("private func interruptSelection()")[2].partition("private func stopEdgeClock")[0]
 select = g.partition("private func selectRectangle")[2].partition("private func updateScroll")[0]
 update = g.partition("func update(_ configuration:")[2].partition("func attach(")[0]
-dock = a.partition("private var bulkActions:")[2].partition("@ViewBuilder")[0]
+dock = a.partition("private var bulkItems:")[2].partition("private func reviewItems")[0]
 checks = {
     "geometry callbacks own no committed set or inverse rollback": "config.publish(.changed(token" in g and "applyDelta" not in g and "initialSelection" not in g,
     "only matching token finishes or discards provisional state": "current.token == token" in preview and "if draft?.token == token" in preview,
-    "UI renders provisional tile ticks and counter, not bulk decisions": "selection: fadePicking ? Set(fadeAssets.map" in a and ") : displayedSelection" in a and "displayedSelection.map" in a and ".disabled(!canSubmitSelection)" in dock,
+    "UI renders provisional tile ticks and counter, not bulk decisions": "selection: fadePicking ? Set(fadeAssets.map" in a and ") : displayedSelection" in a and "displayedSelection.map" in a and dock.count("enabled: canSubmitSelection") == 4 and "GallerySlidingActions(items: bulkItems" in a,
     "ordered comparison never owns a bulk drag": "allowsDragSelection: !fadePicking" in a and "comparisonSelection: fadePicking ? fadeAssets.map" in a and "enabled: selection != nil && isEnabled && allowsDragSelection" in p and "if !fadePicking { handleDraggedGridSelection(" in a,
     "normal lift alone publishes committed selection": "if let committed = selectionPreview.finish(token) { selection = committed }" in handler and "selectionPreview.change(token" in handler and "selectionPreview.cancel(token)" in handler,
     "delayed cancellation cannot look up indices": "previous.publish(.cancelled(token))" in interrupt and "let token = self.activeToken" in interrupt and "self.endSelection()" in interrupt and "case .cancelled(let token): return .cancelled(token)" in g,

@@ -20,7 +20,7 @@ checks = [
     ("duplicate exact edit is blocked after an uncertain Photos submission", "blocked.append(attempt)" in complete and "blocked.contains(attempt)" in model and "submissionUncertain" in editor),
     ("Photos boundary is marked only via the store’s handoff gateway", "try await save(asset, url, selection) {\n                    phase = .addingToPhotos\n                    didSubmitToPhotos = true" in copy and "willSubmit: willSubmit" in app),
     ("review navigation and copy status still reflect quick rotation elsewhere", "quickRotation.complete(intent, saved: saved)" in quick and "case .stopped:" in app),
-    ("Cancel label cannot pretend to cancel a submission; explicit Stop still shared", ".disabled(ownCopyBusy)" in editor and 'Button(action: mediaCopyJob.stopBeforeImport)' in app),
+    ("Cancel label cannot pretend to cancel a submission; explicit Stop still shared", "enabled: !ownCopyBusy" in editor and "GallerySlidingActions(items: editorItems" in editor and 'Button(action: mediaCopyJob.stopBeforeImport)' in app),
     ("closing one session discards only its duplicate protections", "draftLifecycle.discard(session:" in app and "blocked.removeAll { $0.session == session }" in model),
     ("same-screen numeric ratio and Rotate remain in review", "onCycleVideoTemplate: videoCropEditing(asset)" in app and "onRotateVideoCrop: videoCropEditing(asset)" in app),
 ]

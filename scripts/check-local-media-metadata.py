@@ -124,7 +124,64 @@ harness=r'''
             check(matching.allSatisfy{ $0.value == description },"\(label) actual semantic descriptions all exact and untruncated")
 
         }
-        print("PASS \(count) actual LocalMediaMetadata parser cases")
+        // Presentation tests: source parser stays exact, aliases are collapsed
+        // only at display boundary, and copied values remain byte-exact.
+        let summaryRows = [MediaMetadataField(title:"Filename",value:"fixture.jpg"),
+                           MediaMetadataField(title:"Created",value:"Dec 25, 2026"),
+                           MediaMetadataField(title:"Dimensions",value:"2 × 2 px"),
+                           MediaMetadataField(title:"File type",value:"JPEG image"),
+                           MediaMetadataField(title:"Modified",value:"Dec 25, 2026"),
+                           MediaMetadataField(title:"Location",value:"1°, 2°")]
+        let sourceRows = [MediaMetadataField(title:"{TIFF} / ImageDescription",value:description),
+                          MediaMetadataField(title:"{IPTC} / Caption/Abstract",value:description),
+                          MediaMetadataField(title:"XMP / dc:description[x-default]",value:description),
+                          MediaMetadataField(title:"{Exif} / UserComment",value:"Exact: comment [keep punctuation]"),
+                          MediaMetadataField(title:"PNG / Prompt",value:"香港\n雨; (exact copy)"),
+                          MediaMetadataField(title:"PNG / parameters",value:"Steps: 30; Seed: 42"),
+                          MediaMetadataField(title:"{Exif} / ISOSpeedRatings [1]",value:"200"),
+                          MediaMetadataField(title:"XMP / mwg-rs:Regions / RegionList [1] / Name",value:"Must not show region"),
+                          MediaMetadataField(title:"{MakerApple} / InternalThing",value:"Must not show decoder internals"),
+                          MediaMetadataField(title:"AI system version (IPTC)",value:"Test version")]
+        let reversedSource = [MediaMetadataField(title:"{Exif} / UserComment",value:"Comment first in source"),
+                              MediaMetadataField(title:"{TIFF} / ImageDescription",value:description)]
+        check(MediaMetadataPresentation.expandedRows(summary:[],embedded:reversedSource).map(\.title)==["Description","User comment"],"default description precedes comment regardless of source order")
+        var customized = MediaMetadataPreferences.defaults
+        customized.move(from:IndexSet(integer:1),to:0)
+        customized.setVisible(false,title:"Description")
+        let suiteName = "SwipeGallery.MetadataRegression." + UUID().uuidString
+        let suite = UserDefaults(suiteName:suiteName)!
+        suite.set(customized.encoded,forKey:MediaMetadataPreferences.storageKey)
+        let reopened = MediaMetadataPreferences.decode(UserDefaults(suiteName:suiteName)!.string(forKey:MediaMetadataPreferences.storageKey) ?? "")
+        check(reopened == customized && reopened.order.first == "User comment" && !reopened.isVisible("Description"),"local preferences save and reopen")
+        check(MediaMetadataPresentation.expandedRows(summary:[],embedded:reversedSource,preferences:reopened)==[MediaMetadataField(title:"User comment",value:"Comment first in source")],"hidden fields excluded from display and copy input")
+        customized.setVisible(true,title:"Description")
+        check(MediaMetadataPresentation.expandedRows(summary:[],embedded:reversedSource,preferences:customized).map(\.title)==["User comment","Description"],"user order preserved after restoring visibility")
+        let legacy = MediaMetadataPreferences(order:["User comment","User comment","unknown"],hidden:["Description","unknown","Description"])
+        let migrated = MediaMetadataPreferences.decode(legacy.encoded)
+        check(migrated.order.count == Set(migrated.order).count && migrated.order.count == MediaMetadataPreferences.defaultOrder.count && migrated.order.first == "User comment" && migrated.hidden == ["Description"],"migration repairs duplicate/unknown labels and appends new fields")
+        check(MediaMetadataPreferences.decode("not JSON") == .defaults,"invalid storage fails to defaults")
+        var invalidMove = reopened
+        invalidMove.move(from:IndexSet(integer:999),to:0)
+        check(invalidMove == reopened,"invalid reorder leaves state unchanged")
+        suite.set(MediaMetadataPreferences.defaults.encoded,forKey:MediaMetadataPreferences.storageKey)
+        check(MediaMetadataPreferences.decode(suite.string(forKey:MediaMetadataPreferences.storageKey) ?? "") == .defaults,"reset restores defaults")
+        suite.removePersistentDomain(forName:suiteName)
+        let basic=MediaMetadataPresentation.basicRows(summaryRows)
+        check(basic.map(\.title)==["Filename","Created","Dimensions","File type"],"compact only basic metadata, not modified/location or raw fields")
+        let shown=MediaMetadataPresentation.expandedRows(summary:summaryRows,embedded:sourceRows)
+        check(shown.filter{$0.title=="Description"}.count==1,"exact semantic aliases collapsed, no redundant EXIF tags")
+        check(shown.first==MediaMetadataField(title:"Description",value:description),"actual description first, exact multiline preserved")
+        check(shown.contains(.init(title:"User comment",value:"Exact: comment [keep punctuation]")),"comment exact including punctuation")
+        check(shown.contains(.init(title:"AI prompt",value:"香港\n雨; (exact copy)")),"prompt exact, Unicode and punctuation retained")
+        check(shown.contains(.init(title:"Generation parameters",value:"Steps: 30; Seed: 42")),"generation details not interpreted or truncated")
+        check(shown.contains(.init(title:"ISO",value:"200")) && shown.contains(.init(title:"AI system version",value:"Test version")),"readable technical and generation labels")
+        check(!shown.contains{ $0.value.contains("Must not show") },"region and internal decoder metadata excluded")
+        check(!shown.contains{ $0.title.contains("/") || $0.title.contains("{") || $0.title.contains("[") || $0.title.contains("(IPTC)") },"no raw namespace, slash, brackets, suffixes in UI labels")
+        check(shown.contains(.init(title:"Location",value:"1°, 2°")) && !basic.contains{$0.title=="Location"},"location only expanded, no network lookup")
+        check(MediaMetadataPresentation.expandedRows(summary: [],embedded: []).isEmpty,"no invented metadata")
+        let actualJPEG = LocalMediaMetadata.image(at: paths[5])
+        check(MediaMetadataPresentation.expandedRows(summary:[],embedded:actualJPEG.fields).filter{$0.title=="Description"} == [.init(title:"Description",value:description)],"actual normalized JPEG source produces one exact human label")
+        print("PASS \(count) actual LocalMediaMetadata parser and presentation cases")
     }
 }
 '''

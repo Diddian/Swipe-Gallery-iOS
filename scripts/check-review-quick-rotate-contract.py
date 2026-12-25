@@ -10,7 +10,7 @@ checks = {
     "one tap rotates without assigning route or opening a dock": "quickRotation.tap" in action and "inlineMode =" not in action.replace("inlineMode == nil", ""),
     "native player identity and swipe stage retained": card.count("NativeVideo(player: player)") == 1 and "quickRotationTurns" in card and "disabled: disabled || editing" in card,
     "segue uses snapshotted asset, not current card": "let original = intent.snapshot" in app and "ReviewCopySource.prepare(original)" in app and "verifySource: store.verifyTransformSource" in app and "latest.fingerprint == asset.fingerprint" in store,
-    "defer to explicit crop, resume on shared worker completion": "crop == nil, transformRequest == nil" in app and "finished: { saved in" in app and "quickRotation.complete(intent, saved: saved)" in app and ".disabled(copyBusy" in crop,
+    "defer to explicit crop, resume on shared worker completion": "crop == nil, transformRequest == nil" in app and "finished: { saved in" in app and "quickRotation.complete(intent, saved: saved)" in app and "enabled: !copyBusy && !submissionUncertain" in crop and "GallerySlidingActions(items: editorItems" in crop,
     "existing copy background owner prepares within lease": 'beginBackgroundTask(withName: "Save Gallery copy")' in job and "let source = try await prepare()" in job,
     "claims become saved only after confirmed Photos completion": "var lastSavedTurns = 0" in job
         and "entry.inFlight = Claim" in job and "entry.inFlight?.id == intent.claim" in job

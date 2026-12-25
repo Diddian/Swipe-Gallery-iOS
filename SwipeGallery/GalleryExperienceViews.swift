@@ -142,7 +142,7 @@ struct GalleryControlGroup<Content: View>: View {
     var body: some View {
         HStack(spacing: 0, content: content)
             .padding(GalleryDockMetrics.navigationPadding)
-            .galleryGlass(in: Capsule())
+            .galleryGlass(in: Capsule(), interactive: true)
     }
 }
 
@@ -162,19 +162,11 @@ struct ReviewDock<Content: View>: View {
     var body: some View {
         content()
             .padding(GalleryDockMetrics.actionPadding)
-            .galleryGlass(in: Capsule())
+            .galleryGlass(in: Capsule(), interactive: true)
             .frame(maxWidth: 420)
             .padding(.horizontal, 16)
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("review-dock")
-    }
-}
-
-struct ReviewDockRow<Content: View>: View {
-    @ViewBuilder let content: () -> Content
-
-    var body: some View {
-        HStack(spacing: 0, content: content)
     }
 }
 
@@ -326,6 +318,190 @@ struct GalleryRouteDock: View {
     }
 }
 
+/// A momentary action never owns a selected route. The lens previews only;
+/// an action is dispatched once, on release inside the same enabled context.
+struct GalleryActionItem {
+    let symbol: String
+    let title: LocalizedStringKey
+    let identifier: String
+    var style = Style.standard
+    var enabled = true
+    var accessibilityTitle: LocalizedStringKey? = nil
+    var value: String? = nil
+    var hint: String? = nil
+    var iconOnly = false
+    var badge: String? = nil
+    var placeholder = false
+    var textIcon: String? = nil
+    var glyphOnlyTint = false
+    var alternateTitle: String? = nil
+    var alternateAction: (() -> Void)? = nil
+    let action: () -> Void
+
+    enum Style {
+        case standard, favourite, delete, keep
+
+        var tint: Color {
+            switch self {
+            case .standard: GalleryTheme.ink
+            case .favourite: GalleryTheme.star
+            case .delete: GalleryTheme.delete
+            case .keep: GalleryTheme.keep
+            }
+        }
+
+    }
+
+    static var space: Self { .init(symbol: "circle", title: "", identifier: "placeholder", enabled: false, placeholder: true, action: {}) }
+}
+
+/// The same lens, spring and touch geometry as GalleryRouteDock, but no
+/// latched selection. The initiating context and enabled mask must survive.
+struct GallerySlidingActions: View {
+    let items: [GalleryActionItem]
+    let context: String
+    var compact = false
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @State private var size: CGSize = .zero
+    @GestureState private var touch: DragGesture.Value? = nil
+    @State private var origin: GalleryActionReleaseContext?
+    @State private var invalidated = false
+
+    private var current: GalleryActionReleaseContext {
+        .init(identity: context, geometry: .init(size: size, count: items.count),
+              enabled: items.map { $0.enabled && !$0.placeholder }, identifiers: items.map { $0.identifier + "|" + $0.symbol + "|" + ($0.value ?? "") + "|" + ($0.textIcon ?? "") })
+    }
+    private var sample: GalleryNavigationMotion.Sample? {
+        guard isEnabled, scenePhase == .active, !invalidated, let touch,
+              origin == nil || origin == current,
+              let originIndex = current.geometry.release(start: touch.startLocation, location: touch.startLocation),
+              current.enabled.indices.contains(originIndex), current.enabled[originIndex],
+              let sample = current.geometry.sample(start: touch.startLocation, location: touch.location),
+              sample.isInside, current.enabled[sample.candidate] else { return nil }
+        return sample
+    }
+    private var animation: Animation? { reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.18) }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ForEach(items.indices, id: \.self) { index in
+                let item = items[index]
+                if item.placeholder {
+                    Color.clear.frame(minWidth: 44, maxWidth: .infinity, minHeight: GalleryDockMetrics.itemHeight)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                } else {
+                    withAlternateAction(item) {
+                    Button { activate(index) } label: {
+                        VStack(spacing: 3) {
+                            HStack(spacing: 2) {
+                                if let text = item.textIcon {
+                                    Text(verbatim: text).font(.system(size: 13, weight: .semibold, design: .monospaced)).lineLimit(1).minimumScaleFactor(0.65)
+                                } else if item.identifier == "open-fade-comparison" {
+                                    FadeBlendIcon()
+                                } else {
+                                    Image(systemName: item.symbol).font(.subheadline.weight(.bold))
+                                }
+                                if let badge = item.badge {
+                                    Text(badge).font(.caption2.weight(.semibold).monospacedDigit()).lineLimit(1).minimumScaleFactor(0.65)
+                                }
+                            }.accessibilityHidden(true)
+                            if !item.iconOnly {
+                                Text(item.title).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.65)
+                                    .foregroundStyle(item.glyphOnlyTint ? GalleryTheme.ink : item.style.tint)
+                            }
+                        }
+                        .foregroundStyle(item.style.tint)
+                        .opacity(item.enabled && isEnabled ? 1 : 0.38)
+                        .frame(minWidth: 44, maxWidth: compact ? 44 : .infinity, minHeight: compact ? 44 : GalleryDockMetrics.itemHeight)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(GalleryPressStyle())
+                    .disabled(!item.enabled)
+                    .accessibilityLabel(Text(item.accessibilityTitle ?? item.title))
+                    .accessibilityValue(item.value ?? "")
+                    .accessibilityHint(item.hint ?? "")
+                    .accessibilityIdentifier(item.identifier)
+                    }
+                }
+            }
+        }
+        .background {
+            GeometryReader { measured in
+                if let sample {
+                    let geometry = GalleryNavigationMotion(size: measured.size, count: items.count)
+                    GalleryNavigationLens(lifted: !reduceMotion)
+                        .frame(width: max(0, geometry.slotWidth - 2), height: max(0, measured.size.height - 2))
+                        .scaleEffect(x: reduceMotion ? 1 : 1.04, y: reduceMotion ? 1 : 1.12)
+                        .position(x: reduceMotion ? geometry.center(for: sample.candidate) : sample.center,
+                                  y: measured.size.height / 2)
+                        .offset(y: reduceMotion ? 0 : -2)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                        .transition(reduceMotion ? .identity : .opacity)
+                }
+            }
+        }
+        .animation(animation, value: sample != nil)
+        .contentShape(Rectangle())
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { updated in
+            if origin != nil && size != updated { invalidated = true }
+            size = updated
+        }
+        .highPriorityGesture(actionTouch, including: isEnabled && !voiceOver ? .all : .subviews)
+        .onChange(of: current) { _, _ in if origin != nil { invalidated = true } }
+        .onChange(of: touch != nil) { _, active in if !active { cancelTouch() } }
+        .onChange(of: isEnabled) { _, active in if !active && origin != nil { invalidated = true } }
+        .onChange(of: scenePhase) { _, phase in if phase != .active && origin != nil { invalidated = true } }
+        .onDisappear { cancelTouch() }
+    }
+
+    @ViewBuilder private func withAlternateAction<Content: View>(_ item: GalleryActionItem, @ViewBuilder content: () -> Content) -> some View {
+        if let title = item.alternateTitle, let action = item.alternateAction {
+            content().accessibilityAction(named: Text(title), action)
+        } else { content() }
+    }
+
+    private var actionTouch: some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .local)
+            .updating($touch) { value, state, transaction in transaction.animation = nil; state = value }
+            .onChanged { _ in
+                guard isEnabled, scenePhase == .active else { invalidated = true; return }
+                if origin == nil { origin = current; recordActionSlide("action.slide.preview") }
+            }
+            .onEnded { value in
+                let destination = isEnabled && scenePhase == .active && !invalidated
+                    ? current.release(origin: origin, start: value.startLocation, location: value.location) : nil
+                if origin != nil { recordActionSlide(destination == nil ? "action.slide.cancel" : "action.slide.commit") }
+                clear()
+                if let destination { activate(destination, fromSlide: true) }
+            }
+    }
+
+    private func recordActionSlide(_ event: String) {
+        #if DEBUG && targetEnvironment(simulator)
+        guard ProcessInfo.processInfo.environment["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] == "1",
+              ProcessInfo.processInfo.environment["SWIPE_GALLERY_TEST_ACTION_BARS"] == "1" else { return }
+        GalleryDiagnostics.record(event)
+        #endif
+    }
+
+    private func activate(_ index: Int, fromSlide: Bool = false) {
+        guard isEnabled, scenePhase == .active, items.indices.contains(index),
+              items[index].enabled, !items[index].placeholder else { return }
+        recordActionSlide(fromSlide ? "action.slide.dispatch" : "action.slide.direct")
+        UISelectionFeedbackGenerator().selectionChanged()
+        items[index].action()
+    }
+
+    private func cancelTouch() {
+        if origin != nil { recordActionSlide("action.slide.cancel") }
+        clear()
+    }
+    private func clear() { origin = nil; invalidated = false }
+}
+
 struct GalleryCompletionAction: View {
     let title: LocalizedStringKey
     let symbol: String
@@ -353,57 +529,6 @@ struct GalleryCompletionAction: View {
     }
 }
 
-struct ReviewDockButton: View {
-    let symbol: String
-    let title: LocalizedStringKey
-    let identifier: String
-    var style = Style.standard
-    var iconOnly = false
-    var accessibilityTitle: LocalizedStringKey? = nil
-    let action: () -> Void
-    @Environment(\.isEnabled) private var enabled
-
-    enum Style {
-        case standard, favourite, delete, keep
-
-        var tint: Color {
-            switch self {
-            case .standard: GalleryTheme.ink
-            case .favourite: GalleryTheme.star
-            case .delete: GalleryTheme.delete
-            case .keep: GalleryTheme.keep
-            }
-        }
-
-    }
-
-    var body: some View {
-        Button(action: action) {
-            label
-                .opacity(enabled ? 1 : 0.38)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(GalleryPressStyle())
-        .accessibilityLabel(Text(accessibilityTitle ?? title))
-        .accessibilityIdentifier(identifier)
-    }
-
-    private var label: some View {
-        VStack(spacing: 3) {
-            Image(systemName: symbol)
-                .font(.subheadline.weight(.bold))
-                .accessibilityHidden(true)
-            if !iconOnly {
-                Text(title).font(.caption.weight(.semibold))
-                    .lineLimit(1).minimumScaleFactor(0.65)
-            }
-        }
-        .padding(.horizontal, 3)
-        .frame(minWidth: 44, maxWidth: .infinity, minHeight: GalleryDockMetrics.itemHeight)
-        .foregroundStyle(style.tint)
-    }
-}
-
 struct GallerySettingsView: View {
     @Binding var showSwipeGuide: Bool
     @AppStorage(ComparisonPreferences.skipConfirmationKey) private var skipFadeConfirmation = false
@@ -427,6 +552,18 @@ struct GallerySettingsView: View {
                     Text("Comparison")
                 } footer: {
                     Text("Skip the Compare A and B step. Does not change your review queue.")
+                }
+                Section {
+                    NavigationLink {
+                        GalleryMetadataSettingsView()
+                    } label: {
+                        Label("Information fields", systemImage: "info.circle")
+                    }
+                    .accessibilityIdentifier("gallery-settings-metadata")
+                } header: {
+                    Text("Information")
+                } footer: {
+                    Text("Choose the fields and order shown after More. Basic photo information stays available.")
                 }
                 Section {
                     NavigationLink {
@@ -478,6 +615,62 @@ struct GallerySettingsView: View {
         }
         .navigationTitle("Advanced")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+/// Native List handles reorder accessibility, drag affordance and scrolling.
+private struct GalleryMetadataSettingsView: View {
+    @AppStorage(MediaMetadataPreferences.storageKey) private var stored = ""
+
+    @State private var showAll = false
+    @State private var editMode: EditMode = .inactive
+    private var preferences: MediaMetadataPreferences { .decode(stored) }
+    private var expandedList: Bool { showAll || editMode.isEditing }
+    private var listedFields: [String] { expandedList ? preferences.order : Array(preferences.order.prefix(12)) }
+    private func visibility(_ title: String) -> Binding<Bool> {
+        Binding(get: { preferences.isVisible(title) }, set: { visible in
+            var next = preferences
+            next.setVisible(visible, title: title)
+            stored = next.encoded
+        })
+    }
+
+    var body: some View {
+        List {
+            Section {
+                Button(showAll ? "Show fewer fields" : "Show all \(MediaMetadataPreferences.defaultOrder.count) fields") {
+                    showAll.toggle()
+                }
+                .disabled(editMode.isEditing)
+                .accessibilityIdentifier("metadata-fields-show-all")
+                Button("Reset to default order and visibility") {
+                    stored = MediaMetadataPreferences.defaults.encoded
+                    showAll = false
+                    editMode = .inactive
+                }
+                .accessibilityIdentifier("metadata-fields-reset")
+            }
+            Section {
+                ForEach(listedFields, id: \.self) { title in
+                    Toggle(title, isOn: visibility(title))
+                        .accessibilityIdentifier("metadata-field-" + title)
+                }
+                .onMove { offsets, destination in
+                    var next = preferences
+                    guard expandedList else { return }
+                    next.move(from: offsets, to: destination)
+                    stored = next.encoded
+                }
+            } header: {
+                Text("Show and reorder")
+            } footer: {
+                Text("Tap Edit to see all fields and drag them into your preferred order. Only available fields appear in More; copied values remain unchanged.")
+            }
+        }
+        .navigationTitle("Information fields")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar { ToolbarItem(placement: .primaryAction) { EditButton().accessibilityIdentifier("metadata-fields-edit") } }
+        .environment(\.editMode, $editMode)
     }
 }
 

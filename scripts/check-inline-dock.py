@@ -8,9 +8,9 @@ app, card, best, rotate, crop, dock = map(read, ["SwipeGalleryApp", "ReviewCard"
 kept_start = 'GalleryCompletionAction(title: keptResumeID == nil ? "Review kept" : "Continue kept review"'
 kept_cta = app.partition(kept_start)[2].partition('accessibilityIdentifier("review-kept")')[0]
 navigation = app.partition("private var navigationDock:")[2].partition("private var showingBestShot:")[0]
-navigation_component = dock.partition("struct GalleryRouteDock:")[2].partition("struct GalleryCompletionAction:")[0]
+navigation_component = dock.partition("struct GalleryRouteDock:")[2].partition("struct GalleryActionItem")[0]
 coach = app.partition("if coachActive {")[2].partition("if case .bestShot")[0]
-review_dock = dock.partition("struct ReviewDock<")[2].partition("struct ReviewDockRow<")[0]
+review_dock = dock.partition("struct ReviewDock<")[2].partition("/// One contextual navigation row")[0]
 checks = {
     "navigation group has explicit container and route-specific child IDs":
         '.accessibilityElement(children: .contain)\n        .accessibilityIdentifier("gallery-navigation-dock")' in navigation
@@ -19,7 +19,7 @@ checks = {
         and navigation_component.count('identifier: "Back to review", index: 0') == 1
         and '.accessibilityIdentifier(identifier)' in navigation_component
         and '.accessibilityAddTraits(selected == index ? .isSelected : [])' in navigation_component
-        and app.count('.accessibilityIdentifier("open-grid")') == 1
+        and app.count('identifier: "open-grid"') == 1 and '.accessibilityIdentifier(item.identifier)' in dock
         and 'if !fadePicking && !showsActions && showsNavigation' in app and 'else if showsNavigation && route != .grid' in app
         and 'else if showsActions' in app,
     "coach group does not replace its actionable Skip identifier":
@@ -36,19 +36,19 @@ checks = {
     "only history/queue remain on sheet": app.count(".sheet(") == 1 and ".sheet(item: $sheet)" in app,
     "no user-facing fullscreen entry": "open-full-screen" not in app + card and "toggleFullscreen" not in app,
     "no photo or video badge lookup in review": "asset.badges" not in card and "func badge(" not in card,
-    "info lives with queue, not media": "GalleryControlGroup {\n                    infoButton\n                    queueButton" in app and 'accessibilityIdentifier("metadata")' not in card,
-    "review & kept share the four dock buttons": 'if route != .kept' not in app[app.find("private func actions(for"):app.find("private func cropActions")] and all(f'identifier: "{x}"' in app for x in ["delete", "undo", "rate", "keep"]),
+    "info lives with queue, not media": "GallerySlidingActions(items: headerActions(gallery: false" in app and 'identifier: "metadata"' in app and 'identifier: "queue"' in app and 'accessibilityIdentifier("metadata")' not in card,
+    "review & kept share the four dock buttons": 'if route != .kept' not in app[app.find("private func reviewItems(for"):app.find("private func cropItems")] and all(f'identifier: "{x}"' in app for x in ["delete", "undo", "rate", "keep"]),
     "review kept CTA uses shared completion style for both titles": kept_start in app and "action: openKeptReview" in kept_cta
         and ".borderedProminent" not in kept_cta and ".tint(" not in kept_cta,
-    "return label is visible in the dock": 'title: "Return", identifier: "undo",\n' in app,
+    "return label is visible in the dock": 'title: "Return", identifier: "undo",' in app,
     "inline rotation does not own job or navigation": "NavigationStack" not in rotate
-        and "ReviewDockRow {" in rotate and "startCopy(asset, preparation, selection)" in rotate
+        and "GallerySlidingActions(items: editorItems" in rotate and "startCopy(asset, preparation, selection)" in rotate
         and "close()" not in rotate.partition("private func apply()")[2]
         and "if outcome == .close { closeInlineMode() }" in app,
-    "photo crop framing control no longer overlays photo": "CropControl" not in crop and 'identifier: "crop-ratio"' in app and "cropActions(for: asset)" in app,
+    "photo crop framing control no longer overlays photo": "CropControl" not in crop and 'identifier: "crop-ratio"' in app and "GallerySlidingActions(items: cropItems(for: asset)" in app,
     "inline compare and explicit queue review": "ReviewDock {" in best and "NavigationStack" not in best and ".confirmationDialog" not in best and "review = selection.decision" in best and "commit(decision)" in best,
     "sample does not read or commit real assets": "guard case .library(let assets) = source" in best and "sampleFinished = true\n            return" in best,
-    "44+ point dock and quiet rail": "static let itemHeight: CGFloat = 50" in dock and "minWidth: 44, maxWidth: .infinity, minHeight: GalleryDockMetrics.itemHeight" in dock and "ReviewDock {" in app and "width: 44, height: 44" in card,
+    "44+ point dock and quiet rail": "static let itemHeight: CGFloat = 50" in dock and "minWidth: 44, maxWidth: compact ? 44 : .infinity, minHeight: compact ? 44 : GalleryDockMetrics.itemHeight" in dock and "ReviewDock {" in app and "width: 44, height: 44" in card,
     "store queue confirmation and prior gesture route preserved": ".confirmQueueDeletion($deletionIntent)" in app and "ReviewStageGesture(" in card and "reviewEnd:" in card,
 }
 for name, passed in checks.items():

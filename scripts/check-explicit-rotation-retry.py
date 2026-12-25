@@ -26,9 +26,9 @@ class RetryGate(unittest.TestCase):
         action = APP.split("private func retryQuickRotation", 1)[1].split("private func dismissCopyStatus", 1)[0]
         self.assertIn("quickRotation.retry(intent, at: rotationNow)", action)
         self.assertIn("visible.matches(intent)", action)
-        self.assertIn('Button("Retry rotation") { retryQuickRotation(intent) }', APP)
+        self.assertIn('title: "Retry rotation", identifier: "media-rotation-retry") { retryQuickRotation(intent) }', APP)
         self.assertEqual(APP.count("quickRotation.retry(intent"), 1)
-        self.assertIn('accessibilityIdentifier("media-rotation-retry")', APP)
+        self.assertIn('identifier: "media-rotation-retry"', APP)
 
 if __name__ == "__main__":
     unittest.main()

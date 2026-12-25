@@ -73,6 +73,11 @@ jobs:
           python3 scripts/check-disposable-simulator-harness.py
           xcrun swiftc SwipeGallery/GalleryNavigationMotion.swift scripts/check-gallery-navigation-motion.swift -o "$RUNNER_TEMP/navigation-motion-check"
           "$RUNNER_TEMP/navigation-motion-check"
+          python3 scripts/check-action-coherence.py .
+          python3 scripts/check-edit-back-coherence.py
+          python3 scripts/check-blend-glyph.py
+          xcrun swiftc SwipeGallery/GalleryNavigationMotion.swift scripts/check-action-release.swift -o "$RUNNER_TEMP/action-release-check"
+          "$RUNNER_TEMP/action-release-check"
       - name: Native comparison and existing sample regression
         if: github.ref == 'refs/heads/prototype/hold-to-fade-comparison'
         env:
@@ -131,6 +136,9 @@ jobs:
             -only-testing:SwipeGalleryUITests/PhotoComparisonFlowTests/testComparisonTimingPersistsResetAndBusyHUDRemainsAvailable \
             -only-testing:SwipeGalleryUITests/GalleryFlowTests/testReviewHoldMetadataAndToolOverlaysPreserveStage \
             -only-testing:SwipeGalleryUITests/GalleryFlowTests/testGalleryNavigationDragCommitCancelAndOrdinaryTap \
+            -only-testing:SwipeGalleryUITests/GalleryFlowTests/testSlidingActionBarsCommitOnlyValidRelease \
+            -only-testing:SwipeGalleryUITests/GalleryFlowTests/testEditBackCancelsSameAssetAndPreservesCopySafety \
+            -only-testing:SwipeGalleryUITests/GalleryFlowTests/testMetadataFieldPreferencesPersistReorderVisibilityAndReset \
             -resultBundlePath "$result"
           comparison_exit=$?
           set -e
@@ -157,9 +165,9 @@ jobs:
           print(json.dumps({key:summary[key] for key in keys}|exits))
           assert all(code==0 for code in exits.values()), exits
           assert sample["totalTestCount"] == sample["passedTests"] == 1 and sample["failedTests"] == sample["skippedTests"] == 0
-          assert comparison["totalTestCount"] == comparison["passedTests"] == 10 and comparison["failedTests"] == comparison["skippedTests"] == 0
+          assert comparison["totalTestCount"] == comparison["passedTests"] == 13 and comparison["failedTests"] == comparison["skippedTests"] == 0
           assert sample.get("expectedFailures",0)==comparison.get("expectedFailures",0)==0
-          assert summary["totalTestCount"]==summary["passedTests"]==11
+          assert summary["totalTestCount"]==summary["passedTests"]==14
           PY
       - name: Preserve native comparison test diagnostics
         if: always() && github.ref == 'refs/heads/prototype/hold-to-fade-comparison'
@@ -188,7 +196,8 @@ jobs:
           receipt = pathlib.Path(sys.argv[2])
           allowed = {"comparison.close.action", "comparison.close.parent.request", "comparison.close.parent.finish", "comparison.close.stage.disappear",
                      "comparison.scrub.begin", "comparison.scrub.blend", "comparison.scrub.end",
-                     "review.gallery-hold.began", "navigation.drag.begin", "navigation.drag.commit", "navigation.drag.cancel"}
+                     "review.gallery-hold.began", "navigation.drag.begin", "navigation.drag.commit", "navigation.drag.cancel",
+                     "action.slide.preview", "action.slide.commit", "action.slide.cancel", "action.slide.dispatch", "action.slide.direct"}
           collected, sequences = [], []
           for path in sorted(root.glob("data/Containers/Data/Application/*/Library/Application Support/Swipe Gallery/diagnostics.txt")):
               try:
@@ -213,10 +222,33 @@ jobs:
                           if i == len(required):
                               return True
               return False
+          def valid_action_ledger():
+              # The action test enables this fixed, synthetic-only event stream.
+              # Ordinary taps may be owned by Button OR zero-distance DragGesture,
+              # never both. Actual drag steps must commit/cancel exactly once.
+              # Keep this fixed order synchronized with the XCTest interaction list.
+              expected = ("tap", "tap", "cancel", "tap", "tap", "drag", "drag",
+                          "tap", "tap", "drag", "tap", "drag", "cancel")
+              gestures = {"tap": (("action.slide.direct",),
+                                   ("action.slide.preview", "action.slide.commit", "action.slide.dispatch")),
+                          "drag": (("action.slide.preview", "action.slide.commit", "action.slide.dispatch"),),
+                          "cancel": (("action.slide.preview", "action.slide.cancel"),)}
+              active_sequences = [[e for e in seq if e.startswith("action.slide.")] for seq in sequences]
+              active_sequences = [seq for seq in active_sequences if seq]
+              if len(active_sequences) != 1:
+                  return False  # never combine unrelated container logs
+              actions = active_sequences[0]
+              offset = 0
+              for intent in expected:
+                  match = next((g for g in gestures[intent] if tuple(actions[offset:offset+len(g)]) == g), None)
+                  if match is None: return False
+                  offset += len(match)
+              return offset == len(actions)  # extra callback or abandoned preview is failure
           gates = {
               "scrubActualBeginBlendEnd": ordered(["comparison.scrub.begin","comparison.scrub.blend","comparison.scrub.end"]),
               "reviewHoldActualBegan": ordered(["review.gallery-hold.began"]),
               "navigationDragActualCancelThenCommit": ordered(["navigation.drag.begin","navigation.drag.cancel","navigation.drag.begin","navigation.drag.commit"]),
+              "actionSlideActualCancelThenCommit": ordered(["action.slide.preview","action.slide.cancel","action.slide.preview","action.slide.commit","action.slide.dispatch"]) and valid_action_ledger(),
           }
           output = "\n".join(sorted(collected)) or "No fixed interaction events found in disposable simulator."
           (receipt/"comparison-close-events.txt").write_text(output + "\n")
@@ -235,7 +267,7 @@ jobs:
           phone = str(uuid.UUID(pathlib.Path(sys.argv[1]).read_text().strip())).upper()
           p = pathlib.Path(sys.argv[2])
           gates = json.load(open(p/"interaction-receipt.json"))
-          assert set(gates) == {"scrubActualBeginBlendEnd","reviewHoldActualBegan","navigationDragActualCancelThenCommit"} and all(value is True for value in gates.values()), "Missing actual native interaction receipt"
+          assert set(gates) == {"scrubActualBeginBlendEnd","reviewHoldActualBegan","navigationDragActualCancelThenCommit","actionSlideActualCancelThenCommit"} and all(value is True for value in gates.values()), "Missing actual native interaction receipt"
           expected = b"Swipe QA synthetic description: blue square, no personal data."
           actual = subprocess.run(["xcrun","simctl","pbpaste",phone],capture_output=True,check=True).stdout
           # Never display, persist or export arbitrary clipboard content.
@@ -267,9 +299,9 @@ jobs:
               p=plistlib.loads(z.read("Payload/SwipeGallery.app/Info.plist"))
               assert p["CFBundleIdentifier"] == "com.diddian.swipegallery"
               assert p["CFBundleShortVersionString"] == "1.2"
-              assert p["CFBundleVersion"] == "47"
+              assert p["CFBundleVersion"] == "49"
               assert "Payload/SwipeGallery.app/SwipeGallery" in z.namelist()
-          receipt = {"sourceSHA":sys.argv[1],"bundleIdentifier":p["CFBundleIdentifier"],"version":p["CFBundleShortVersionString"],"build":p["CFBundleVersion"],"ipaBytes":ipa.stat().st_size,"ipaSHA256":hashlib.sha256(ipa.read_bytes()).hexdigest(),"signed":False,"nativeChecks":11}
+          receipt = {"sourceSHA":sys.argv[1],"bundleIdentifier":p["CFBundleIdentifier"],"version":p["CFBundleShortVersionString"],"build":p["CFBundleVersion"],"ipaBytes":ipa.stat().st_size,"ipaSHA256":hashlib.sha256(ipa.read_bytes()).hexdigest(),"signed":False,"nativeChecks":14}
           pathlib.Path("build-receipt.json").write_text(json.dumps(receipt,indent=2)+"\n")
           print(json.dumps(receipt))
           PY
@@ -304,22 +336,22 @@ jobs:
           import hashlib, json, pathlib, sys
           receipt=json.load(open("build-receipt.json"))
           summary=json.load(open("native-summary.json"))
-          assert receipt["sourceSHA"] == sys.argv[1] and receipt["bundleIdentifier"] == "com.diddian.swipegallery" and receipt["build"] == "47"
+          assert receipt["sourceSHA"] == sys.argv[1] and receipt["bundleIdentifier"] == "com.diddian.swipegallery" and receipt["build"] == "49"
           assert receipt["ipaSHA256"] == hashlib.sha256(pathlib.Path("Swipe-Gallery-iOS.ipa").read_bytes()).hexdigest()
-          assert summary["totalTestCount"] == 11 and summary["passedTests"] == 11 and summary["failedTests"] == 0 and summary["skippedTests"] == 0
+          assert summary["totalTestCount"] == 14 and summary["passedTests"] == 14 and summary["failedTests"] == 0 and summary["skippedTests"] == 0
           assert all(code==0 for code in summary["invocationExits"].values()) and len(summary["invocationExits"])==4
           receipts = summary.get("interactionReceipts", {})
-          assert set(receipts) == {"scrubActualBeginBlendEnd","reviewHoldActualBegan","navigationDragActualCancelThenCommit","syntheticClipboardExact"} and all(value is True for value in receipts.values())
+          assert set(receipts) == {"scrubActualBeginBlendEnd","reviewHoldActualBegan","navigationDragActualCancelThenCommit","actionSlideActualCancelThenCommit","syntheticClipboardExact"} and all(value is True for value in receipts.values())
           PY
-          tag="swipe-gallery-47-${GITHUB_SHA:0:12}"
+          tag="swipe-gallery-49-${GITHUB_SHA:0:12}"
           # Never replace or delete an earlier downloadable artifact.
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release already exists; refusing to overwrite $tag"
             exit 1
           fi
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
-            --title "Swipe Gallery 1.2 (47) — comparison and review test" \
-            --notes "Unsigned SideStore test IPA; exact source $GITHUB_SHA; eleven selected iPhone simulator cases plus synthetic action receipts passed. Physical device install not verified." \
+            --title "Swipe Gallery 1.2 (49) — coherent editing and information settings test" \
+            --notes "Unsigned SideStore test IPA; exact source $GITHUB_SHA; fourteen selected iPhone simulator cases plus synthetic action receipts passed. Physical device install not verified." \
             Swipe-Gallery-iOS.ipa Swipe-Gallery-iOS.ipa.sha256 build-receipt.json native-summary.json
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,tagName,isPrerelease,assets
 

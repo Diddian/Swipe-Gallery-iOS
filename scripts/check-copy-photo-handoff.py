@@ -27,7 +27,7 @@ checks = {
     "true ambiguous Photos failures stay unretryable": "allowsExplicitRetry: Bool { self != .addingToPhotos }" in job and "ReviewCopyFailure.canRetry(stage: phase, sourceChanged: sourceUnavailable)" in failure and "submitted: mediaCopyJob.didSubmitToPhotos" in crop,
     "original is never modified": "PHAssetCreationRequest.forAsset()" in save and "PHAssetChangeRequest" not in save,
     "Stop still takes precedence while preflight has not emitted": "status == .stopping && phase.allowsExplicitRetry" in failure and "status = .stopping\n        task.cancel()" in job,
-    "existing explicit retry buttons not automatic loops": app.count("quickRotation.retry(intent, at:") == 1 and "Button(\"Retry rotation\") { retryQuickRotation(intent) }" in app,
+    "existing explicit retry buttons not automatic loops": app.count("quickRotation.retry(intent, at:") == 1 and 'title: "Retry rotation", identifier: "media-rotation-retry") { retryQuickRotation(intent) }' in app,
 }
 for name, ok in checks.items(): print(("PASS " if ok else "FAIL ") + name)
 print(f"{sum(bool(x) for x in checks.values())}/{len(checks)} real Photos handoff checks")

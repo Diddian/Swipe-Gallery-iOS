@@ -1,0 +1,7 @@
+# Swipe Gallery 49 — edit exits, information preferences, icon coherence
+
+Base: build 47 public source 92b3081b867424d47c32a01b9f2b63e958d94227 plus device-compiled build 48 source overlay. Build 48 owner feedback identified that the top-left Back arrow could not leave crop mode, the metadata panel had an opaque purple surface, and metadata priorities were fixed.
+
+- Route Back and the existing Cancel/Skip action to the same owner. Keep unsaved edits non-destructive; a running copy retains the explicit Stop path; disabled actions cannot escape that state. Back regression: 1/9 baseline, 9/9 candidate source assertions. A new native test exercises real Back, Cancel and copy-safety behavior.
+- Keep the compact metadata panel fixed and independently readable. The expanded panel uses one native glass surface with system fallback. Persist the user's enabled fields and order; Description precedes User comment by default. Native Settings supports visibility, reorder, Show all, and Reset. Native Swift fixture/persistence checks 35/35; exact prior parser reproduced the wrong default order. Native Settings interaction test remains a separate release requirement.
+- Preserve existing native comparison, queue, gesture, and metadata tests. The release requires 14 selected iPhone simulator cases with no skipped/failed cases, four successful invocation exits and five exact synthetic interaction receipts. Physical SideStore install and real library workflows remain independent owner acceptance.

@@ -5,10 +5,10 @@ Swipe Gallery is a native iOS 17+ app for reviewing photos and videos in Apple P
 ## Review a photo or video
 
 - Swipe left or tap **Delete** to queue the item. Swipe right or tap **Keep** to mark it reviewed while leaving the original in Photos.
-- Tap **Return** to undo the most recent reviewable decision. The **Favourite** control opens the local rating panel, where you can choose a 0–5 star rating. The information control slides up over the same media stage, with available local Photos and embedded metadata, including stored descriptions and generation prompts when present. Copy a field or the whole report explicitly; no cloud download is triggered.
+- Tap **Return** to undo the most recent reviewable decision. The **Favourite** control opens the local rating panel, where you can choose a 0–5 star rating. Information opens as a compact bottom card with basic identity and dimensions; swipe up or choose More for meaningful local metadata, including stored descriptions and prompts when present. Copy a field or the complete available report explicitly after it loads; no cloud download is triggered. In Settings → Information fields, set the order and visibility of the expanded metadata; Description appears ahead of User comment by default. Reset restores the default layout.
 - Tap near either edge of the media to browse previous or next without making a decision. Hold the media for about 300 ms to return to the gallery grid without lifting your finger. Pinch to zoom on photos and videos; drag while zoomed, then reset zoom to resume review gestures. VoiceOver also provides named browse and zoom actions.
 - Videos autoplay muted with a native player, a compact play/pause button, a seekable timeline and a mute control on the far right.
-- The four review actions (Delete, Return, Favourite, Keep) stay in the same bottom dock. Editing changes the dock controls without opening a separate crop screen. Navigation and interactive controls use native Liquid Glass on iOS 26, with system material on earlier versions.
+- The four review actions (Delete, Return, Favourite, Keep) stay in the same bottom dock. Editing changes the dock controls without opening a separate crop screen. Navigation and grouped action controls use native Liquid Glass on iOS 26, with system material on earlier versions. Hold and slide within a grouped bar to preview another action, then release deliberately on an enabled control to activate it; releasing outside cancels. Existing queue and deletion confirmations are unchanged.
 
 ## Gallery and selection
 
@@ -23,7 +23,7 @@ At the end of the review, choose **Review kept** to revisit kept items, or **Del
 
 ## Edit and save
 
-Tap **Crop** to frame a photo or an eligible video using the same media screen. The small tool beside Rotate cycles aspect-ratio templates; the bottom frame control switches between Freeform, Original and Lock ratio. Pinch or drag to position the frame. For still photos, **Return** undoes a crop change and **Save** applies a non-destructive Photos adjustment to the same asset, whose original remains available through Revert. **Cancel** or **Skip** leaves an unsaved crop unchanged.
+Tap **Crop** to frame a photo or an eligible video using the same media screen. The small tool beside Rotate cycles aspect-ratio templates; the bottom frame control switches between Freeform, Original and Lock ratio. Pinch or drag to position the frame. For still photos, **Return** undoes a crop change and **Save** applies a non-destructive Photos adjustment to the same asset, whose original remains available through Revert. **Cancel**, **Skip**, or the top-left Back arrow leaves an unsaved crop unchanged. An in-progress copy must be stopped before leaving its editing session.
 
 Quick **Rotate** turns the media immediately without replacing the review dock. It queues an edited copy in Photos after a short pause rather than overwriting the original. You can move to the next item while the copy is prepared. If preparing a rotation copy fails before Photos import begins, **Retry rotation** offers the same supported operation on the same asset and orientation. It does not silently repeat a Photos import after an uncertain result.
 

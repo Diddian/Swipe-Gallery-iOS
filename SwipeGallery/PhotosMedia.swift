@@ -57,7 +57,7 @@ extension PHAsset {
         add("Created", creationDate?.formatted(date: .abbreviated, time: .shortened))
         add("Modified", modificationDate?.formatted(date: .abbreviated, time: .shortened))
         add("Dimensions", "\(pixelWidth) × \(pixelHeight) px")
-        add("File type", resource?.uniformTypeIdentifier)
+        add("File type", resource.flatMap { UTType($0.uniformTypeIdentifier)?.localizedDescription } ?? (mediaType == .video ? "Video" : "Image"))
         add("Media", badges.isEmpty ? nil : badges.joined(separator: " · "))
         if mediaType == .video { add("Duration", Duration.seconds(duration).formatted(.time(pattern: .minuteSecond))) }
         if let location {
@@ -80,6 +80,166 @@ struct MediaMetadataReport: Sendable {
     var note: String?
     static var unavailable: Self {
         .init(fields: [], note: "Original metadata is not available locally. Photos library details are shown.")
+    }
+}
+
+/// Stable local preferences contain labels/order only, never media metadata.
+struct MediaMetadataPreferences: Codable, Equatable, Sendable {
+    static let storageKey = "mediaMetadataPreferences.v1"
+    static let defaultOrder = [
+        "Description", "User comment", "Comment", "AI prompt", "Negative prompt",
+        "Generation parameters", "Title", "Keywords", "Instructions",
+        "Filename", "Created", "Modified", "Dimensions", "File type", "Media", "Duration", "Location",
+        "Prompt author", "AI system", "AI system version", "Creator", "Copyright", "Credit",
+        "Source", "Software", "Generator", "Model", "Model hash", "Seed", "Steps", "Sampler",
+        "Guidance scale", "Denoising strength", "Camera make", "Camera model", "Lens make",
+        "Lens model", "ISO", "Exposure time", "Aperture", "Focal length",
+        "35 mm equivalent focal length", "Exposure compensation", "Exposure mode", "Flash",
+        "White balance", "Metering mode", "Capture date", "Digitized date", "Frame rate", "Video data rate"
+    ]
+    var order: [String]
+    var hidden: [String]
+
+    static var defaults: Self { .init(order: defaultOrder, hidden: []) }
+
+    /// Missing/new labels append in canonical order. Duplicate and unknown
+    /// entries cannot hide a valid field. Invalid storage fails to defaults.
+    static func decode(_ text: String) -> Self {
+        guard text.utf8.count <= 65_536,
+              let data = text.data(using: .utf8),
+              let saved = try? JSONDecoder().decode(Self.self, from: data) else { return defaults }
+        return saved.normalized
+    }
+
+    var normalized: Self {
+        let known = Set(Self.defaultOrder)
+        var seen = Set<String>()
+        let ordered = (order + Self.defaultOrder).filter { known.contains($0) && seen.insert($0).inserted }
+        let hiddenSet = Set(hidden).intersection(known)
+        return .init(order: ordered, hidden: ordered.filter { hiddenSet.contains($0) })
+    }
+
+    var encoded: String {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        guard let data = try? encoder.encode(normalized),
+              let text = String(data: data, encoding: .utf8) else { return "" }
+        return text
+    }
+
+    func isVisible(_ title: String) -> Bool { !hidden.contains(title) }
+
+    mutating func setVisible(_ visible: Bool, title: String) {
+        guard Self.defaultOrder.contains(title) else { return }
+        hidden.removeAll { $0 == title }
+        if !visible { hidden.append(title) }
+        self = normalized
+    }
+
+    /// Foundation-only implementation mirrors List's onMove offset semantics.
+    mutating func move(from offsets: IndexSet, to destination: Int) {
+        self = normalized
+        guard !offsets.isEmpty, destination >= 0, destination <= order.count,
+              offsets.allSatisfy({ order.indices.contains($0) }) else { return }
+        let moved = offsets.map { order[$0] }
+        let insertion = destination - offsets.filter { $0 < destination }.count
+        let remaining = order.enumerated().filter { !offsets.contains($0.offset) }.map(\.element)
+        guard insertion >= 0 && insertion <= remaining.count else { return }
+        order = remaining
+        order.insert(contentsOf: moved, at: insertion)
+        self = normalized
+    }
+}
+
+/// Presentation is separate from original metadata parsing. Preserve the exact
+/// stored value for copy; de-duplicate aliases by readable label + value, and
+/// leave low-level regions/masks/decoder internals out of the information UI.
+enum MediaMetadataPresentation {
+    private static let basic = ["Filename", "Created", "Dimensions", "File type", "Duration", "Media"]
+
+    static func basicRows(_ fields: [MediaMetadataField]) -> [MediaMetadataField] {
+        basic.compactMap { title in fields.first { $0.title == title } }
+    }
+
+    static func expandedRows(summary: [MediaMetadataField], embedded: [MediaMetadataField],
+                             preferences: MediaMetadataPreferences = .defaults) -> [MediaMetadataField] {
+        let preference = preferences.normalized
+        var seen = Set<MediaMetadataField>()
+        var groups: [String: [MediaMetadataField]] = [:]
+        for field in summary where preference.isVisible(field.title) && seen.insert(field).inserted {
+            groups[field.title, default: []].append(field)
+        }
+        for raw in embedded {
+            guard let label = label(for: raw.title), preference.isVisible(label) else { continue }
+            let field = MediaMetadataField(title: label, value: raw.value)
+            guard seen.insert(field).inserted else { continue }
+            groups[label, default: []].append(field)
+        }
+        // Stable category order is independent of ImageIO or AV metadata order.
+        // Distinct values of one field retain their original ordering.
+        return preference.order.flatMap { groups[$0] ?? [] }
+    }
+
+    /// Use explicit semantic names rather than expose the ImageIO dictionary
+    /// path, XMP namespace, language/index suffix, or private internal regions.
+    /// Unknown low-level tags are not useful to a photo reviewer.
+    static func label(for title: String) -> String? {
+        func key(_ value: String) -> String {
+            value.lowercased().filter { $0.isLetter || $0.isNumber }
+        }
+        let full = key(title)
+        guard !["region", "facerect", "facearea", "facelandmark", "mask", "makernote", "thumbnaildata"].contains(where: { full.contains($0) }) else { return nil }
+        // Namespace and array suffixes are only for lookup, never output.
+        let leaf = title.split(separator: "/").last.map(String.init) ?? title
+        let noIndex = leaf.split(separator: "[", maxSplits: 1).first.map(String.init) ?? leaf
+        let rawName = noIndex.split(separator: ":").last.map(String.init) ?? noIndex
+        let name = key(rawName)
+        if full.contains("aipromptinformation") { return "AI prompt" }
+        if full.contains("aipromptwriter") { return "Prompt author" }
+        if full.contains("aisystemversion") { return "AI system version" }
+        if full.contains("aisystem") { return "AI system" }
+        if name == "negativeprompt" { return "Negative prompt" }
+        if name == "prompt" || name == "aiprompt" || name == "positiveprompt" { return "AI prompt" }
+        if name == "parameters" || name == "generationparameters" || name == "workflow" { return "Generation parameters" }
+        switch name {
+        case "description", "imagedescription", "caption", "abstract", "captionabstract", "longdescription": return "Description"
+        case "usercomment": return "User comment"
+        case "comment", "comments": return "Comment"
+        case "title", "objectname", "displayname": return "Title"
+        case "keywords", "keyword", "subject": return "Keywords"
+        case "instructions", "specialinstructions": return "Instructions"
+        case "artist", "creator", "author", "byline": return "Creator"
+        case "copyright", "copyrightnotice", "rights": return "Copyright"
+        case "credit": return "Credit"
+        case "source": return "Source"
+        case "software", "creatortool", "encodersoftware", "encoder", "tool": return "Software"
+        case "generator": return "Generator"
+        case "make", "cameramake": return "Camera make"
+        case "model", "cameramodel": return title.lowercased().hasPrefix("png") ? "Model" : "Camera model"
+        case "lensmake": return "Lens make"
+        case "lensmodel", "lens": return "Lens model"
+        case "isospeedratings", "iso", "photographicsensitivity": return "ISO"
+        case "exposuretime", "shutterspeedvalue", "shutterspeed": return "Exposure time"
+        case "fnumber", "aperturevalue", "aperture": return "Aperture"
+        case "focallength": return "Focal length"
+        case "focallengthin35mmfilm": return "35 mm equivalent focal length"
+        case "exposurebiasvalue", "exposurecompensation": return "Exposure compensation"
+        case "exposureprogram", "exposuremode": return "Exposure mode"
+        case "flash": return "Flash"
+        case "whitebalance": return "White balance"
+        case "meteringmode": return "Metering mode"
+        case "datetimeoriginal", "datecreated": return "Capture date"
+        case "datetimedigitized": return "Digitized date"
+        case "framerate", "nominalframerate": return "Frame rate"
+        case "videodatarate", "estimateddatarate": return "Video data rate"
+        case "seed": return "Seed"
+        case "steps": return "Steps"
+        case "sampler": return "Sampler"
+        case "cfgscale", "guidancescale": return "Guidance scale"
+        case "denoisingstrength", "strength": return "Denoising strength"
+        case "modelhash": return "Model hash"
+        default: return nil
+        }
     }
 }
 

@@ -5,7 +5,7 @@ root = Path(sys.argv[1]) if len(sys.argv)>1 else Path(__file__).resolve().parent
 app = (root / "SwipeGallery/SwipeGalleryApp.swift").read_text()
 ui = (root / "SwipeGallery/GalleryExperienceViews.swift").read_text()
 empty = app[app.index("private var emptyState:"):app.index("private func promptToDeleteReviewedItems")]
-nav = ui.partition("struct GalleryRouteDock:")[2].partition("struct GalleryCompletionAction:")[0]
+nav = ui.partition("struct GalleryRouteDock:")[2].partition("struct GalleryActionItem")[0]
 checks = {
     "one component for all three completion actions":
         'GalleryCompletionAction(title: "Delete queued items…"' in empty
@@ -22,7 +22,7 @@ checks = {
         "accessibilityAddTraits(selected == index ? .isSelected" in nav
         and "static let itemHeight: CGFloat = 50" in ui and "static let navigationPadding: CGFloat = 3" in ui
         and "minWidth: 56, idealWidth: 72, maxWidth: .infinity, minHeight: GalleryDockMetrics.itemHeight" in nav
-        and "minWidth: 44, maxWidth: .infinity, minHeight: GalleryDockMetrics.itemHeight" in ui
+        and "minWidth: 44, maxWidth: compact ? 44 : .infinity, minHeight: compact ? 44 : GalleryDockMetrics.itemHeight" in ui
         and "minHeight: 46" in ui and ".contentShape(Rectangle())" in nav,
     "one chrome owner above the crop/rotate crossfade": "ReviewDock {\n            ZStack" in app,
     "one press language with reduced-motion support":

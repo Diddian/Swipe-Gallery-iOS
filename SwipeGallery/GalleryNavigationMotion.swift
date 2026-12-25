@@ -1,8 +1,9 @@
 import Foundation
+import CoreGraphics
 
 /// Pure geometry for the single, movable selection lens. No route or persistence ownership.
 /// All coordinates use the unpadded navigation row's local point space.
-struct GalleryNavigationMotion {
+struct GalleryNavigationMotion: Equatable {
     struct Sample: Equatable {
         let center: CGFloat
         let candidate: Int
@@ -50,5 +51,25 @@ struct GalleryNavigationMotion {
 
     static func moved(from start: CGPoint, to location: CGPoint) -> Bool {
         max(abs(location.x - start.x), abs(location.y - start.y)) >= 5
+    }
+}
+
+
+/// Immutable authorization snapshot for a momentary action group. Layout or
+/// action availability changes during touch invalidate the complete gesture.
+struct GalleryActionReleaseContext: Equatable {
+    let identity: String
+    let geometry: GalleryNavigationMotion
+    let enabled: [Bool]
+    let identifiers: [String]
+
+    func release(origin: Self?, start: CGPoint, location: CGPoint) -> Int? {
+        guard origin == self,
+              enabled.count == geometry.count, identifiers.count == geometry.count,
+              let originIndex = geometry.release(start: start, location: start),
+              enabled.indices.contains(originIndex), enabled[originIndex],
+              let index = geometry.release(start: start, location: location),
+              enabled.indices.contains(index), enabled[index] else { return nil }
+        return index
     }
 }
