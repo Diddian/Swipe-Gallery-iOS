@@ -95,6 +95,18 @@ final class PhotoComparisonFlowTests: XCTestCase {
         let stage = app.descendants(matching: .any)["hold-fade"].firstMatch
         XCTAssertTrue(stage.waitForExistence(timeout: 15))
         XCTAssertTrue(app.buttons["comparison-toggle"].waitForExistence(timeout: 10))
+        // Run #23 exposed a 14x14 glyph-only Close AX target despite a 44pt visual circle.
+        // Verify all three actual header controls are independently hittable full touch targets.
+        let headerIDs = ["comparison-close", "comparison-reset-zoom", "comparison-stage-swap"]
+        let headerButtons = headerIDs.map { app.buttons[$0] }
+        for (id, button) in zip(headerIDs, headerButtons) {
+            XCTAssertTrue(button.waitForExistence(timeout: 5) && button.isEnabled && button.isHittable, "Header target unavailable: \(id)")
+            XCTAssertGreaterThanOrEqual(button.frame.width, 44, "Header target is too narrow: \(id)")
+            XCTAssertGreaterThanOrEqual(button.frame.height, 44, "Header target is too short: \(id)")
+        }
+        XCTAssertFalse(headerButtons[0].frame.intersects(headerButtons[1].frame))
+        XCTAssertFalse(headerButtons[0].frame.intersects(headerButtons[2].frame))
+        XCTAssertFalse(headerButtons[1].frame.intersects(headerButtons[2].frame))
         XCTAssertFalse(app.buttons["delete"].exists, "Comparison has no destructive review actions")
         XCTAssertFalse(app.buttons["bulk-keep"].exists)
         XCTAssertFalse(app.buttons["transform-media-copy"].exists)
@@ -144,7 +156,11 @@ final class PhotoComparisonFlowTests: XCTestCase {
         stage.press(forDuration: 0.4)
         requireValue(stage,"A") // XCTest press returns after lift: mid-touch verified manually, not inferred.
         XCTAssertEqual(stage.frame, stageFrame, "A and B use stable stage geometry")
-        app.buttons["comparison-stage-swap"].tap(); requireValue(stage,"A")
+        let swap = app.buttons["comparison-stage-swap"]
+        requireValue(swap, "Original A then B")
+        swap.tap()
+        requireValue(swap, "Original B then A")
+        requireValue(stage,"A")
         // Backgrounding clears transient full reveal and restores same view.
         app.buttons["comparison-toggle"].tap(); requireValue(stage,"B")
         XCUIDevice.shared.press(.home); app.activate(); requireValue(stage,"A")

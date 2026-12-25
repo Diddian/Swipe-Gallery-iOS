@@ -142,6 +142,7 @@ struct GalleryView: View {
     }
 
     private func requestCloseFade() {
+        if fadePresented { GalleryDiagnostics.record("comparison.close.parent.request") }
         // Clear picker UI before changing the presentation binding; keep the
         // stage pair alive until SwiftUI has actually finished dismissal.
         fadePicking = false
@@ -149,6 +150,7 @@ struct GalleryView: View {
     }
 
     private func finishCloseFade() {
+        GalleryDiagnostics.record("comparison.close.parent.finish")
         requestCloseFade()
         fadeAssets = []
         fadePresentedAssets = []
@@ -1781,6 +1783,7 @@ private struct FadeComparisonScreen: View {
     @State private var settings = ComparisonTimeline.Settings()
     @State private var showOptions = false
     @State private var zoomReset = UUID()
+    @State private var swappedOrder = false
     @State private var exportTask: Task<Void, Never>?
     @State private var exportID: UUID?
     @State private var visible = true
@@ -1832,7 +1835,19 @@ private struct FadeComparisonScreen: View {
             }
 
             VStack(spacing: 0) {
+                // Real sibling controls, with symmetric side widths to keep the passive stage label centered.
+                // No stacked overlays that can obscure another button's hit region.
                 HStack(spacing: 8) {
+                    HStack(spacing: 0) {
+                        control("Close comparison", icon: "xmark", identifier: "comparison-close") {
+                            guard !busy else { return }
+                            GalleryDiagnostics.record("comparison.close.action")
+                            onClose()
+                        }
+                        .disabled(busy)
+                        Spacer(minLength: 0)
+                    }
+                    .frame(width: 96, alignment: .leading)
                     Spacer(minLength: 0)
                     if ready {
                         Text(previewStart != nil ? "Preview" : held || accessibleOverlay ? "B" : "A")
@@ -1840,30 +1855,25 @@ private struct FadeComparisonScreen: View {
                             .frame(minWidth: 44, minHeight: 44)
                             .galleryGlass(in: Capsule())
                             .accessibilityHidden(true)
+                            .allowsHitTesting(false)
                     }
                     Spacer(minLength: 0)
-                }
-                .overlay(alignment: .leading) {
-                    control("Close comparison", icon: "xmark", identifier: "comparison-close") {
-                        guard !busy else { return }
-                        onClose()
-                    }
-                    .disabled(busy)
-                }
-                .overlay(alignment: .trailing) {
-                    if ready {
-                        HStack(spacing: 8) {
+                    HStack(spacing: 8) {
+                        if ready {
                             control("Reset zoom", icon: "arrow.up.left.and.arrow.down.right", identifier: "comparison-reset-zoom") {
                                 zoomReset = UUID()
                             }
                             control("Swap A and B", icon: "arrow.left.arrow.right", identifier: "comparison-stage-swap") {
                                 let previousA = a
                                 a = b; b = previousA
+                                swappedOrder.toggle()
                                 stopPreview(); zoomReset = UUID(); discardTemp(); if !uncertainSave { status = nil }
                             }
+                            .accessibilityValue(swappedOrder ? "Original B then A" : "Original A then B")
                             .disabled(busy)
                         }
                     }
+                    .frame(width: 96, alignment: .trailing)
                 }
                 .frame(minHeight: 44)
                 .padding(.horizontal, 12).padding(.top, 8)
@@ -1878,7 +1888,7 @@ private struct FadeComparisonScreen: View {
         .preferredColorScheme(.dark)
         .task(id: loadID) {
             let ticket = loadID
-            failed = false; a = nil; b = nil
+            failed = false; a = nil; b = nil; swappedOrder = false
             let firstImage = await PhotosMedia.image(first, edge: 2048, download: true)
             guard !Task.isCancelled, loadID == ticket else { return }
             let secondImage = await PhotosMedia.image(second, edge: 2048, download: true)
@@ -1895,6 +1905,7 @@ private struct FadeComparisonScreen: View {
         }
         .onAppear { visible = true }
         .onDisappear {
+            GalleryDiagnostics.record("comparison.close.stage.disappear")
             visible = false
             stopPreview()
             if !saving { exportTask?.cancel(); discardTemp() }
@@ -2049,6 +2060,7 @@ private struct FadeComparisonScreen: View {
             Image(systemName: icon).font(.body.weight(.semibold))
                 .frame(width: 44, height: 44)
                 .galleryGlass(in: Circle(), interactive: true)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title)

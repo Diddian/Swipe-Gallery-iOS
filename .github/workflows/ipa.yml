@@ -166,6 +166,30 @@ jobs:
             xcrun xcresulttool get test-results summary --path "$sample" > "$RUNNER_TEMP/comparison-receipt/sample-summary.json" || true
             xcrun xcresulttool export attachments --path "$sample" --output-path "$RUNNER_TEMP/comparison-receipt/sample-attachments" || true
           fi
+          # Only fixed comparison-close events from this disposable simulator;
+          # never export the rest of the app log, Photos metadata or identifiers.
+          if [[ -f "$RUNNER_TEMP/comparison-simulator-id" ]]; then
+            mkdir -p "$RUNNER_TEMP/comparison-receipt"
+            python3 - "$RUNNER_TEMP/comparison-simulator-id" "$RUNNER_TEMP/comparison-receipt/comparison-close-events.txt" <<'PY'
+          import pathlib, re, sys, uuid
+          device_id = str(uuid.UUID(pathlib.Path(sys.argv[1]).read_text().strip())).upper()
+          root = pathlib.Path.home() / "Library/Developer/CoreSimulator/Devices" / device_id
+          allowed = {"comparison.close.action", "comparison.close.parent.request", "comparison.close.parent.finish", "comparison.close.stage.disappear"}
+          collected = []
+          for path in sorted(root.glob("data/Containers/Data/Application/*/Library/Application Support/Swipe Gallery/diagnostics.txt")):
+              try:
+                  lines = path.read_text(errors="replace").splitlines()
+              except OSError:
+                  continue
+              for line in lines:
+                  stamp, sep, event = line.partition(" ")
+                  if sep and event in allowed and re.fullmatch(r"[0-9T:Z+.-]+", stamp):
+                      collected.append(f"{stamp} {event}")
+          output = "\n".join(sorted(collected)) or "No fixed comparison-close events found in disposable simulator."
+          pathlib.Path(sys.argv[2]).write_text(output + "\n")
+          print(output)
+          PY
+          fi
       - uses: actions/upload-artifact@v4
         if: always() && github.ref == 'refs/heads/prototype/hold-to-fade-comparison'
         with:
