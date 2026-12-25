@@ -85,10 +85,61 @@ struct ReviewTransformDraftRegression {
         video.rotateClockwise()
         let turned = video.freeformRect
         check(abs(turned.minX - 0.4) < 0.000001 && abs(turned.minY - 0.1) < 0.000001 &&
-              turned.width == 0.4 && turned.height == 0.5,
+              abs(turned.width - 0.4) < 0.000001 && abs(turned.height - 0.5) < 0.000001,
               "rotation moves selected rectangle with image")
         check(video.videoGeometry(natural: source, preferred: .identity)?.renderedSize == CGSize(width: 96, height: 160),
               "rotated freeform output dimensions match the guide")
+        check(video.cropRect(in: CGSize(width: 240, height: 320), evenPixels: true) ==
+              CGRect(x: 96, y: 32, width: 96, height: 160),
+              "rotated integral pixel origin must not drift left by an ULP")
+        var cycle = ReviewMediaTransform()
+        cycle.cycleFrameMode(displaySize: source)
+        cycle.cycleFrameMode(displaySize: source)
+        cycle.setFreeformRect(CGRect(x: 0.1, y: 0.2, width: 0.5, height: 0.4))
+        let exactTurns = [
+            CGRect(x: 32, y: 48, width: 160, height: 96),
+            CGRect(x: 96, y: 32, width: 96, height: 160),
+            CGRect(x: 128, y: 96, width: 160, height: 96),
+            CGRect(x: 48, y: 128, width: 96, height: 160),
+            CGRect(x: 32, y: 48, width: 160, height: 96)
+        ]
+        for (index, expected) in exactTurns.enumerated() {
+            let display = index.isMultiple(of: 2) ? source : CGSize(width: 240, height: 320)
+            check(cycle.cropRect(in: display, evenPixels: true) == expected,
+                  "all four turns preserve exact intended pixel origin and size: turn \(index)")
+            if index < 4 { cycle.rotateClockwise() }
+        }
+        check(cycle.quarterTurns == 0, "four turns recover the original orientation")
+        cycle.setFreeformRect(CGRect(x: 0.3, y: 0.3, width: 0.4, height: 0.4))
+        cycle.rotateClockwise()
+        check(cycle.cropRect(in: CGSize(width: 240, height: 320), evenPixels: true) ==
+              CGRect(x: 72, y: 96, width: 96, height: 128),
+              "intersection arithmetic cannot shrink integral even output by two pixels")
+        cycle = ReviewMediaTransform()
+        cycle.cycleFrameMode(displaySize: source)
+        cycle.cycleFrameMode(displaySize: source)
+        cycle.setFreeformRect(CGRect(x: 0.1, y: 0.2, width: 0.5, height: 0.4))
+        check(cycle.cropRect(in: CGSize(width: 321, height: 241), evenPixels: true) ==
+              CGRect(x: 32, y: 48, width: 160, height: 96),
+              "odd natural dimensions still produce bounded even pixels")
+        cycle.rotateClockwise()
+        check(cycle.cropRect(in: CGSize(width: 241, height: 321), evenPixels: true) ==
+              CGRect(x: 96, y: 32, width: 96, height: 160),
+              "odd rotated dimensions remain conservatively floored")
+        cycle = ReviewMediaTransform()
+        cycle.cycleFrameMode(displaySize: source)
+        cycle.cycleFrameMode(displaySize: source)
+        cycle.setFreeformRect(CGRect(x: (32 - 0.00000001) / 320, y: 0.2,
+                                     width: (160 - 0.00000001) / 320, height: 0.4))
+        check(cycle.cropRect(in: source, evenPixels: true) ==
+              CGRect(x: 31, y: 48, width: 158, height: 96),
+              "true subpixel values are not rounded up, even immediately below an integer")
+        cycle.setFreeformRect(CGRect(x: 0.6, y: 0.6, width: 0.4000005, height: 0.4))
+        let bounded = cycle.cropRect(in: source, evenPixels: true)
+        check(cycle.freeformRect.maxX <= 1 &&
+              bounded.map { $0.maxX <= source.width && $0.maxY <= source.height } == true,
+              "only actual boundary overshoot is clamped, within the accepted tiny gesture tolerance")
+
         video.cycleFrameMode(displaySize: CGSize(width: 240, height: 320))
         check(video.frameMode == .original && video.isRotationOnly,
               "bottom Original removes crop but retains intentional turn and fast metadata route")

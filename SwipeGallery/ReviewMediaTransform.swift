@@ -94,7 +94,10 @@ struct ReviewMediaTransform: Equatable {
               rect.width.isFinite, rect.height.isFinite,
               rect.width >= Self.minimumFrameSide - 0.000001, rect.height >= Self.minimumFrameSide - 0.000001,
               rect.minX >= 0, rect.minY >= 0, rect.maxX <= 1.000001, rect.maxY <= 1.000001 else { return }
-        freeform = rect.intersection(Self.unitFrame)
+        // Preserve the supplied dimensions when the guide already fits. CGRect
+        // intersection reconstructs the far edge and can introduce an ULP of
+        // drift, enough to lose two pixels when an even output is floored.
+        freeform = rect.maxX <= 1 && rect.maxY <= 1 ? rect.standardized : rect.intersection(Self.unitFrame)
     }
 
     enum Corner: String, CaseIterable, Hashable {
@@ -167,16 +170,26 @@ struct ReviewMediaTransform: Equatable {
         return Output(renderedSize: crop.size, transform: upright.concatenating(rotation).concatenating(correction))
     }
 
+    // Pixel flooring stays conservative for genuine fractional selections.
+    // Correct only representational error around an integral coordinate: the
+    // tolerance scales with the source extent to cover normalized subtraction
+    // during a 90° turn, not an arbitrary geometric/pixel epsilon.
+    private static func pixelFloor(_ value: CGFloat, extent: CGFloat) -> CGFloat {
+        let nearest = value.rounded()
+        let tolerance = max(1, max(abs(value), abs(extent))) * CGFloat.ulpOfOne * 8
+        return abs(value - nearest) <= tolerance ? nearest : floor(value)
+    }
+
     func cropRect(in size: CGSize, evenPixels: Bool = false) -> CGRect? {
         guard size.width.isFinite, size.height.isFinite, size.width >= 2, size.height >= 2 else { return nil }
         let unit: CGFloat = evenPixels ? 2 : 1
         if frameMode == .freeform {
             let frame = freeformRect
-            let w = floor(size.width * frame.width / unit) * unit
-            let h = floor(size.height * frame.height / unit) * unit
+            let w = Self.pixelFloor(size.width * frame.width / unit, extent: size.width / unit) * unit
+            let h = Self.pixelFloor(size.height * frame.height / unit, extent: size.height / unit) * unit
             guard w >= 2, h >= 2 else { return nil }
-            let x = floor(max(0, min(size.width - w, frame.minX * size.width)))
-            let y = floor(max(0, min(size.height - h, frame.minY * size.height)))
+            let x = Self.pixelFloor(max(0, min(size.width - w, frame.minX * size.width)), extent: size.width)
+            let y = Self.pixelFloor(max(0, min(size.height - h, frame.minY * size.height)), extent: size.height)
             return CGRect(x: x, y: y, width: w, height: h)
         }
         // Keep the existing centered preset rounding and rotation-only geometry.
