@@ -97,7 +97,7 @@ jobs:
           xcodebuild test-without-building -project SwipeGallery.xcodeproj -scheme SwipeGallery \
             -destination "platform=iOS Simulator,id=$phone,arch=arm64" \
             -derivedDataPath "$RUNNER_TEMP/ComparisonDerivedData" \
-            -parallel-testing-enabled NO -test-iterations 1 \
+            -parallel-testing-enabled NO \
             -test-timeouts-enabled YES -default-test-execution-time-allowance 120 \
             -only-testing:SwipeGalleryUITests/GalleryFlowTests/testSampleBurstWorksWithoutGrantingPhotosAndLeavesQueueUnchanged \
             -resultBundlePath "$RUNNER_TEMP/ComparisonSample.xcresult"
@@ -112,7 +112,7 @@ jobs:
           xcodebuild test-without-building -project SwipeGallery.xcodeproj -scheme SwipeGallery \
             -destination "platform=iOS Simulator,id=$phone,arch=arm64" \
             -derivedDataPath "$RUNNER_TEMP/ComparisonDerivedData" \
-            -parallel-testing-enabled NO -test-iterations 1 \
+            -parallel-testing-enabled NO \
             -test-timeouts-enabled YES -default-test-execution-time-allowance 120 \
             -only-testing:SwipeGalleryUITests/PhotoComparisonExportTests/testDefaultComparisonDecodesEverySilentFrameAndReturnsExactlyToA \
             -only-testing:SwipeGalleryUITests/PhotoComparisonExportTests/testComparisonRespectsOrientedABoundsAndAspectFitsB \
