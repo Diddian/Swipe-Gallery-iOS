@@ -29,11 +29,14 @@ final class PhotoComparisonFlowTests: XCTestCase {
         let start = app.buttons["start-fade-comparison"]
         XCTAssertTrue(start.waitForExistence(timeout: 5))
         XCTAssertFalse(start.isEnabled, "Zero choices cannot compare")
-        if let video = cells.allElementsBoundByIndex.first(where: { $0.label.hasPrefix("Video,") && $0.isHittable }) {
-            XCTAssertFalse(video.isEnabled, "Video is explicitly unavailable for still comparison")
-            video.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
-            XCTAssertFalse(start.isEnabled); XCTAssertFalse(video.isSelected, "No videos in still comparison")
-        }
+        // The disposable fixture includes a video newer than the stills.
+        // Never silently omit the negative selection test if the gallery route is broken.
+        let video = cells.matching(NSPredicate(format: "label BEGINSWITH 'Video,'")).firstMatch
+        if !video.waitForExistence(timeout: 5) || !video.isHittable { app.scrollViews["photo-grid"].swipeDown() }
+        XCTAssertTrue(video.waitForExistence(timeout: 10) && video.isHittable, "Seeded video must be visible")
+        XCTAssertFalse(video.isEnabled, "Video is explicitly unavailable for still comparison")
+        video.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertFalse(start.isEnabled); XCTAssertFalse(video.isSelected, "No videos in still comparison")
         first.tap()
         XCTAssertTrue(first.isSelected)
         requireValue(first,"Photo A")
@@ -126,10 +129,14 @@ final class PhotoComparisonFlowTests: XCTestCase {
         }
         export.tap()
         let status = app.descendants(matching: .any)["comparison-status"].firstMatch
-        XCTAssertTrue(status.waitForExistence(timeout: 10))
-        // Use the stable receipt's exact confirmed-save wording, not merely progress disappearance.
-        let saved = NSPredicate(format: "label CONTAINS[c] %@", "saved")
-        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: saved, object: status)],timeout:60), .completed, status.label)
+        // The status appears after the actual operation. Await the exact
+        // confirmed Photos receipt; "Cancelled. Nothing was saved." must fail.
+        let saved = NSPredicate(format: "exists == true AND label == %@", "Video saved to Photos.")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: saved, object: status)],timeout:60),
+                       .completed, status.exists ? status.label : "Missing Photos save receipt")
+        XCTAssertEqual(status.label, "Video saved to Photos.")
+        XCTAssertTrue(export.exists, "The same comparison export control remains visible")
+        XCTAssertFalse(export.isEnabled, "Confirmed save prevents duplicate export")
         app.buttons["comparison-close"].tap()
         XCTAssertTrue(app.scrollViews["photo-grid"].waitForExistence(timeout: 10))
         let cells = app.descendants(matching: .any).matching(identifier: "grid-item")

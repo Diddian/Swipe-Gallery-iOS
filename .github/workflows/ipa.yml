@@ -94,6 +94,9 @@ jobs:
           xcrun simctl install "$phone" "$RUNNER_TEMP/ComparisonDerivedData/Build/Products/Debug-iphonesimulator/SwipeGallery.app"
           # Preserve the original no-Photos-permission sample regression before granting access.
           xcrun simctl privacy "$phone" reset photos com.diddian.swipegallery
+          # Each mandatory group is attempted exactly once, even if the first
+          # assertion fails. Preserve both exit codes; the gate below remains strict.
+          set +e
           xcodebuild test-without-building -project SwipeGallery.xcodeproj -scheme SwipeGallery \
             -destination "platform=iOS Simulator,id=$phone,arch=arm64" \
             -derivedDataPath "$RUNNER_TEMP/ComparisonDerivedData" \
@@ -101,14 +104,11 @@ jobs:
             -test-timeouts-enabled YES -default-test-execution-time-allowance 120 \
             -only-testing:SwipeGalleryUITests/GalleryFlowTests/testSampleBurstWorksWithoutGrantingPhotosAndLeavesQueueUnchanged \
             -resultBundlePath "$RUNNER_TEMP/ComparisonSample.xcresult"
-          mkdir -p "$RUNNER_TEMP/comparison-receipt"
-          xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/ComparisonSample.xcresult" > "$RUNNER_TEMP/comparison-receipt/sample-summary.json"
-          python3 - "$RUNNER_TEMP/comparison-receipt/sample-summary.json" <<'PY'
-          import json, sys
-          s=json.load(open(sys.argv[1]))
-          assert s["totalTestCount"] == 1 and s["passedTests"] == 1 and s["failedTests"] == 0 and s["skippedTests"] == 0
-          PY
+          sample_exit=$?
+          set -e
+          xcrun simctl terminate "$phone" com.diddian.swipegallery || true
           xcrun simctl privacy "$phone" grant photos com.diddian.swipegallery
+          set +e
           xcodebuild test-without-building -project SwipeGallery.xcodeproj -scheme SwipeGallery \
             -destination "platform=iOS Simulator,id=$phone,arch=arm64" \
             -derivedDataPath "$RUNNER_TEMP/ComparisonDerivedData" \
@@ -121,18 +121,34 @@ jobs:
             -only-testing:SwipeGalleryUITests/PhotoComparisonFlowTests/testGalleryComparisonSelectionHoldAndCancelPreserveReview \
             -only-testing:SwipeGalleryUITests/PhotoComparisonFlowTests/testGalleryComparisonExportsOneSilentCopyAndReturnsToReview \
             -resultBundlePath "$result"
-          xcrun xcresulttool get test-results summary --path "$result" > "$RUNNER_TEMP/comparison-receipt/comparison-summary.json"
-          python3 - "$RUNNER_TEMP/comparison-receipt" <<'PY'
+          comparison_exit=$?
+          set -e
+          mkdir -p "$RUNNER_TEMP/comparison-receipt"
+          sample_summary_exit=0
+          comparison_summary_exit=0
+          xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/ComparisonSample.xcresult" > "$RUNNER_TEMP/comparison-receipt/sample-summary.json" || sample_summary_exit=$?
+          xcrun xcresulttool get test-results summary --path "$result" > "$RUNNER_TEMP/comparison-receipt/comparison-summary.json" || comparison_summary_exit=$?
+          python3 - "$RUNNER_TEMP/comparison-receipt" "$sample_exit" "$comparison_exit" "$sample_summary_exit" "$comparison_summary_exit" <<'PY'
           import json, pathlib, sys
-          p=pathlib.Path(sys.argv[1]); sample=json.load(open(p/"sample-summary.json")); comparison=json.load(open(p/"comparison-summary.json"))
+          p=pathlib.Path(sys.argv[1])
+          def read(name):
+              try:
+                  return json.load(open(p/name))
+              except (OSError, ValueError):
+                  return {}
+          sample=read("sample-summary.json")
+          comparison=read("comparison-summary.json")
           keys=("totalTestCount","passedTests","failedTests","skippedTests")
-          assert comparison["totalTestCount"] == 6 and comparison["passedTests"] == 6 and comparison["failedTests"] == 0 and comparison["skippedTests"] == 0
-          assert sample.get("expectedFailures",0)==comparison.get("expectedFailures",0)==0
-          summary={key:sample[key]+comparison[key] for key in keys}
-          summary.update({"sample":sample,"comparison":comparison})
-          assert summary["totalTestCount"]==summary["passedTests"]==7
+          summary={key:sample[key]+comparison[key] if isinstance(sample.get(key),int) and isinstance(comparison.get(key),int) else None for key in keys}
+          exits=dict(zip(("sampleTestExit","comparisonTestExit","sampleSummaryExit","comparisonSummaryExit"),map(int,sys.argv[2:])))
+          summary.update({"sample":sample,"comparison":comparison,"invocationExits":exits})
           (p/"native-summary.json").write_text(json.dumps(summary,indent=2)+"\n")
-          print(json.dumps({key:summary[key] for key in keys}))
+          print(json.dumps({key:summary[key] for key in keys}|exits))
+          assert all(code==0 for code in exits.values()), exits
+          assert sample["totalTestCount"] == sample["passedTests"] == 1 and sample["failedTests"] == sample["skippedTests"] == 0
+          assert comparison["totalTestCount"] == comparison["passedTests"] == 6 and comparison["failedTests"] == comparison["skippedTests"] == 0
+          assert sample.get("expectedFailures",0)==comparison.get("expectedFailures",0)==0
+          assert summary["totalTestCount"]==summary["passedTests"]==7
           PY
       - name: Preserve native comparison test diagnostics
         if: always() && github.ref == 'refs/heads/prototype/hold-to-fade-comparison'
@@ -212,6 +228,7 @@ jobs:
           assert receipt["sourceSHA"] == sys.argv[1] and receipt["bundleIdentifier"] == "com.diddian.swipegallery" and receipt["build"] == "46"
           assert receipt["ipaSHA256"] == hashlib.sha256(pathlib.Path("Swipe-Gallery-iOS.ipa").read_bytes()).hexdigest()
           assert summary["totalTestCount"] == 7 and summary["passedTests"] == 7 and summary["failedTests"] == 0 and summary["skippedTests"] == 0
+          assert all(code==0 for code in summary["invocationExits"].values()) and len(summary["invocationExits"])==4
           PY
           tag="swipe-gallery-46-${GITHUB_SHA:0:12}"
           # Never replace or delete an earlier downloadable artifact.

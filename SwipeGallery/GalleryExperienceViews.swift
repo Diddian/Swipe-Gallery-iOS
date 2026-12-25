@@ -300,9 +300,15 @@ struct GallerySettingsView: View {
                 }
                 Section("About") {
                     LabeledContent("Maintainer", value: "@Diddian")
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(Text("Maintainer"))
+                        .accessibilityValue(Text("@Diddian"))
+                        .accessibilityIdentifier("gallery-settings-maintainer")
                     Link(destination: URL(string: "https://github.com/Diddian/Swipe-Gallery-iOS")!) {
                         Label("Source on GitHub", systemImage: "chevron.left.forwardslash.chevron.right")
                     }
+                    .accessibilityLabel(Text("Source on GitHub"))
+                    .accessibilityIdentifier("gallery-settings-source")
                 }
             }
             .navigationTitle("Settings")

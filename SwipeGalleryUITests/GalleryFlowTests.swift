@@ -17,9 +17,21 @@ final class GalleryFlowTests: XCTestCase {
         app.buttons["Done"].tap()
         app.buttons["gallery-settings"].tap()
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.staticTexts["@Diddian"].exists)
+        // LabeledContent is a semantic label/value row, not necessarily
+        // two separate static text elements in the native accessibility tree.
+        let maintainer = app.descendants(matching: .any)["gallery-settings-maintainer"]
+        let source = app.descendants(matching: .any)["gallery-settings-source"]
+        if !maintainer.waitForExistence(timeout: 5) || !source.waitForExistence(timeout: 5) { app.swipeUp() }
+        XCTAssertTrue(maintainer.waitForExistence(timeout: 5))
+        XCTAssertEqual(maintainer.label, "Maintainer")
+        XCTAssertEqual(maintainer.value as? String, "@Diddian")
+        XCTAssertTrue(source.waitForExistence(timeout: 5))
+        XCTAssertEqual(source.label, "Source on GitHub")
         XCTAssertFalse(sample.exists, "Practice is under Advanced")
-        app.buttons["gallery-settings-advanced"].tap()
+        let advanced = app.buttons["gallery-settings-advanced"]
+        if !advanced.isHittable { app.swipeDown() }
+        XCTAssertTrue(advanced.waitForExistence(timeout: 5))
+        advanced.tap()
         XCTAssertTrue(sample.waitForExistence(timeout: 5))
         sample.tap()
         XCTAssertTrue(app.staticTexts["inline-review-title"].waitForExistence(timeout: 5))
