@@ -46,33 +46,125 @@ struct DisposableGalleryMedia {
             raster.fill(CGRect(x: marker * 11 + 12, y: 38, width: 6, height: 20))
         }
         // One deterministic metadata-positive still, adjacent to a metadata-negative still.
-        // No real prompt, person, account, location or private data in this fixture.
-        var tiff: [String: Any] = [kCGImagePropertyTIFFDateTime as String: stamp]
-        if index == 71 {
-            tiff[kCGImagePropertyTIFFImageDescription as String] = "Swipe QA synthetic description: blue square, no personal data."
-        }
+        // ImageIO's JPEG writer does not reliably retain TIFF ImageDescription.
+        // Seed the positive still with exact APP1 EXIF bytes, then ask ImageIO to
+        // read them back before importing anything into the disposable simulator.
+        let description = "Swipe QA synthetic description: blue square, no personal data."
         let tags: [String: Any] = [
             kCGImagePropertyExifDictionary as String: [
                 kCGImagePropertyExifDateTimeOriginal as String: stamp,
                 kCGImagePropertyExifDateTimeDigitized as String: stamp
             ],
-            kCGImagePropertyTIFFDictionary as String: tiff
+            kCGImagePropertyTIFFDictionary as String: [kCGImagePropertyTIFFDateTime as String: stamp]
         ]
         guard let image = raster.makeImage(),
               let output = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil)
         else { throw Failure.photo }
-        CGImageDestinationAddImage(output, image, tags as CFDictionary)
+        let writerTags: CFDictionary? = index == 71 ? nil : tags as CFDictionary
+        CGImageDestinationAddImage(output, image, writerTags)
         guard CGImageDestinationFinalize(output) else { throw Failure.photo }
+        if index == 71 { try addSyntheticExif(to: url, description: description, stamp: stamp) }
         try FileManager.default.setAttributes([.creationDate: when, .modificationDate: when], ofItemAtPath: url.path)
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
               let exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any],
-              exif[kCGImagePropertyExifDateTimeOriginal as String] as? String == stamp,
-              let verifiedTIFF = properties[kCGImagePropertyTIFFDictionary as String] as? [String: Any]
-        else { throw Failure.photo }
-        let description = verifiedTIFF[kCGImagePropertyTIFFImageDescription as String] as? String
-        guard index == 71 ? description == "Swipe QA synthetic description: blue square, no personal data." : description == nil
-        else { throw Failure.photo }
+              exif[kCGImagePropertyExifDateTimeOriginal as String] as? String == stamp
+        else {
+            print("Synthetic JPEG date read-back failed at index \(index).")
+            throw Failure.photo
+        }
+        let verifiedTIFF = properties[kCGImagePropertyTIFFDictionary as String] as? [String: Any]
+        let readDescription = verifiedTIFF?[kCGImagePropertyTIFFImageDescription as String] as? String
+        if index == 71 {
+            guard verifiedTIFF?[kCGImagePropertyTIFFDateTime as String] as? String == stamp,
+                  exif[kCGImagePropertyExifDateTimeDigitized as String] as? String == stamp else {
+                print("Synthetic JPEG alternate date read-back failed at index \(index).")
+                throw Failure.photo
+            }
+        }
+        guard index == 71 ? readDescription == description : readDescription == nil else {
+            print("Synthetic JPEG description read-back failed at index \(index).")
+            throw Failure.photo
+        }
+    }
+
+    /// The positive fixture has an explicit, standards-shaped little-endian
+    /// TIFF IFD0 in JPEG APP1 EXIF. The IFD0 ImageDescription and DateTime,
+    /// plus ExifIFD DateTimeOriginal/Digitized, are all independent of the
+    /// platform encoder's metadata-writing policy.
+    private static func addSyntheticExif(to url: URL, description: String, stamp: String) throws {
+        let descriptionBytes = Array(description.utf8) + [0]
+        let stampBytes = Array(stamp.utf8) + [0]
+        guard descriptionBytes.count > 4, stampBytes.count == 20 else { throw Failure.photo }
+        var tiff: [UInt8] = [0x49, 0x49, 0x2a, 0x00, 0x08, 0x00, 0x00, 0x00]
+        func append16(_ value: UInt16) {
+            tiff.append(UInt8(truncatingIfNeeded: value))
+            tiff.append(UInt8(truncatingIfNeeded: value >> 8))
+        }
+        func append32(_ value: UInt32) {
+            for shift in stride(from: 0, to: 32, by: 8) {
+                tiff.append(UInt8(truncatingIfNeeded: value >> shift))
+            }
+        }
+        func entry(_ tag: UInt16, type: UInt16, count: UInt32, offset: UInt32) {
+            append16(tag); append16(type); append32(count); append32(offset)
+        }
+        let descriptionOffset: UInt32 = 80
+        // TIFF pointed values start at an even byte boundary.
+        let descriptionEnd = descriptionOffset + UInt32(descriptionBytes.count)
+        let dateOffset = (descriptionEnd + 1) & ~UInt32(1)
+        // IFD0 starts at offset 8, contains three sorted 12-byte entries,
+        // and points to the Exif sub-IFD at offset 50.
+        append16(3)
+        entry(0x010e, type: 2, count: UInt32(descriptionBytes.count), offset: descriptionOffset)
+        entry(0x0132, type: 2, count: UInt32(stampBytes.count), offset: dateOffset)
+        entry(0x8769, type: 4, count: 1, offset: 50)
+        append32(0)
+        guard tiff.count == 50 else { throw Failure.photo }
+        append16(2)
+        entry(0x9003, type: 2, count: UInt32(stampBytes.count), offset: dateOffset)
+        entry(0x9004, type: 2, count: UInt32(stampBytes.count), offset: dateOffset)
+        append32(0)
+        guard tiff.count == Int(descriptionOffset) else { throw Failure.photo }
+        tiff.append(contentsOf: descriptionBytes)
+        if tiff.count % 2 != 0 { tiff.append(0) }
+        guard tiff.count == Int(dateOffset) else { throw Failure.photo }
+        tiff.append(contentsOf: stampBytes)
+        let exifSignature: [UInt8] = [0x45, 0x78, 0x69, 0x66, 0x00, 0x00]
+        let payload = exifSignature + tiff
+        guard payload.count + 2 <= Int(UInt16.max) else { throw Failure.photo }
+        let segmentLength = UInt16(payload.count + 2)
+
+        // Preserve the pixel stream and all non-EXIF segments. A JPEG encoder
+        // may emit its own APP1 even for a nil properties dictionary; remove
+        // only an existing EXIF APP1 to avoid competing metadata owners.
+        let original = [UInt8](try Data(contentsOf: url))
+        guard original.starts(with: [0xff, 0xd8]) else { throw Failure.photo }
+        var jpeg = Data([0xff, 0xd8, 0xff, 0xe1, UInt8(segmentLength >> 8), UInt8(truncatingIfNeeded: segmentLength)])
+        jpeg.append(contentsOf: payload)
+        var cursor = 2
+        var sawScan = false
+        while cursor < original.count {
+            let beginning = cursor
+            guard original[cursor] == 0xff else { throw Failure.photo }
+            while cursor < original.count && original[cursor] == 0xff { cursor += 1 }
+            guard cursor < original.count else { throw Failure.photo }
+            let marker = original[cursor]; cursor += 1
+            if marker == 0xda { // Preserve the SOS header and the entire entropy stream verbatim.
+                jpeg.append(contentsOf: original[beginning...])
+                sawScan = true
+                break
+            }
+            guard marker != 0xd9, cursor + 2 <= original.count else { throw Failure.photo }
+            let length = Int(original[cursor]) << 8 | Int(original[cursor + 1])
+            guard length >= 2, cursor + length <= original.count else { throw Failure.photo }
+            let end = cursor + length
+            let existingExif = marker == 0xe1 && original[(cursor + 2)..<end].starts(with: exifSignature)
+            if !existingExif { jpeg.append(contentsOf: original[beginning..<end]) }
+            cursor = end
+        }
+        guard sawScan else { throw Failure.photo }
+        try jpeg.write(to: url, options: .atomic)
     }
 
     private static func writeVideo(to url: URL) throws {

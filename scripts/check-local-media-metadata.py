@@ -3,14 +3,13 @@
 No Photos, no internet, no real assets. Use same exact PhotosMedia.swift for CI.
 """
 from pathlib import Path
-import shutil, subprocess, struct, tempfile, zlib, sys, hashlib
+import base64, shutil, subprocess, struct, tempfile, zlib, sys, hashlib
 root=Path(sys.argv[1]) if len(sys.argv)>1 else Path(__file__).resolve().parents[1]
 src=(root/'SwipeGallery/PhotosMedia.swift').read_text()
 start=src.index('struct MediaMetadataField:')
 end=src.index('struct CropPreparation',start)
 swift=shutil.which("swiftc")
-if not swift:
-    print("NOT RUN: swiftc/ImageIO/Compression macOS runtime unavailable"); sys.exit(77)
+fixtures_only = "--fixtures-only" in sys.argv[2:]
 def chunk(t, d, bad=False):
     return struct.pack('>I',len(d))+t+d+struct.pack('>I',(zlib.crc32(t+d) ^ (1 if bad else 0))&0xffffffff)
 def png(chunks):
@@ -24,6 +23,44 @@ valid=[
 bad=valid+[chunk(b'tEXt',b'broken\x00must not be shown',True),chunk(b'zTXt',b'invalid\x00\x00'+zlib.compress(b'bad checksum')[:-1]+b'\x00')]
 bomb=valid+[chunk(b'zTXt',b'bomb\x00\x00'+zlib.compress(b'x'*(4*1024*1024+1)))]
 many=[chunk(b'tEXt',('entry%d\x00v'%i).encode()) for i in range(1025)]
+# A deterministic 2x2 synthetic JPEG (pure blue-gray; no EXIF). The
+# description is injected as raw TIFF ASCII tag 270 rather than trusting
+# a metadata writer merely because it finalized a file.
+jpeg_base=base64.b64decode(
+    "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgMCAgMDAwMEAwMEBQgFBQQEBQoHBwYIDAoMDAsKCwsNDhIQDQ4RDgsLEBYQERMUFRUVDA8XGBYUGBIUFRT/2wBDAQMEBAUEBQkFBQkUDQsNFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBQUFBT/wAARCAACAAIDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwD8/KKKK908Q//Z")
+description=b"Synthetic TIFF description\nSecond line\x00"
+def ifd(entries):
+    return struct.pack("<H",len(entries))+b"".join(struct.pack("<HHII",*e) for e in entries)+struct.pack("<I",0)
+def exif_jpeg():
+    assert jpeg_base[:2]==b"\xff\xd8" and b"Exif\x00\x00" not in jpeg_base
+    payload=b"Exif\x00\x00II\x2a\x00"+struct.pack("<I",8)+ifd([(270,2,len(description),26)])+description
+    assert len(payload)<65534
+    return jpeg_base[:2]+b"\xff\xe1"+struct.pack(">H",len(payload)+2)+payload+jpeg_base[2:]
+def standalone_tiff():
+    # Valid 2x2 uncompressed grayscale TIFF, single strip, independent tag270.
+    base=8+2+11*12+4
+    pixel=base+len(description)
+    if pixel%2: pixel+=1
+    entries=[(256,4,1,2),(257,4,1,2),(258,3,1,8),(259,3,1,1),(262,3,1,1),
+             (270,2,len(description),base),(273,4,1,pixel),(277,3,1,1),(278,4,1,2),
+             (279,4,1,4),(284,3,1,1)]
+    data=b"II\x2a\x00"+struct.pack("<I",8)+ifd(entries)+description
+    return data+b"\x00"*(pixel-len(data))+b"\x11\x22\x33\x44"
+def assert_raw_description(data, jpeg):
+    if jpeg:
+        assert data[:4]==b"\xff\xd8\xff\xe1"
+        length=struct.unpack_from(">H",data,4)[0]
+        assert data[6:12]==b"Exif\x00\x00"
+        data=data[12:4+2+length-2] # APP1 TIFF payload only, not the JPEG pixels
+    assert data[:4]==b"II\x2a\x00"
+    offset=struct.unpack_from("<I",data,4)[0]
+    count=struct.unpack_from("<H",data,offset)[0]
+    entries=[struct.unpack_from("<HHII",data,offset+2+i*12) for i in range(count)]
+    matches=[e for e in entries if e[0]==270]
+    assert len(matches)==1
+    _,typ,n,value=matches[0]
+    assert typ==2 and n==len(description) and value+n<=len(data)
+    assert data[value:value+n]==description
 harness=r'''
 @main struct MetadataRegression {
     static func main() throws {
@@ -55,15 +92,23 @@ harness=r'''
         check(empty.isPNG && !empty.omitted && empty.fields.isEmpty,"valid PNG without text has no invented prompt")
         check(LocalMediaMetadata.pngTextField(type:"iTXt",data:Data([97,0,2,0,0,0,1])) == nil,"unsupported compression flag")
         check(LocalMediaMetadata.pngTextField(type:"tEXt",data:Data(repeating:1,count:LocalMediaMetadata.fieldLimit+1)) == nil,"direct oversized metadata field rejected")
-        // Actual ImageIO JPEG TIFF path, no Photos editing or external source.
-        let jpeg=paths[0].deletingLastPathComponent().appendingPathComponent("synthetic-exif.jpg")
-        let context=CGContext(data:nil,width:2,height:2,bitsPerComponent:8,bytesPerRow:8,space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGImageAlphaInfo.noneSkipLast.rawValue)!
-        let image=context.makeImage()!
-        let writer=CGImageDestinationCreateWithURL(jpeg as CFURL,"public.jpeg" as CFString,1,nil)!
-        CGImageDestinationAddImage(writer,image,[kCGImagePropertyTIFFDictionary as String:[kCGImagePropertyTIFFImageDescription as String:"Synthetic TIFF description\nSecond line"]] as CFDictionary)
-        check(CGImageDestinationFinalize(writer),"synthetic TIFF metadata fixture written")
-        let report=LocalMediaMetadata.image(at:jpeg)
-        check(report.fields.contains{ $0.title.contains("ImageDescription") && $0.value == "Synthetic TIFF description\nSecond line" },"actual TIFF ImageDescription read untruncated")
+        // Both independently encoded tag270 fixtures contain the exact
+        // text by binary oracle. Print only synthetic ImageIO diagnostics if
+        // native metadata normalization/omission differs from the raw tag.
+        let description = "Synthetic TIFF description\nSecond line"
+        for (index, label) in [(5,"JPEG EXIF"), (6,"standalone TIFF")] {
+            let source = CGImageSourceCreateWithURL(paths[index] as CFURL, nil)
+            let raw = source.flatMap { CGImageSourceCopyPropertiesAtIndex($0,0,nil) as? [String:Any] }
+            let tiff = raw?[kCGImagePropertyTIFFDictionary as String] as? [String:Any]
+            let native = tiff?[kCGImagePropertyTIFFImageDescription as String] as? String
+            let report = LocalMediaMetadata.image(at:paths[index])
+            let matching = report.fields.filter { $0.title.lowercased().contains("description") || $0.value == description }
+            let diagnostic = "Synthetic \(label) ImageIO TIFF dictionary keys: \(tiff?.keys.sorted() ?? []), raw description: \(String(reflecting: native)); product description candidates: \(matching)\n"
+            FileHandle.standardError.write(Data(diagnostic.utf8))
+            check(source != nil,"\(label) valid image source")
+            check(native == description,"\(label) ImageIO exposes exact independently encoded ImageDescription")
+            check(report.fields.contains{ $0.title.contains("ImageDescription") && $0.value == description },"\(label) actual ImageDescription read untruncated")
+        }
         print("PASS \(count) actual LocalMediaMetadata parser cases")
     }
 }
@@ -73,6 +118,25 @@ with tempfile.TemporaryDirectory(prefix='swipe-metadata-qa-') as td:
     fixtures=[]
     for i, chunks in enumerate((valid,bad,bomb,many,[])):
         p=t/f'{i}.png';p.write_bytes(png(chunks));fixtures.append(p)
+    for filename,data,is_jpeg in (("description.jpg",exif_jpeg(),True),("description.tiff",standalone_tiff(),False)):
+        assert_raw_description(data,is_jpeg)
+        path=t/filename; path.write_bytes(data); fixtures.append(path)
+    print("PASS binary oracle: both independent JPEG EXIF and TIFF tag270 carry exact multiline ASCII + NUL", flush=True)
+    if fixtures_only:
+        # Optional independent local decoder; not a CI dependency.
+        try:
+            from PIL import Image
+        except ImportError:
+            print("Independent Pillow oracle not available");sys.exit(0)
+        for path in fixtures[-2:]:
+            with Image.open(path) as image:
+                image.load()
+                assert image.size==(2,2)
+                assert image.getexif()[270] == description[:-1].decode("ascii")
+        print("PASS Pillow decodes both 2x2 images and exact multiline tag270")
+        sys.exit(0)
+    if not swift:
+        print("NOT RUN: swiftc/ImageIO/Compression macOS runtime unavailable");sys.exit(77)
     before=[hashlib.sha256(p.read_bytes()).hexdigest() for p in fixtures]
     unit=t/'MetadataRegression.swift'
     unit.write_text('import Foundation\nimport ImageIO\nimport Compression\n'+src[start:end]+harness)
@@ -80,4 +144,4 @@ with tempfile.TemporaryDirectory(prefix='swipe-metadata-qa-') as td:
     subprocess.run([swift,'-parse-as-library',str(unit),'-o',str(executable)],check=True)
     subprocess.run([str(executable),*map(str,fixtures)],check=True)
     assert before==[hashlib.sha256(p.read_bytes()).hexdigest() for p in fixtures], "synthetic input mutated"
-    print("PASS all five synthetic PNG inputs byte-identical")
+    print("PASS all seven synthetic image inputs byte-identical")
