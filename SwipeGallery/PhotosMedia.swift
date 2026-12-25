@@ -166,18 +166,61 @@ enum MediaMetadataPresentation {
         let preference = preferences.normalized
         var seen = Set<MediaMetadataField>()
         var groups: [String: [MediaMetadataField]] = [:]
-        for field in summary where preference.isVisible(field.title) && seen.insert(field).inserted {
+        for field in summary where seen.insert(field).inserted {
             groups[field.title, default: []].append(field)
         }
         for raw in embedded {
-            guard let label = label(for: raw.title), preference.isVisible(label) else { continue }
+            guard let label = label(for: raw.title) else { continue }
             let field = MediaMetadataField(title: label, value: raw.value)
             guard seen.insert(field).inserted else { continue }
             groups[label, default: []].append(field)
         }
-        // Stable category order is independent of ImageIO or AV metadata order.
-        // Distinct values of one field retain their original ordering.
-        return preference.order.flatMap { groups[$0] ?? [] }
+
+        // Derive only an unambiguous pair from the original Description, before
+        // applying visibility. Explicit semantic metadata always wins separately
+        // for each prompt type; aliases never create duplicate derived values.
+        if groups["AI prompt"] == nil || groups["Negative prompt"] == nil {
+            let pairs = Set((groups["Description"] ?? []).compactMap { promptPair(in: $0.value) })
+            if pairs.count == 1, let pair = pairs.first {
+                if groups["AI prompt"] == nil {
+                    groups["AI prompt"] = [.init(title: "AI prompt", value: pair.positive)]
+                }
+                if groups["Negative prompt"] == nil {
+                    groups["Negative prompt"] = [.init(title: "Negative prompt", value: pair.negative)]
+                }
+            }
+        }
+
+        // Stable order and independent visibility apply to originals and derived
+        // values alike. Raw Description is never replaced or rewritten.
+        return preference.order.flatMap { preference.isVisible($0) ? (groups[$0] ?? []) : [] }
+    }
+
+    private struct PromptPair: Hashable {
+        let positive: String
+        let negative: String
+    }
+
+    // Only explicit labels or a single line-leading dash are accepted. Ordinary
+    // inline hyphens, multiple candidate separators and missing halves are not AI
+    // evidence. Match one separator at a time to keep large metadata bounded.
+    private static let promptSeparator = try? NSRegularExpression(
+        pattern: #"(?im)(?:^[ \t]*(?:-[ \t]*)?negative[ \t]+prompt[ \t]*:|[ \t]+-[ \t]+negative[ \t]+prompt[ \t]*:|^[ \t]*-(?:[ \t]+|(?=\r?$)))"#
+    )
+
+    private static func promptPair(in description: String) -> PromptPair? {
+        let full = NSRange(description.startIndex..<description.endIndex, in: description)
+        guard let separator = promptSeparator,
+              let match = separator.firstMatch(in: description, range: full),
+              let range = Range(match.range, in: description) else { return nil }
+        let end = NSMaxRange(match.range)
+        let remaining = NSRange(location: end, length: full.length - end)
+        guard separator.firstMatch(in: description, options: [.withTransparentBounds, .withoutAnchoringBounds],
+                                   range: remaining) == nil else { return nil }
+        let positive = String(description[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let negative = String(description[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !positive.isEmpty, !negative.isEmpty else { return nil }
+        return .init(positive: positive, negative: negative)
     }
 
     /// Use explicit semantic names rather than expose the ImageIO dictionary
@@ -194,11 +237,11 @@ enum MediaMetadataPresentation {
         let noIndex = leaf.split(separator: "[", maxSplits: 1).first.map(String.init) ?? leaf
         let rawName = noIndex.split(separator: ":").last.map(String.init) ?? noIndex
         let name = key(rawName)
+        if name == "negativeprompt" { return "Negative prompt" }
         if full.contains("aipromptinformation") { return "AI prompt" }
         if full.contains("aipromptwriter") { return "Prompt author" }
         if full.contains("aisystemversion") { return "AI system version" }
         if full.contains("aisystem") { return "AI system" }
-        if name == "negativeprompt" { return "Negative prompt" }
         if name == "prompt" || name == "aiprompt" || name == "positiveprompt" { return "AI prompt" }
         if name == "parameters" || name == "generationparameters" || name == "workflow" { return "Generation parameters" }
         switch name {

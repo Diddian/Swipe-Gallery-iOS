@@ -10,26 +10,27 @@ runner = (root / "scripts/run-disposable-simulator-qa.sh").read_text()
 hold = gesture.partition("func didHold(")[2].partition("func didPinch")[0]
 present = card.partition("private func presentGrid()")[2].partition("private func mountedMedia")[0]
 checks = {
+    "fit-origin pinch has exactly one guarded release owner": "ReviewGalleryPinchIntent" in gesture and "atFit: !parent.zoomed" in gesture and "recognizer.state == .ended" in gesture and "galleryIntent.finish" in gesture and "Self.commitScale" in gesture and "galleryIntent.invalidate()" in gesture and "parent.galleryPinch()" in gesture and "run.maximumContacts" in gesture,
     "hold has independent pinch-and-consumption policy, not review zoom policy":
-        "var acceptsGalleryHold: Bool { !pinched && !galleryHoldClaimed }" in gesture and "run.claimGalleryHold()" in hold and "!zoomed" not in hold and "parent.zoomed" not in hold,
+        "var acceptsMetadataHold: Bool { !pinched && !metadataHoldClaimed }" in gesture and "run.claimMetadataHold()" in hold and "!zoomed" not in hold and "parent.zoomed" not in hold,
     "stationary single recognizer dispatches once at 300ms before release and no edit": "recognizer.state == .began, !parent.disabled" in hold and ".ended" not in hold and "recognizer.numberOfTouches == 1" in hold and "hold.minimumPressDuration = 0.30" in gesture and
         "hold.allowableMovement = 11" in gesture and "guard !disabled, !editing" in present and "disabled: disabled || editing" in card,
     "new clean touch restores hold but a second contact invalidates it": "pinched = false" in gesture.partition("if activeContacts == 0 {")[2].partition("}")[0] and
-        "if activeContacts + newContacts > 1 { pinched = true }" in gesture and "run.cancelReviewActions()" in gesture and "run.claimGalleryHold()" in hold and "galleryHoldClaimed = true" in gesture,
+        "if activeContacts + newContacts > 1 { pinched = true }" in gesture and "run.cancelReviewActions()" in gesture and "run.claimMetadataHold()" in hold and "metadataHoldClaimed = true" in gesture,
     "edge taps and delete/keep swipe retain the separate zoom guard":
         gesture.count("run.acceptsSingleFingerAction(zoomed: parent.zoomed)") >= 3 and
-        "func acceptsSingleFingerAction(zoomed: Bool) -> Bool { !pinched && !galleryHoldClaimed && !zoomed }" in gesture and
+        "func acceptsSingleFingerAction(zoomed: Bool) -> Bool { !pinched && !metadataHoldClaimed && !zoomed }" in gesture and
         "if panStartedZoomed" in gesture and "parent.pan(" in gesture,
-    "hold and VoiceOver still share navigation and native player pause":
-        "hold: presentGrid" in card and 'Text("Open gallery grid")) { presentGrid() }' in card and "player?.pause()" in present and "showGrid()" in present,
+    "hold and VoiceOver share information; pinch and VoiceOver share gallery route":
+        "hold: openCompactInformation" in card and "galleryPinch: presentGrid" in card and 'Text("Show information")) { openCompactInformation() }' in card and 'Text("Open gallery grid")) { presentGrid() }' in card and "player?.pause()" in present and "showGrid()" in present,
     "shared navigation preserves the exact Gallery tile and Reduce Motion":
         "showGrid: { openGrid(from: asset) }, motion: reduceMotion ? nil : mediaMotion" in app and
         "matchedAssetID = asset?.localIdentifier" in app and "scrollAnchor = matchedAssetID" in app,
     "native photo flow tests zoom, same photo, and no new queue decision":
-        "Stationary hold should leave zoomed photo for Gallery" in tests and "Gallery preserves the photo anchor" in tests and
+        "Stationary hold opens compact information from a zoomed photo" in tests and "Magnified pinch returns only to fit" in tests and "Fresh deliberate inward pinch at fit opens Gallery" in tests and "Gallery preserves the photo anchor" in tests and
         "The new review card begins at its normal viewing scale" in tests and "The pinch itself is not a Gallery action" in tests,
     "native video flow extends existing zoomed poster handoff with same video return":
-        "Zoomed video also returns to Gallery with a new stationary hold" in tests and "sameVideo.tap()" in tests and
+        "Video hold opens compact information" in tests and "Zoomed video returns to fit without leaving review" in tests and "Fresh inward pinch from video fit opens Gallery" in tests and "sameVideo.tap()" in tests and
         "Mounting the AVPlayer must preserve poster zoom" in tests,
     "required native suite keeps both affected cases and the recovery fixture":
         all(n in runner for n in ("testPhotoCropOrientationModesAndSaveStayInline", "testVideoTransportDoesNotResizeHeldCanvas",

@@ -834,15 +834,16 @@ struct GalleryView: View {
     }
 
     private func headerTextButton(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .padding(.horizontal, 14)
-                .frame(minHeight: 44)
-                .contentShape(Capsule())
+        GalleryControlGroup {
+            Button(action: action) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 44)
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(GalleryPressStyle())
         }
-        .buttonStyle(GalleryPressStyle())
-        .galleryGlass(in: Capsule(), interactive: true)
         .disabled(store.working)
     }
 
@@ -1933,16 +1934,46 @@ private struct FadeComparisonScreen: View {
                             let width = min(CGFloat(84), max(1, proxy.size.width - 214))
                             let centerX = min(max(proxy.size.width / 2, 52 + width / 2),
                                               proxy.size.width - 162 - width / 2)
-                            Text(previewStart != nil ? "Preview" :
-                                 (heldOpacity.map { $0 > 0.99 ? "B" : $0 < 0.01 ? "A" : "Blend" }
-                                  ?? (accessibleOverlay ? "B" : "A")))
+                            let title = Text(previewStart != nil ? "Preview" :
+                                (heldOpacity.map { $0 > 0.99 ? "B" : $0 < 0.01 ? "A" : "Blend" }
+                                 ?? (accessibleOverlay ? "B" : "A")))
                                 .font(.headline.monospaced())
                                 .lineLimit(1)
                                 .minimumScaleFactor(0.5)
                                 .frame(width: width)
-                                .position(x: centerX, y: proxy.size.height / 2)
-                                .accessibilityHidden(true)
-                                .allowsHitTesting(false)
+                            let outlineDirections: [CGSize] = [
+                                .init(width: 1, height: 0), .init(width: -1, height: 0),
+                                .init(width: 0, height: 1), .init(width: 0, height: -1),
+                                .init(width: 0.71, height: 0.71), .init(width: -0.71, height: 0.71),
+                                .init(width: 0.71, height: -0.71), .init(width: -0.71, height: -0.71)
+                            ]
+                            ZStack {
+                                // Hollow, sub-point two-tone glyph edge, not a
+                                // bubble. Knock out the glyph interior so the
+                                // difference fill still sees the real photograph.
+                                ZStack {
+                                    ForEach(outlineDirections.indices, id: \.self) { i in
+                                        title.foregroundStyle(.black)
+                                            .offset(x: outlineDirections[i].width * 1.25,
+                                                    y: outlineDirections[i].height * 1.25)
+                                    }
+                                    ForEach(outlineDirections.indices, id: \.self) { i in
+                                        title.foregroundStyle(.white)
+                                            .offset(x: outlineDirections[i].width * 0.6,
+                                                    y: outlineDirections[i].height * 0.6)
+                                    }
+                                    title.foregroundStyle(.white).blendMode(.destinationOut)
+                                }
+                                .compositingGroup()
+                                // Adapt per rendered pixel, including blended
+                                // and zoomed images, without sampling or exporting
+                                // any private photo pixels. The edge remains
+                                // legible even where difference is mid-gray.
+                                title.foregroundStyle(.white).blendMode(.difference)
+                            }
+                            .position(x: centerX, y: proxy.size.height / 2)
+                            .accessibilityHidden(true)
+                            .allowsHitTesting(false)
                         }
                         .accessibilityHidden(true)
                         .allowsHitTesting(false)
@@ -2042,17 +2073,20 @@ private struct FadeComparisonScreen: View {
                     exportOptions
                 }
                 .frame(maxHeight: 300)
+                .accessibilityIdentifier("comparison-timing-scroll")
             }
-            GallerySlidingActions(items: [
-                .init(symbol: "circle.lefthalf.filled", title: accessibleOverlay ? "Show A" : "Compare", identifier: "comparison-toggle", enabled: !busy && previewStart == nil, action: toggleComparison),
-                .init(symbol: previewStart == nil ? "play.fill" : "stop.fill", title: previewStart == nil ? "Preview" : "Stop", identifier: "comparison-preview", enabled: !busy, action: togglePreview),
-                .init(symbol: "slider.horizontal.3", title: "Video", identifier: "comparison-options", enabled: !busy) {
-                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) { showOptions.toggle() }
-                },
-                .init(symbol: "square.and.arrow.down", title: pendingVideo == nil ? "Save video" : "Retry save", identifier: "comparison-export", enabled: !busy && !saved && !uncertainSave, action: beginExport)
-            ], context: "comparison-\(swappedOrder)-\(showOptions)-\(previewStart != nil)-\(busy)")
-            .padding(6)
-            .galleryGlass(in: RoundedRectangle(cornerRadius: 24), interactive: true)
+            GalleryControlGroup {
+                GallerySlidingActions(items: [
+                    .init(symbol: "circle.lefthalf.filled", title: accessibleOverlay ? "Show A" : "Compare", identifier: "comparison-toggle", enabled: !busy && previewStart == nil, action: toggleComparison),
+                    .init(symbol: previewStart == nil ? "play.fill" : "stop.fill", title: previewStart == nil ? "Preview" : "Stop", identifier: "comparison-preview", enabled: !busy, action: togglePreview),
+                    .init(symbol: "slider.horizontal.3", title: "Video", identifier: "comparison-options", enabled: !busy) {
+                        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) { showOptions.toggle() }
+                    },
+                    .init(symbol: "square.and.arrow.down", title: pendingVideo == nil ? "Save video" : "Retry save", identifier: "comparison-export", enabled: !busy && !saved && !uncertainSave, action: beginExport)
+                ], context: "comparison-\(swappedOrder)-\(showOptions)-\(previewStart != nil)-\(busy)")
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("comparison-action-dock")
             if !showOptions && !busy {
                 Text("Hold and drag to blend · Pinch to zoom")
                     .font(.caption).foregroundStyle(GalleryTheme.secondary)

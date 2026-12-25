@@ -65,6 +65,7 @@ final class PhotoComparisonFlowTests: XCTestCase {
         XCTAssertEqual(app.buttons.matching(identifier: "Back to review").count, 1)
         // Keep the inherited explicit-confirmation contract independent of test ordering.
         setComparisonAutoStart(app, enabled: false)
+        let normalPillHeight = navigation.frame.height
         let normalDockHeight = app.buttons["Back to review"].frame.height
         XCTAssertGreaterThanOrEqual(normalDockHeight, 44)
         let cells = app.descendants(matching: .any).matching(identifier: "grid-item")
@@ -105,6 +106,17 @@ final class PhotoComparisonFlowTests: XCTestCase {
         let stage = app.descendants(matching: .any)["hold-fade"].firstMatch
         XCTAssertTrue(stage.waitForExistence(timeout: 15))
         XCTAssertTrue(app.buttons["comparison-toggle"].waitForExistence(timeout: 10))
+        let compareDock = app.descendants(matching: .any)["comparison-action-dock"]
+        XCTAssertTrue(compareDock.waitForExistence(timeout: 5))
+        XCTAssertEqual(compareDock.frame.height, normalPillHeight, accuracy: 2,
+                       "Compare uses the same canonical navigation pill height")
+        for id in ["comparison-toggle","comparison-preview","comparison-options","comparison-export"] {
+            let item = app.buttons[id]
+            XCTAssertEqual(app.buttons.matching(identifier:id).count,1)
+            XCTAssertTrue(item.isHittable)
+            XCTAssertEqual(item.frame.height,normalDockHeight,accuracy:2)
+            XCTAssertGreaterThanOrEqual(item.frame.width,44)
+        }
         // Run #23 exposed a 14x14 glyph-only Close AX target despite a 44pt visual circle.
         // Verify all three actual header controls are independently hittable full touch targets.
         let headerIDs = ["comparison-close", "comparison-reset-zoom", "comparison-stage-swap", "comparison-toggle-hud"]
@@ -281,7 +293,14 @@ final class PhotoComparisonFlowTests: XCTestCase {
         XCTAssertTrue(toggle.waitForExistence(timeout: 5) && toggle.isHittable)
         if let initial { requireValue(toggle, initial ? "1" : "0") }
         let expected = enabled ? "1" : "0"
-        if toggle.value as? String != expected { toggle.tap() }
+        if toggle.value as? String != expected {
+            // A labelled SwiftUI Toggle exposes the entire row to XCTest. Tap its actual
+            // trailing switch, not the midpoint of the label. For a narrow native switch
+            // accessibility frame the center is already the physical switch.
+            let width = toggle.frame.width
+            let x = width > 100 ? (width - 44) / width : 0.5
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: x, dy: 0.5)).tap()
+        }
         requireValue(toggle, expected)
         app.buttons["Done"].tap()
         XCTAssertTrue(settings.waitForExistence(timeout: 5))
@@ -365,16 +384,26 @@ final class PhotoComparisonFlowTests: XCTestCase {
 
     @MainActor
     private func revealTiming(_ app: XCUIApplication, _ target: XCUIElement) {
-        let scroll = app.scrollViews.containing(.slider, identifier: "comparison-a-hold").firstMatch
+        let scroll = app.scrollViews["comparison-timing-scroll"]
         XCTAssertTrue(scroll.waitForExistence(timeout: 5))
-        for attempt in 0..<6 where !target.exists || !target.isHittable {
+        // XCTest can mark a clipped child hittable. Require the whole control to
+        // be within the actual scroll viewport before adjusting or tapping it.
+        func fullyVisible() -> Bool {
+            guard target.exists, target.isHittable else { return false }
+            let viewport = scroll.frame.intersection(app.frame)
+            let frame = target.frame
+            return !viewport.isEmpty && !frame.isEmpty &&
+                frame.minY >= viewport.minY - 1 && frame.maxY <= viewport.maxY + 1
+        }
+        for attempt in 0..<8 {
+            if fullyVisible() { return }
             if target.exists {
-                if target.frame.midY < scroll.frame.midY { scroll.swipeDown() }
+                if target.frame.minY < scroll.frame.minY { scroll.swipeDown() }
                 else { scroll.swipeUp() }
-            } else if attempt < 3 { scroll.swipeUp() }
+            } else if attempt < 4 { scroll.swipeUp() }
             else { scroll.swipeDown() }
         }
-        XCTAssertTrue(target.waitForExistence(timeout: 5) && target.isHittable)
+        XCTAssertTrue(fullyVisible(), "Timing control must be fully inside its scroll viewport: \(target.identifier)")
     }
 
     @MainActor
@@ -403,7 +432,11 @@ final class PhotoComparisonFlowTests: XCTestCase {
         for id in timingIDs {
             let slider = app.sliders[id]
             revealTiming(app, slider)
+            let previous = try XCTUnwrap(slider.value as? String)
             slider.adjust(toNormalizedSliderPosition: 0.8)
+            let changed = NSPredicate(format: "value != %@", previous)
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: changed, object: slider)], timeout: 5), .completed,
+                           "Visible timing slider must respond: \(id)")
         }
         let changed = try timingValues(app)
         for index in defaults.indices { XCTAssertNotEqual(changed[index], defaults[index], "Each timing control must actually change") }

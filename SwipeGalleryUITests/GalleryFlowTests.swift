@@ -313,9 +313,20 @@ final class GalleryFlowTests: XCTestCase {
         photoMedia.pinch(withScale: 2.2, velocity: 1)
         XCTAssertNotEqual(photoMedia.value as? String, originalScale)
         XCTAssertFalse(grid.exists, "The pinch itself is not a Gallery action")
+        let zoomedScale = photoMedia.value as? String
         photoMedia.press(forDuration: 0.6)
-        XCTAssertTrue(grid.waitForExistence(timeout: 5), "Stationary hold should leave zoomed photo for Gallery")
-        retainScreenshot(app, as: "Gallery reached by stationary hold from a zoomed photo")
+        let info = app.buttons["media-details-more"]
+        XCTAssertTrue(info.waitForExistence(timeout: 5), "Stationary hold opens compact information from a zoomed photo")
+        XCTAssertFalse(grid.exists)
+        app.buttons["media-details-close"].tap()
+        XCTAssertTrue(photoMedia.waitForExistence(timeout: 5))
+        XCTAssertEqual(photoMedia.value as? String, zoomedScale)
+        photoMedia.pinch(withScale: 0.35, velocity: -1)
+        XCTAssertFalse(grid.exists, "Magnified pinch returns only to fit")
+        XCTAssertEqual(photoMedia.value as? String, originalScale)
+        photoMedia.pinch(withScale: 0.55, velocity: -1)
+        XCTAssertTrue(grid.waitForExistence(timeout: 5), "Fresh deliberate inward pinch at fit opens Gallery")
+        retainScreenshot(app, as: "Gallery reached by inward pinch from fit")
         let sameStill = grid.descendants(matching: .any).matching(identifier: "grid-item")
             .matching(NSPredicate(format: "label BEGINSWITH %@", "Photo,")).firstMatch
         XCTAssertTrue(sameStill.waitForExistence(timeout: 5))
@@ -401,7 +412,10 @@ final class GalleryFlowTests: XCTestCase {
         still.tap()
         let identity = try currentSyntheticMedia(in: app)
         let crop = app.buttons["crop"]
-        XCTAssertTrue(crop.waitForExistence(timeout: 10))
+        XCTAssertTrue(crop.waitForExistence(timeout: 10) && crop.isHittable)
+        XCTAssertEqual(app.buttons.matching(identifier: "crop").count, 1, "Tool rail preserves the actual Crop button identifier")
+        XCTAssertGreaterThanOrEqual(crop.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(crop.frame.height, 44)
         crop.tap()
         XCTAssertTrue(app.descendants(matching: .any)["crop-frame"].waitForExistence(timeout: 10))
         return identity
@@ -474,8 +488,17 @@ final class GalleryFlowTests: XCTestCase {
         let identity = try currentSyntheticMedia(in: app)
         media.press(forDuration: 0.6)
         let gallery = app.scrollViews["photo-grid"]
-        XCTAssertTrue(gallery.waitForExistence(timeout: 5), "Zoomed video also returns to Gallery with a new stationary hold")
-        retainScreenshot(app, as: "Gallery reached by stationary hold from a zoomed video")
+        XCTAssertTrue(app.buttons["media-details-more"].waitForExistence(timeout: 5), "Video hold opens compact information")
+        XCTAssertFalse(gallery.exists)
+        app.buttons["media-details-close"].tap()
+        XCTAssertTrue(media.waitForExistence(timeout: 5))
+        XCTAssertEqual(media.value as? String, posterScale)
+        media.pinch(withScale: 0.35, velocity: -1)
+        XCTAssertFalse(gallery.exists, "Zoomed video returns to fit without leaving review")
+        XCTAssertEqual(media.value as? String, originalScale)
+        media.pinch(withScale: 0.55, velocity: -1)
+        XCTAssertTrue(gallery.waitForExistence(timeout: 5), "Fresh inward pinch from video fit opens Gallery")
+        retainScreenshot(app, as: "Gallery reached by inward pinch from video fit")
         let sameVideo = gallery.descendants(matching: .any).matching(identifier: "grid-item")
             .matching(NSPredicate(format: "label BEGINSWITH %@", "Video,")).firstMatch
         XCTAssertTrue(sameVideo.waitForExistence(timeout: 5))
@@ -1214,7 +1237,19 @@ final class GalleryFlowTests: XCTestCase {
         }
         let description = app.switches["metadata-field-Description"]
         let comment = app.switches["metadata-field-User comment"]
+        let aiPrompt = app.switches["metadata-field-AI prompt"]
+        let negativePrompt = app.switches["metadata-field-Negative prompt"]
         let reset = app.buttons["metadata-fields-reset"]
+        func setNativeSwitch(_ toggle: XCUIElement, to expected: String) {
+            XCTAssertTrue(toggle.exists && toggle.isHittable)
+            // Native List's switch accessibility frame may include the whole
+            // labeled row. Target the actual trailing switch, not row center.
+            toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.90, dy: 0.50)).tap()
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
+                predicate: NSPredicate(format: "value == %@", expected), object: toggle)],
+                timeout: 5), .completed, "Switch must reach the requested value")
+            XCTAssertEqual(toggle.value as? String, expected)
+        }
         let edit = app.buttons["metadata-fields-edit"]
         openFields()
         XCTAssertTrue(reset.waitForExistence(timeout: 5) && reset.isHittable)
@@ -1222,8 +1257,15 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertTrue(description.waitForExistence(timeout: 5) && description.isHittable && comment.isHittable)
         XCTAssertLessThan(description.frame.minY, comment.frame.minY)
         XCTAssertEqual(description.value as? String, "1")
-        description.tap()
+        setNativeSwitch(description, to: "0")
+        XCTAssertEqual(aiPrompt.value as? String, "1")
+        XCTAssertEqual(negativePrompt.value as? String, "1")
+        setNativeSwitch(aiPrompt, to: "0")
+        XCTAssertEqual(negativePrompt.value as? String, "1")
+        setNativeSwitch(aiPrompt, to: "1")
+        setNativeSwitch(negativePrompt, to: "0")
         XCTAssertEqual(description.value as? String, "0")
+        XCTAssertEqual(aiPrompt.value as? String, "1")
         XCTAssertTrue(edit.exists && edit.isHittable)
         edit.tap()
         // The native trailing reorder control is part of the edit-mode List row.
@@ -1245,10 +1287,14 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertTrue(comment.waitForExistence(timeout: 5) && comment.isHittable && description.isHittable)
         XCTAssertLessThan(comment.frame.minY, description.frame.minY)
         XCTAssertEqual(description.value as? String, "0")
+        XCTAssertEqual(aiPrompt.value as? String, "1")
+        XCTAssertEqual(negativePrompt.value as? String, "0")
         XCTAssertTrue(reset.exists && reset.isHittable)
         reset.tap()
         XCTAssertLessThan(description.frame.minY, comment.frame.minY)
         XCTAssertEqual(description.value as? String, "1")
+        XCTAssertEqual(aiPrompt.value as? String, "1")
+        XCTAssertEqual(negativePrompt.value as? String, "1")
         retainScreenshot(app, as: "Information fields reset to default order")
     }
 
@@ -1266,7 +1312,13 @@ final class GalleryFlowTests: XCTestCase {
         // emitted from recognizer .began (not release) for the pre-release gate.
         media.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.65)
         let grid = app.scrollViews["photo-grid"]
-        XCTAssertTrue(grid.waitForExistence(timeout: 8), "Holding review media must return to Gallery")
+        XCTAssertTrue(app.buttons["media-details-more"].waitForExistence(timeout: 8), "Holding review media opens compact information")
+        XCTAssertFalse(grid.exists)
+        XCTAssertFalse(app.scrollViews["media-details"].exists)
+        app.buttons["media-details-close"].tap()
+        XCTAssertTrue(media.waitForExistence(timeout: 5))
+        media.pinch(withScale: 0.55, velocity: -1)
+        XCTAssertTrue(grid.waitForExistence(timeout: 8), "A fresh inward pinch at fit opens Gallery")
         let photos = app.descendants(matching: .any).matching(identifier: "grid-item")
             .matching(NSPredicate(format: "label BEGINSWITH 'Photo,'"))
         let positive = photos.element(boundBy: 0), negative = photos.element(boundBy: 1)
@@ -1340,7 +1392,13 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertEqual(stage.frame, originalFrame)
         // Exercise the same native hold owner on a known still as well as the
         // newest seeded review media (the fixture's video).
-        app.descendants(matching: .any)["media"].firstMatch.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.65)
+        let stillMedia = app.descendants(matching: .any)["media"].firstMatch
+        stillMedia.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.65)
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        XCTAssertFalse(grid.exists)
+        app.buttons["media-details-close"].tap()
+        XCTAssertTrue(stillMedia.waitForExistence(timeout: 5))
+        stillMedia.pinch(withScale: 0.55, velocity: -1)
         XCTAssertTrue(grid.waitForExistence(timeout: 8))
         XCTAssertTrue(negative.waitForExistence(timeout: 5) && negative.isHittable)
         negative.tap()
@@ -1416,13 +1474,33 @@ final class GalleryFlowTests: XCTestCase {
         // Accessible ordinary tap works independently of the continuous gesture.
         headerGallery.tap()
         XCTAssertTrue(grid.waitForExistence(timeout: 5) && gallery.isSelected)
-        let oldestStill = app.descendants(matching: .any).matching(identifier: "grid-item")
-            .matching(NSPredicate(format: "label BEGINSWITH 'Photo,'")).element(boundBy: 71)
+        // The lazy grid only exposes a moving accessibility window, and the
+        // disposable simulator also has stock Photos. A global ordinal 71
+        // cannot identify the oldest synthetic fixture. Match its exact date
+        // from the fixture generator, then prove the original filename.
+        var fixtureCalendar = Calendar(identifier: .gregorian)
+        fixtureCalendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let oldestDate = try XCTUnwrap(fixtureCalendar.date(from: DateComponents(year: 2020, month: 1, day: 1, hour: 12)))
+        let oldestLabel = "Photo, \(oldestDate.formatted(date: .abbreviated, time: .omitted))"
+        let oldestMatches = grid.descendants(matching: .any).matching(identifier: "grid-item")
+            .matching(NSPredicate(format: "label == %@", oldestLabel))
+        let oldestStill = oldestMatches.firstMatch
         for _ in 0..<8 where !oldestStill.exists || !oldestStill.isHittable { grid.swipeUp() }
         XCTAssertTrue(oldestStill.waitForExistence(timeout: 5) && oldestStill.isHittable,
                       "Floating navigation must leave the last fixture row reachable")
+        XCTAssertEqual(oldestMatches.count, 1, "Oldest dated fixture must be unique")
         XCTAssertLessThanOrEqual(oldestStill.frame.maxY, dock.frame.minY + 1,
                                  "The last still must not sit underneath the glass dock")
+        XCTAssertGreaterThanOrEqual(oldestStill.frame.minY, grid.frame.minY - 1)
+        oldestStill.tap()
+        XCTAssertTrue(app.descendants(matching: .any)["review-canvas"].waitForExistence(timeout: 5))
+        XCTAssertEqual(try currentSyntheticMedia(in: app).first, "SwipeQA-000.jpg", "Reach and open the exact last synthetic still")
+        XCTAssertEqual(app.buttons["queue"].value as? String, queue)
+        let back = app.buttons["Back to gallery"]
+        XCTAssertTrue(back.waitForExistence(timeout: 5) && back.isHittable)
+        back.tap()
+        XCTAssertTrue(grid.waitForExistence(timeout: 5) && gallery.isSelected)
+        XCTAssertTrue(oldestStill.waitForExistence(timeout: 5) && oldestStill.isHittable, "Same fixture remains anchored in Gallery")
         review.tap()
         XCTAssertTrue(app.descendants(matching: .any)["review-canvas"].waitForExistence(timeout: 5))
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: gone, object: grid)], timeout: 5), .completed)

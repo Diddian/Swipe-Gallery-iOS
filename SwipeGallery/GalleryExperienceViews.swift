@@ -128,11 +128,10 @@ extension View {
     }
 }
 
-/// Shared dimensions for the ordinary navigation and comparison entry pills.
+/// Shared dimensions for navigation, review, comparison and compact header pills.
 enum GalleryDockMetrics {
     static let itemHeight: CGFloat = 50
     static let navigationPadding: CGFloat = 3
-    static let actionPadding: CGFloat = 4
 }
 
 /// The chrome is one material. Buttons are content, never separate glass tiles.
@@ -160,9 +159,7 @@ struct ReviewDock<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
-        content()
-            .padding(GalleryDockMetrics.actionPadding)
-            .galleryGlass(in: Capsule(), interactive: true)
+        GalleryControlGroup { content() }
             .frame(maxWidth: 420)
             .padding(.horizontal, 16)
             .accessibilityElement(children: .contain)
@@ -402,14 +399,14 @@ struct GallerySlidingActions: View {
                                 } else if item.identifier == "open-fade-comparison" {
                                     FadeBlendIcon()
                                 } else {
-                                    Image(systemName: item.symbol).font(.subheadline.weight(.bold))
+                                    Image(systemName: item.symbol).font(compact ? .subheadline.weight(.bold) : .body.weight(.semibold))
                                 }
                                 if let badge = item.badge {
                                     Text(badge).font(.caption2.weight(.semibold).monospacedDigit()).lineLimit(1).minimumScaleFactor(0.65)
                                 }
                             }.accessibilityHidden(true)
                             if !item.iconOnly {
-                                Text(item.title).font(.caption.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.65)
+                                Text(item.title).font(.caption.weight(sample?.candidate == index ? .semibold : .medium)).lineLimit(1).minimumScaleFactor(0.65)
                                     .foregroundStyle(item.glyphOnlyTint ? GalleryTheme.ink : item.style.tint)
                             }
                         }

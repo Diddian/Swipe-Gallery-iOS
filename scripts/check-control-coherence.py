@@ -6,7 +6,9 @@ app = (root / "SwipeGallery/SwipeGalleryApp.swift").read_text()
 ui = (root / "SwipeGallery/GalleryExperienceViews.swift").read_text()
 empty = app[app.index("private var emptyState:"):app.index("private func promptToDeleteReviewedItems")]
 nav = ui.partition("struct GalleryRouteDock:")[2].partition("struct GalleryActionItem")[0]
+compare = app.partition("private var bottomControls: some View")[2].partition("private var exportOptions:")[0]
 checks = {
+    "Compare bottom action dock uses the canonical navigation capsule and shared height": "GalleryControlGroup {" in compare and "GallerySlidingActions(items:" in compare and 'accessibilityIdentifier("comparison-action-dock")' in compare and "galleryGlass(in: RoundedRectangle" not in compare and "padding(GalleryDockMetrics.navigationPadding)" in ui and "minHeight: compact ? 44 : GalleryDockMetrics.itemHeight" in ui,
     "one component for all three completion actions":
         'GalleryCompletionAction(title: "Delete queued items…"' in empty
         and 'GalleryCompletionAction(title: keptResumeID == nil ? "Review kept" : "Continue kept review"' in empty

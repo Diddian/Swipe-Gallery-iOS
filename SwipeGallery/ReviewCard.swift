@@ -63,6 +63,7 @@ struct ReviewCard: View {
     @State private var presentationToken = UUID()
     @State private var browseArrived = false
     @State private var zoom = ReviewZoomViewport()
+    @State private var galleryPinchScale: CGFloat = 1
     @State private var photo: UIImage?
     @State private var loadingPreview: UIImage?
     @State private var player: AVPlayer?
@@ -187,6 +188,7 @@ struct ReviewCard: View {
             metadataFingerprint = fingerprint
         }
         .onChange(of: panel) { _, _ in
+            galleryPinchScale = 1
             metadataCopyReceipt = false
             metadataExpanded = false
         }
@@ -200,6 +202,7 @@ struct ReviewCard: View {
         }
         .onChange(of: asset.fingerprint) { _, _ in
             resetZoom()
+            galleryPinchScale = 1
             details = []
             detailsFingerprint = nil
             embeddedDetails = nil
@@ -222,7 +225,9 @@ struct ReviewCard: View {
                   scrubTime == nil, !seekQueue.isSeeking else { return }
             requestSeek(0, precision: .exact, player: player)
         }
-        .onChange(of: scenePhase) { _, _ in
+        .onChange(of: disabled) { _, blocked in if blocked { galleryPinchScale = 1 } }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { galleryPinchScale = 1 }
             if let player { updatePlayback(player) }
         }
         .onDisappear {
@@ -243,6 +248,7 @@ struct ReviewCard: View {
                     CropGuideGeometry(session: $0.session.wrappedValue, media: zoomMediaSize, in: geometry.size)
                 }
                 mountedMedia(in: geometry.size, crop: cropGeometry)
+                    .scaleEffect(editing || reduceMotion ? 1 : galleryPinchScale)
                     .galleryMediaMotion(id: asset.localIdentifier, in: motion)
                     .offset(x: editing ? 0 : nudge + (hasVisibleMedia ? arrivalOffset : 0))
                     .accessibilityHidden(true)
@@ -326,9 +332,13 @@ struct ReviewCard: View {
     }
 
     private func gestureSurface(_ viewport: CGSize) -> some View {
-        let surface = ReviewStageGesture(disabled: disabled || editing || panel != .none, zoomed: zoom.isZoomed, decisionAvailable: canDecideMedia, tap: { location in
+        let surface = ReviewStageGesture(disabled: disabled || editing || panel != .none || scenePhase != .active,
+            zoomed: zoom.isZoomed, decisionAvailable: canDecideMedia, contextID: asset.fingerprint,
+            galleryAvailable: hasVisibleMedia && !practiceOnly, tap: { location in
             if let direction = ReviewBrowseDirection.at(x: location.x, width: viewport.width) { navigate(direction) }
-        }, hold: presentGrid, pinch: { factor, location in
+        }, hold: openCompactInformation, galleryPinch: presentGrid, pinchPreview: { scale in
+            if galleryPinchScale != scale { galleryPinchScale = scale }
+        }, pinch: { factor, location in
             guard hasVisibleMedia else { return }
             zoom = zoom.magnified(by: factor, around: location, in: viewport, media: zoomMediaSize)
         }, pan: { delta in
@@ -361,6 +371,7 @@ struct ReviewCard: View {
             .accessibilityAction(named: Text("Previous item")) { navigate(.previous) }
             .accessibilityAction(named: Text("Next item")) { navigate(.next) }
             .accessibilityAction(named: Text("Open gallery grid")) { presentGrid() }
+            .accessibilityAction(named: Text("Show information")) { openCompactInformation() }
         return navigation
             .accessibilityAction(named: Text("Zoom in")) { changeZoom(by: 1.5, viewport: viewport) }
             .accessibilityAction(named: Text("Zoom out")) { changeZoom(by: 1 / 1.5, viewport: viewport) }
@@ -394,6 +405,12 @@ struct ReviewCard: View {
         guard !disabled, !editing else { return }
         player?.pause()
         if !browse(direction), let player { updatePlayback(player) }
+    }
+
+    private func openCompactInformation() {
+        guard !disabled, !editing, panel == .none, hasVisibleMedia, !practiceOnly else { return }
+        metadataExpanded = false
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: GalleryMotion.quickFadeSeconds)) { panel = .details }
     }
 
     private func presentGrid() {
@@ -531,6 +548,7 @@ struct ReviewCard: View {
         .opacity(transformEdit == nil || onCycleVideoTemplate != nil ? 1 : 0)
         .accessibilityHidden(transformEdit != nil && onCycleVideoTemplate == nil)
         .disabled(disabled || (transformEdit != nil && onCycleVideoTemplate == nil))
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("review-tool-rail")
     }
 
@@ -724,6 +742,7 @@ struct ReviewCard: View {
         }
         .padding(.horizontal, 4)
         .disabled(disabled)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("rating-panel")
     }
 

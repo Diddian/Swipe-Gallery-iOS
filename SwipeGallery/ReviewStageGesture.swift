@@ -9,31 +9,83 @@ import UIKit
 /// Keeps every single-finger action from publishing once the touch sequence includes a pinch.
 struct ReviewTouchRun {
     private(set) var pinched = false
-    private(set) var galleryHoldClaimed = false
+    private(set) var metadataHoldClaimed = false
     private(set) var reviewReadyAtStart = false
+    private(set) var maximumContacts = 0
 
     mutating func begin(activeContacts: Int, newContacts: Int, reviewReady: Bool = true) {
         if activeContacts == 0 {
             pinched = false
-            galleryHoldClaimed = false
+            metadataHoldClaimed = false
+            maximumContacts = 0
             reviewReadyAtStart = reviewReady
         }
+        maximumContacts = max(maximumContacts, activeContacts + newContacts)
         if activeContacts + newContacts > 1 { pinched = true }
     }
 
     mutating func cancelReviewActions() { pinched = true }
-    func acceptsSingleFingerAction(zoomed: Bool) -> Bool { !pinched && !galleryHoldClaimed && !zoomed }
+    func acceptsSingleFingerAction(zoomed: Bool) -> Bool { !pinched && !metadataHoldClaimed && !zoomed }
 
-    // A stationary hold returns to Gallery even while viewing a zoomed image.
+    // A stationary hold opens compact information even while viewing a zoomed image.
     // The current press must still be a fresh, unambiguous single contact.
-    var acceptsGalleryHold: Bool { !pinched && !galleryHoldClaimed }
+    var acceptsMetadataHold: Bool { !pinched && !metadataHoldClaimed }
 
     // Consume this contact run at recognition, not at lift. A held press
     // must not subsequently publish a tap, drag or another navigation.
-    mutating func claimGalleryHold() -> Bool {
-        guard acceptsGalleryHold else { return false }
-        galleryHoldClaimed = true
+    mutating func claimMetadataHold() -> Bool {
+        guard acceptsMetadataHold else { return false }
+        metadataHoldClaimed = true
         return true
+    }
+}
+
+/// A fit-origin inward pinch is a distinct, release-committed route intent.
+/// A gesture beginning magnified, or one that zooms outwards past 1.01,
+/// remains a viewing zoom for the entire contact run.
+struct ReviewGalleryPinchIntent {
+    static let commitScale: CGFloat = 0.80
+    enum Update: Equatable {
+        case none
+        case preview(CGFloat)
+        case zoom(CGFloat)
+    }
+    private(set) var active = false
+    private(set) var galleryCandidate = false
+    private(set) var cumulative: CGFloat = 1
+
+    mutating func begin(atFit: Bool, eligible: Bool) {
+        active = true
+        galleryCandidate = atFit && eligible
+        cumulative = 1
+    }
+
+    mutating func update(factor: CGFloat) -> Update {
+        guard active else { return .none }
+        guard factor.isFinite && factor > 0 else { invalidate(); return .none }
+        guard galleryCandidate else { return .zoom(factor) }
+        let next = cumulative * factor
+        guard next.isFinite, next > 0 else { invalidate(); return .none }
+        cumulative = max(0.01, next)
+        if cumulative > 1.01 {
+            galleryCandidate = false
+            // Resume the normal zoom owner from the true cumulative fit scale,
+            // not the latest reverse delta after the inward preview.
+            return .zoom(cumulative)
+        }
+        return .preview(max(0.84, min(1, cumulative)))
+    }
+
+    mutating func finish(stillEligible: Bool, atFit: Bool) -> Bool {
+        let commit = active && galleryCandidate && stillEligible && atFit && cumulative <= Self.commitScale
+        invalidate()
+        return commit
+    }
+
+    mutating func invalidate() {
+        active = false
+        galleryCandidate = false
+        cumulative = 1
     }
 }
 
@@ -97,8 +149,12 @@ struct ReviewStageGesture: UIViewRepresentable {
     let disabled: Bool
     let zoomed: Bool
     let decisionAvailable: Bool
+    let contextID: String
+    let galleryAvailable: Bool
     let tap: (CGPoint) -> Void
     let hold: () -> Void
+    let galleryPinch: () -> Void
+    let pinchPreview: (CGFloat) -> Void
     let pinch: (CGFloat, CGPoint) -> Void
     let pan: (CGSize) -> Void
     let reviewDrag: (CGSize) -> Void
@@ -134,21 +190,30 @@ struct ReviewStageGesture: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func updateUIView(_ uiView: Surface, context: Context) {
-        context.coordinator.parent = self
+        context.coordinator.updateParent(self)
     }
 
     @MainActor
     final class Coordinator: NSObject, UIGestureRecognizerDelegate {
         var parent: ReviewStageGesture
         private var run = ReviewTouchRun()
+        private var galleryIntent = ReviewGalleryPinchIntent()
         private var priorPan = CGPoint.zero
         private var panStartedZoomed = false
 
         init(_ parent: ReviewStageGesture) { self.parent = parent }
 
+        func updateParent(_ next: ReviewStageGesture) {
+            if next.contextID != parent.contextID || next.disabled || (!next.galleryAvailable && galleryIntent.galleryCandidate) {
+                galleryIntent.invalidate()
+            }
+            parent = next
+        }
+
         func onTouchStart(_ existing: Int, _ joined: Int) {
             run.begin(activeContacts: existing, newContacts: joined, reviewReady: parent.decisionAvailable)
             if run.pinched { parent.reviewDrag(.zero) }
+            if run.maximumContacts > 2 { galleryIntent.invalidate(); parent.pinchPreview(1) }
         }
 
         @objc func didTap(_ recognizer: UITapGestureRecognizer) {
@@ -158,24 +223,57 @@ struct ReviewStageGesture: UIViewRepresentable {
 
         @objc func didHold(_ recognizer: UILongPressGestureRecognizer) {
             guard recognizer.state == .began, !parent.disabled,
-                  recognizer.numberOfTouches == 1, run.claimGalleryHold() else { return }
+                  recognizer.numberOfTouches == 1, parent.galleryAvailable, run.reviewReadyAtStart, run.claimMetadataHold() else { return }
             parent.reviewDrag(.zero)
             parent.hold()
             #if DEBUG && targetEnvironment(simulator)
             if ProcessInfo.processInfo.environment["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] == "1" {
-                GalleryDiagnostics.record("review.gallery-hold.began")
+                GalleryDiagnostics.record("review.metadata-hold.began")
             }
             #endif
         }
 
         @objc func didPinch(_ recognizer: UIPinchGestureRecognizer) {
-            guard !parent.disabled, !run.galleryHoldClaimed else { return }
+            guard !parent.disabled, !run.metadataHoldClaimed else {
+                galleryIntent.invalidate(); parent.pinchPreview(1); return
+            }
+            // Do not infer a second gesture from returning a magnified view to fit.
+            // Every route intent is tied to one newly begun two-contact run.
+            if recognizer.state == .began {
+                galleryIntent.begin(atFit: !parent.zoomed,
+                    eligible: parent.galleryAvailable && run.reviewReadyAtStart && run.maximumContacts <= 2 && recognizer.numberOfTouches == 2)
+            }
             switch recognizer.state {
-            case .began, .changed:
+            case .began, .changed, .ended:
                 run.cancelReviewActions()
                 parent.reviewDrag(.zero)
-                parent.pinch(recognizer.scale, recognizer.location(in: recognizer.view))
+                if run.maximumContacts > 2 || (!parent.galleryAvailable && galleryIntent.galleryCandidate) {
+                    galleryIntent.invalidate(); parent.pinchPreview(1)
+                }
+                let location = recognizer.location(in: recognizer.view)
+                switch galleryIntent.update(factor: recognizer.scale) {
+                case .preview(let scale): parent.pinchPreview(scale)
+                case .zoom(let factor): parent.pinchPreview(1); parent.pinch(factor, location)
+                case .none: parent.pinchPreview(1)
+                }
                 recognizer.scale = 1
+                if recognizer.state == .ended {
+                    let commit = galleryIntent.finish(stillEligible: parent.galleryAvailable && run.maximumContacts == 2,
+                                                       atFit: !parent.zoomed)
+                    if commit {
+                        parent.galleryPinch()
+                        #if DEBUG && targetEnvironment(simulator)
+                        if ProcessInfo.processInfo.environment["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] == "1" {
+                            GalleryDiagnostics.record("review.gallery-pinch.ended")
+                        }
+                        #endif
+                    }
+                    parent.pinchPreview(1)
+                }
+            case .cancelled, .failed:
+                galleryIntent.invalidate()
+                parent.pinchPreview(1)
+                parent.reviewDrag(.zero)
             default: break
             }
         }
@@ -187,7 +285,7 @@ struct ReviewStageGesture: UIViewRepresentable {
                 panStartedZoomed = parent.zoomed
             }
             defer { priorPan = translation }
-            guard !parent.disabled, !run.pinched, !run.galleryHoldClaimed, recognizer.numberOfTouches <= 1 else {
+            guard !parent.disabled, !run.pinched, !run.metadataHoldClaimed, recognizer.numberOfTouches <= 1 else {
                 parent.reviewDrag(.zero)
                 return
             }

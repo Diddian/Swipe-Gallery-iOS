@@ -179,6 +179,67 @@ harness=r'''
         check(!shown.contains{ $0.title.contains("/") || $0.title.contains("{") || $0.title.contains("[") || $0.title.contains("(IPTC)") },"no raw namespace, slash, brackets, suffixes in UI labels")
         check(shown.contains(.init(title:"Location",value:"1°, 2°")) && !basic.contains{$0.title=="Location"},"location only expanded, no network lookup")
         check(MediaMetadataPresentation.expandedRows(summary: [],embedded: []).isEmpty,"no invented metadata")
+
+        // The Description is a source field, not a visibility dependency.
+        // Generate only when a clear separator is present. These are synthetic
+        // text examples, never actual user prompts or Photos-library data.
+        let combined = "  Film-grain, Hong Kong\nDaylight\n- blurry, low-resolution\nnoise  "
+        let positive = "Film-grain, Hong Kong\nDaylight"
+        let negative = "blurry, low-resolution\nnoise"
+        let combinedRows = [
+            MediaMetadataField(title:"PNG / Description",value:combined),
+            MediaMetadataField(title:"{TIFF} / ImageDescription",value:combined)
+        ]
+        let promptRows = MediaMetadataPresentation.expandedRows(summary:[],embedded:combinedRows)
+        check(promptRows == [.init(title:"Description",value:combined), .init(title:"AI prompt",value:positive),
+                             .init(title:"Negative prompt",value:negative)],"a single line-start dash derives separate prompts and preserves exact description aliases")
+        var promptPrefs = MediaMetadataPreferences.defaults
+        promptPrefs.setVisible(false,title:"Description")
+        promptPrefs.move(from:IndexSet(integer:4),to:0)
+        let savedPromptPrefs = MediaMetadataPreferences.decode(promptPrefs.encoded)
+        check(MediaMetadataPresentation.expandedRows(summary:[],embedded:combinedRows,preferences:savedPromptPrefs) ==
+              [.init(title:"Negative prompt",value:negative),.init(title:"AI prompt",value:positive)],"derived prompts remain visible and reorder independently when Description hidden")
+        promptPrefs.setVisible(false,title:"AI prompt")
+        check(MediaMetadataPresentation.expandedRows(summary:[],embedded:combinedRows,preferences:promptPrefs) ==
+              [.init(title:"Negative prompt",value:negative)],"AI prompt toggle does not hide negative prompt")
+        promptPrefs.setVisible(true,title:"AI prompt")
+        promptPrefs.setVisible(false,title:"Negative prompt")
+        check(MediaMetadataPresentation.expandedRows(summary:[],embedded:combinedRows,preferences:promptPrefs) ==
+              [.init(title:"AI prompt",value:positive)],"negative prompt toggle does not hide AI prompt")
+        let explicit = combinedRows + [
+            .init(title:"PNG / PositivePrompt",value:"Explicit positive"),
+            .init(title:"PNG / NegativePrompt",value:"Explicit negative"),
+            .init(title:"XMP / NegativePrompt",value:"Explicit negative")
+        ]
+        let explicitRows = MediaMetadataPresentation.expandedRows(summary:[],embedded:explicit)
+        check(explicitRows == [.init(title:"Description",value:combined),
+             .init(title:"AI prompt",value:"Explicit positive"),.init(title:"Negative prompt",value:"Explicit negative")],
+             "explicit prompts take precedence without duplicate derived or alias rows")
+        let partial = MediaMetadataPresentation.expandedRows(summary:[],embedded:combinedRows + [.init(title:"PNG / Prompt",value:"Explicit positive")])
+        check(partial == [.init(title:"Description",value:combined),.init(title:"AI prompt",value:"Explicit positive"),
+            .init(title:"Negative prompt",value:negative)],"missing explicit negative falls back to clear Description split")
+        for (text, pos, neg) in [
+            ("Garden - Negative prompt: blur, noise","Garden","blur, noise"),
+            ("Garden\r\nNegative prompt: blur","Garden","blur"),
+            ("Garden\n-\nblur","Garden","blur"),
+            ("東京\n- ぼけ","東京","ぼけ")
+        ] {
+            let rows = MediaMetadataPresentation.expandedRows(summary:[],embedded:[.init(title:"Description",value:text)])
+            check(rows == [.init(title:"Description",value:text),.init(title:"AI prompt",value:pos),.init(title:"Negative prompt",value:neg)],
+                "explicit separator, newline variants and non-ASCII text")
+        }
+        for text in ["A normal description", "black-and-white", "one - two", "one\n- two\n- three",
+                     "- no positive", "positive\n- ", "positive\n-2 exposure", "one\nNegative prompt:\n"] {
+            check(MediaMetadataPresentation.expandedRows(summary:[],embedded:[.init(title:"Description",value:text)]) ==
+                [.init(title:"Description",value:text)],"ambiguous, multiple or empty separators never fabricate prompts")
+        }
+        let realCombined = LocalMediaMetadata.image(at:paths[7])
+        let realCombinedRows = MediaMetadataPresentation.expandedRows(summary:[],embedded:realCombined.fields)
+        check(realCombinedRows.contains(.init(title:"Description",value:"Film-grain\n- blur")) &&
+            realCombinedRows.contains(.init(title:"AI prompt",value:"Film-grain")) &&
+            realCombinedRows.contains(.init(title:"Negative prompt",value:"blur")),
+            "actual embedded PNG Description reaches three independent presentation fields")
+
         let actualJPEG = LocalMediaMetadata.image(at: paths[5])
         check(MediaMetadataPresentation.expandedRows(summary:[],embedded:actualJPEG.fields).filter{$0.title=="Description"} == [.init(title:"Description",value:description)],"actual normalized JPEG source produces one exact human label")
         print("PASS \(count) actual LocalMediaMetadata parser and presentation cases")
@@ -193,6 +254,7 @@ with tempfile.TemporaryDirectory(prefix='swipe-metadata-qa-') as td:
     for filename,data,is_jpeg in (("description.jpg",exif_jpeg(),True),("description.tiff",standalone_tiff(),False)):
         assert_raw_description(data,is_jpeg)
         path=t/filename; path.write_bytes(data); fixtures.append(path)
+    path=t/"combined-description.png"; path.write_bytes(png([chunk(b"tEXt",b"Description\x00Film-grain\n- blur")])); fixtures.append(path)
     print("PASS binary oracle: both independent JPEG EXIF and TIFF tag270 carry exact multiline ASCII + NUL", flush=True)
     if fixtures_only:
         # Optional independent local decoder; not a CI dependency.
@@ -200,7 +262,7 @@ with tempfile.TemporaryDirectory(prefix='swipe-metadata-qa-') as td:
             from PIL import Image
         except ImportError:
             print("Independent Pillow oracle not available");sys.exit(0)
-        for path in fixtures[-2:]:
+        for path in fixtures[5:7]:
             with Image.open(path) as image:
                 image.load()
                 assert image.size==(2,2)
@@ -216,4 +278,4 @@ with tempfile.TemporaryDirectory(prefix='swipe-metadata-qa-') as td:
     subprocess.run([swift,'-parse-as-library',str(unit),'-o',str(executable)],check=True)
     subprocess.run([str(executable),*map(str,fixtures)],check=True)
     assert before==[hashlib.sha256(p.read_bytes()).hexdigest() for p in fixtures], "synthetic input mutated"
-    print("PASS all seven synthetic image inputs byte-identical")
+    print("PASS all eight synthetic image inputs byte-identical")
