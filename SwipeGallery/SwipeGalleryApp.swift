@@ -128,6 +128,9 @@ struct GalleryView: View {
     @State private var fadePicking = false
     @State private var fadeAssets: [PHAsset] = []
     @State private var fadePresented = false
+    // Hold the original PHAsset pair while the full-screen cover animates out.
+    // Photo library changes may refresh the picker, never the active stage.
+    @State private var fadePresentedAssets: [PHAsset] = []
 
     private func pickFadeAsset(_ asset: PHAsset) {
         guard fadePicking, asset.mediaType == .image, !store.working else { return }
@@ -138,10 +141,24 @@ struct GalleryView: View {
         }
     }
 
-    private func cancelFade() {
-        fadePresented = false
+    private func requestCloseFade() {
+        // Clear picker UI before changing the presentation binding; keep the
+        // stage pair alive until SwiftUI has actually finished dismissal.
         fadePicking = false
+        fadePresented = false
+    }
+
+    private func finishCloseFade() {
+        requestCloseFade()
         fadeAssets = []
+        fadePresentedAssets = []
+    }
+
+    private func cancelFade() {
+        requestCloseFade()
+        // Cancel before presentation has no cover callback. If one exists,
+        // including external invalidation, let onDismiss finalize the pair.
+        if fadePresentedAssets.isEmpty { fadeAssets = [] }
     }
 
     private var showsActions: Bool {
@@ -188,9 +205,10 @@ struct GalleryView: View {
 
     var body: some View {
         completionContent
-            .fullScreenCover(isPresented: $fadePresented, onDismiss: cancelFade) {
-                if fadeAssets.count == 2 {
-                    FadeComparisonScreen(first: fadeAssets[0], second: fadeAssets[1])
+            .fullScreenCover(isPresented: $fadePresented, onDismiss: finishCloseFade) {
+                if fadePresentedAssets.count == 2 {
+                    FadeComparisonScreen(first: fadePresentedAssets[0], second: fadePresentedAssets[1],
+                                         onClose: requestCloseFade)
                 }
             }
             .sheet(item: $sheet) { route in
@@ -275,7 +293,8 @@ struct GalleryView: View {
 
             if fadePicking && route == .grid {
                 Button("Compare A and B") {
-                    guard fadeAssets.count == 2, !store.working else { return }
+                    guard fadeAssets.count == 2, fadePresentedAssets.isEmpty, !store.working else { return }
+                    fadePresentedAssets = fadeAssets
                     fadePresented = true
                 }
                     .buttonStyle(.borderedProminent)
@@ -646,6 +665,7 @@ struct GalleryView: View {
                     headerTextButton("Cancel", action: cancelFade)
                 } else if selection == nil {
                     Button {
+                        guard fadePresentedAssets.isEmpty else { return }
                         selectionPreview.invalidate()
                         fadeAssets = []
                         fadePicking = true
@@ -655,7 +675,7 @@ struct GalleryView: View {
                     }
                     .accessibilityLabel("Blend photos")
                     .accessibilityIdentifier("open-fade-comparison")
-                    .disabled(store.working || !store.canRead || store.library?.count == 0)
+                    .disabled(store.working || !store.canRead || store.library?.count == 0 || !fadePresentedAssets.isEmpty)
                     headerTextButton("Select") { animate { selectionPreview.invalidate(); selection = [] } }
                         .disabled(store.library?.count == 0)
                 } else {
@@ -1748,7 +1768,7 @@ private struct FadeBlendIcon: Shape {
 private struct FadeComparisonScreen: View {
     let first: PHAsset
     let second: PHAsset
-    @Environment(\.dismiss) private var dismiss
+    let onClose: () -> Void
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var a: UIImage?
@@ -1825,7 +1845,8 @@ private struct FadeComparisonScreen: View {
                 }
                 .overlay(alignment: .leading) {
                     control("Close comparison", icon: "xmark", identifier: "comparison-close") {
-                        dismiss()
+                        guard !busy else { return }
+                        onClose()
                     }
                     .disabled(busy)
                 }

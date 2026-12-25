@@ -109,6 +109,28 @@ final class PhotoComparisonFlowTests: XCTestCase {
     }
 
     @MainActor
+    private func closeComparison(_ app: XCUIApplication) {
+        let close = app.buttons["comparison-close"]
+        XCTAssertTrue(close.exists && close.isEnabled && close.isHittable)
+        close.tap()
+        let gone = NSPredicate(format: "exists == false")
+        let stage = app.descendants(matching: .any)["hold-fade"].firstMatch
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: gone, object: close),
+                                             XCTNSPredicateExpectation(predicate: gone, object: stage)], timeout: 10),
+                       .completed, "Comparison presentation must actually dismiss")
+        let pickerStart = app.buttons["start-fade-comparison"]
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: gone, object: pickerStart)], timeout: 10),
+                       .completed, "Dismissal must clear both A/B choices and picking state")
+        XCTAssertTrue(app.scrollViews["photo-grid"].waitForExistence(timeout: 10))
+        let back = app.buttons["Back to review"]
+        XCTAssertTrue(back.waitForExistence(timeout: 5) && back.isHittable && back.isEnabled,
+                      "Neutral gallery navigation must restore after closing comparison")
+        XCTAssertEqual(app.buttons.matching(identifier: "Back to review").count, 1)
+        let selected = app.descendants(matching: .any).matching(identifier: "grid-item").matching(NSPredicate(format: "selected == true"))
+        XCTAssertEqual(selected.count, 0, "Comparison must not leak A/B selection into normal gallery")
+    }
+
+    @MainActor
     func testGalleryComparisonSelectionHoldAndCancelPreserveReview() throws {
         try requireFixture(); continueAfterFailure = false
         let app = XCUIApplication(); app.launch()
@@ -126,11 +148,12 @@ final class PhotoComparisonFlowTests: XCTestCase {
         // Backgrounding clears transient full reveal and restores same view.
         app.buttons["comparison-toggle"].tap(); requireValue(stage,"B")
         XCUIDevice.shared.press(.home); app.activate(); requireValue(stage,"A")
-        app.buttons["comparison-close"].tap()
-        XCTAssertTrue(app.scrollViews["photo-grid"].waitForExistence(timeout: 8))
+        closeComparison(app)
         let cells = app.descendants(matching: .any).matching(identifier: "grid-item")
-        XCTAssertTrue(cells.matching(NSPredicate(format:"label == %@",a)).firstMatch.exists)
-        XCTAssertTrue(cells.matching(NSPredicate(format:"label == %@",b)).firstMatch.exists)
+        let originalA = cells.matching(NSPredicate(format:"label == %@",a)).firstMatch
+        let originalB = cells.matching(NSPredicate(format:"label == %@",b)).firstMatch
+        XCTAssertTrue(originalA.exists && originalB.exists, "Both original stills remain in Photos")
+        XCTAssertFalse(originalA.isSelected || originalB.isSelected, "Both comparison selections clear")
         XCTAssertFalse(app.buttons["start-fade-comparison"].exists)
         // Re-enter picker, select only A, then cancel and navigate back to Review.
         // The Review dock is deliberately hidden while picking, so use visible Cancel.
@@ -177,11 +200,12 @@ final class PhotoComparisonFlowTests: XCTestCase {
         XCTAssertEqual(status.label, "Video saved to Photos.")
         XCTAssertTrue(export.exists, "The same comparison export control remains visible")
         XCTAssertFalse(export.isEnabled, "Confirmed save prevents duplicate export")
-        app.buttons["comparison-close"].tap()
-        XCTAssertTrue(app.scrollViews["photo-grid"].waitForExistence(timeout: 10))
+        closeComparison(app)
         let cells = app.descendants(matching: .any).matching(identifier: "grid-item")
-        XCTAssertTrue(cells.matching(NSPredicate(format:"label == %@",a)).firstMatch.exists)
-        XCTAssertTrue(cells.matching(NSPredicate(format:"label == %@",b)).firstMatch.exists)
+        let originalA = cells.matching(NSPredicate(format:"label == %@",a)).firstMatch
+        let originalB = cells.matching(NSPredicate(format:"label == %@",b)).firstMatch
+        XCTAssertTrue(originalA.exists && originalB.exists, "Both original stills remain in Photos")
+        XCTAssertFalse(originalA.isSelected || originalB.isSelected, "Both comparison selections clear")
         app.buttons["Back to review"].tap()
         XCTAssertTrue(app.buttons["queue"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.buttons["queue"].value as? String,queue)
