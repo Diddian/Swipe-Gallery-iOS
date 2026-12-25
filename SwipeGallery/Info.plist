@@ -22,6 +22,8 @@
 	<string>$(CURRENT_PROJECT_VERSION)</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>Swipe Gallery needs Photos access to show your library, save crops, and move items you confirm to Recently Deleted.</string>
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Save the comparison video you create as a new item in Photos.</string>
 	<key>PHPhotoLibraryPreventAutomaticLimitedAccessAlert</key>
 	<true/>
 	<key>UIApplicationSceneManifest</key>

@@ -2,7 +2,7 @@ name: Build Swipe Gallery IPA
 
 on:
   push:
-    branches: [build/swipe-gallery-ios, fix/swipe-gallery-scrub-coalescing-20261223, preview/swipe-19-explicit-rotation-retry]
+    branches: [build/swipe-gallery-ios, fix/swipe-gallery-scrub-coalescing-20261223, preview/swipe-19-explicit-rotation-retry, prototype/hold-to-fade-comparison]
   workflow_dispatch:
     inputs:
       simulator:
@@ -16,7 +16,7 @@ permissions:
 jobs:
   package:
     runs-on: macos-26
-    timeout-minutes: 18
+    timeout-minutes: 35
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
@@ -61,12 +61,170 @@ jobs:
           python3 scripts/check-inline-crop-modes.py
           xcrun swiftc SwipeGallery/ReviewSwipePolicy.swift SwipeGallery/ReviewExperience.swift scripts/check-review-seek.swift -o "$RUNNER_TEMP/seek-check"
           "$RUNNER_TEMP/seek-check"
+      - name: Comparison timeline portable regression
+        if: github.ref == 'refs/heads/prototype/hold-to-fade-comparison'
+        run: |
+          xcrun swiftc SwipeGallery/ComparisonTimeline.swift scripts/test-comparison-timeline.swift -o "$RUNNER_TEMP/comparison-timeline-tests"
+          "$RUNNER_TEMP/comparison-timeline-tests"
+      - name: Native comparison and existing sample regression
+        if: github.ref == 'refs/heads/prototype/hold-to-fade-comparison'
+        env:
+          TEST_RUNNER_SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS: '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          xcrun simctl list devices available -j | python3 -c '
+          import json, sys
+          devices = json.load(sys.stdin)["devices"]["com.apple.CoreSimulator.SimRuntime.iOS-26-2"]
+          print(next(item["udid"] for item in devices if item["name"] == "iPhone 17 Pro Max"))
+          ' > "$RUNNER_TEMP/comparison-simulator-id"
+          phone="$(cat "$RUNNER_TEMP/comparison-simulator-id")"
+          xcrun simctl boot "$phone"
+          xcrun simctl bootstatus "$phone" -b
+          # Established disposable native fixture generator (72 tiny photos + one short video).
+          mkdir -p "$RUNNER_TEMP/comparison-fixture"
+          xcrun --sdk macosx swiftc -parse-as-library scripts/make-disposable-simulator-media.swift -o "$RUNNER_TEMP/comparison-fixture-generate"
+          "$RUNNER_TEMP/comparison-fixture-generate" "$RUNNER_TEMP/comparison-fixture"
+          xcrun simctl addmedia "$phone" "$RUNNER_TEMP/comparison-fixture/"*.jpg "$RUNNER_TEMP/comparison-fixture/SwipeQA-Video.mov"
+          result="$RUNNER_TEMP/Comparison.xcresult"
+          # Build once, install the exact app in the owned simulator, then grant Photos only to that app.
+          xcodebuild build-for-testing -project SwipeGallery.xcodeproj -scheme SwipeGallery \
+            -destination "platform=iOS Simulator,id=$phone,arch=arm64" \
+            -derivedDataPath "$RUNNER_TEMP/ComparisonDerivedData" -parallel-testing-enabled NO
+          xcrun simctl install "$phone" "$RUNNER_TEMP/ComparisonDerivedData/Build/Products/Debug-iphonesimulator/SwipeGallery.app"
+          # Preserve the original no-Photos-permission sample regression before granting access.
+          xcrun simctl privacy "$phone" reset photos com.diddian.swipegallery
+          xcodebuild test-without-building -project SwipeGallery.xcodeproj -scheme SwipeGallery \
+            -destination "platform=iOS Simulator,id=$phone,arch=arm64" \
+            -derivedDataPath "$RUNNER_TEMP/ComparisonDerivedData" \
+            -parallel-testing-enabled NO -test-iterations 1 \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 120 \
+            -only-testing:SwipeGalleryUITests/GalleryFlowTests/testSampleBurstWorksWithoutGrantingPhotosAndLeavesQueueUnchanged \
+            -resultBundlePath "$RUNNER_TEMP/ComparisonSample.xcresult"
+          mkdir -p "$RUNNER_TEMP/comparison-receipt"
+          xcrun xcresulttool get test-results summary --path "$RUNNER_TEMP/ComparisonSample.xcresult" > "$RUNNER_TEMP/comparison-receipt/sample-summary.json"
+          python3 - "$RUNNER_TEMP/comparison-receipt/sample-summary.json" <<'PY'
+          import json, sys
+          s=json.load(open(sys.argv[1]))
+          assert s["totalTestCount"] == 1 and s["passedTests"] == 1 and s["failedTests"] == 0 and s["skippedTests"] == 0
+          PY
+          xcrun simctl privacy "$phone" grant photos com.diddian.swipegallery
+          xcodebuild test-without-building -project SwipeGallery.xcodeproj -scheme SwipeGallery \
+            -destination "platform=iOS Simulator,id=$phone,arch=arm64" \
+            -derivedDataPath "$RUNNER_TEMP/ComparisonDerivedData" \
+            -parallel-testing-enabled NO -test-iterations 1 \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 120 \
+            -only-testing:SwipeGalleryUITests/PhotoComparisonExportTests/testDefaultComparisonDecodesEverySilentFrameAndReturnsExactlyToA \
+            -only-testing:SwipeGalleryUITests/PhotoComparisonExportTests/testComparisonRespectsOrientedABoundsAndAspectFitsB \
+            -only-testing:SwipeGalleryUITests/PhotoComparisonExportTests/testPrecancelledComparisonDoesNotReturnAnOutput \
+            -only-testing:SwipeGalleryUITests/PhotoComparisonExportTests/testInFlightCancellationCleansTemporaryOutputAndCanRetry \
+            -only-testing:SwipeGalleryUITests/PhotoComparisonFlowTests/testGalleryComparisonSelectionHoldAndCancelPreserveReview \
+            -only-testing:SwipeGalleryUITests/PhotoComparisonFlowTests/testGalleryComparisonExportsOneSilentCopyAndReturnsToReview \
+            -resultBundlePath "$result"
+          xcrun xcresulttool get test-results summary --path "$result" > "$RUNNER_TEMP/comparison-receipt/comparison-summary.json"
+          python3 - "$RUNNER_TEMP/comparison-receipt" <<'PY'
+          import json, pathlib, sys
+          p=pathlib.Path(sys.argv[1]); sample=json.load(open(p/"sample-summary.json")); comparison=json.load(open(p/"comparison-summary.json"))
+          keys=("totalTestCount","passedTests","failedTests","skippedTests")
+          assert comparison["totalTestCount"] == 6 and comparison["passedTests"] == 6 and comparison["failedTests"] == 0 and comparison["skippedTests"] == 0
+          assert sample.get("expectedFailures",0)==comparison.get("expectedFailures",0)==0
+          summary={key:sample[key]+comparison[key] for key in keys}
+          summary.update({"sample":sample,"comparison":comparison})
+          assert summary["totalTestCount"]==summary["passedTests"]==7
+          (p/"native-summary.json").write_text(json.dumps(summary,indent=2)+"\n")
+          print(json.dumps({key:summary[key] for key in keys}))
+          PY
+      - name: Preserve native comparison test diagnostics
+        if: always() && github.ref == 'refs/heads/prototype/hold-to-fade-comparison'
+        shell: bash
+        run: |
+          result="$RUNNER_TEMP/Comparison.xcresult"
+          if [[ -d "$result" ]]; then
+            mkdir -p "$RUNNER_TEMP/comparison-receipt"
+            xcrun xcresulttool get test-results summary --path "$result" > "$RUNNER_TEMP/comparison-receipt/comparison-summary.json" || true
+            xcrun xcresulttool export attachments --path "$result" --output-path "$RUNNER_TEMP/comparison-receipt/attachments" || true
+          fi
+          sample="$RUNNER_TEMP/ComparisonSample.xcresult"
+          if [[ -d "$sample" ]]; then
+            mkdir -p "$RUNNER_TEMP/comparison-receipt"
+            xcrun xcresulttool get test-results summary --path "$sample" > "$RUNNER_TEMP/comparison-receipt/sample-summary.json" || true
+            xcrun xcresulttool export attachments --path "$sample" --output-path "$RUNNER_TEMP/comparison-receipt/sample-attachments" || true
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always() && github.ref == 'refs/heads/prototype/hold-to-fade-comparison'
+        with:
+          name: Native-Comparison-Diagnostics
+          path: ${{ runner.temp }}/comparison-receipt/
+          if-no-files-found: warn
       - run: scripts/build-ipa.sh "${{ runner.temp }}/swipe-gallery"
+      - name: Verify IPA identity and record exact build provenance
+        if: github.ref == 'refs/heads/prototype/hold-to-fade-comparison'
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/swipe-gallery"
+          shasum -a 256 -c Swipe-Gallery-iOS.ipa.sha256
+          unzip -tq Swipe-Gallery-iOS.ipa
+          python3 - "$GITHUB_SHA" <<'PY'
+          import hashlib, json, pathlib, plistlib, sys, zipfile
+          ipa = pathlib.Path("Swipe-Gallery-iOS.ipa")
+          with zipfile.ZipFile(ipa) as z:
+              p=plistlib.loads(z.read("Payload/SwipeGallery.app/Info.plist"))
+              assert p["CFBundleIdentifier"] == "com.diddian.swipegallery"
+              assert p["CFBundleShortVersionString"] == "1.2"
+              assert p["CFBundleVersion"] == "46"
+              assert "Payload/SwipeGallery.app/SwipeGallery" in z.namelist()
+          receipt = {"sourceSHA":sys.argv[1],"bundleIdentifier":p["CFBundleIdentifier"],"version":p["CFBundleShortVersionString"],"build":p["CFBundleVersion"],"ipaBytes":ipa.stat().st_size,"ipaSHA256":hashlib.sha256(ipa.read_bytes()).hexdigest(),"signed":False,"nativeChecks":7}
+          pathlib.Path("build-receipt.json").write_text(json.dumps(receipt,indent=2)+"\n")
+          print(json.dumps(receipt))
+          PY
+          cp "$RUNNER_TEMP/comparison-receipt/native-summary.json" native-summary.json
       - uses: actions/upload-artifact@v4
         with:
           name: Swipe-Gallery-iOS
-          path: ${{ runner.temp }}/swipe-gallery/Swipe-Gallery-iOS.ipa*
+          path: ${{ runner.temp }}/swipe-gallery/
           if-no-files-found: error
+
+  release-comparison-test:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/prototype/hold-to-fade-comparison'
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: Swipe-Gallery-iOS
+          path: comparison-release
+      - name: Publish exact successful unsigned test IPA
+        working-directory: comparison-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha256sum -c Swipe-Gallery-iOS.ipa.sha256
+          python3 - "$GITHUB_SHA" <<'PY'
+          import hashlib, json, pathlib, sys
+          receipt=json.load(open("build-receipt.json"))
+          summary=json.load(open("native-summary.json"))
+          assert receipt["sourceSHA"] == sys.argv[1] and receipt["bundleIdentifier"] == "com.diddian.swipegallery" and receipt["build"] == "46"
+          assert receipt["ipaSHA256"] == hashlib.sha256(pathlib.Path("Swipe-Gallery-iOS.ipa").read_bytes()).hexdigest()
+          assert summary["totalTestCount"] == 7 and summary["passedTests"] == 7 and summary["failedTests"] == 0 and summary["skippedTests"] == 0
+          PY
+          tag="swipe-gallery-46-${GITHUB_SHA:0:12}"
+          # Never replace or delete an earlier downloadable artifact.
+          if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "Release already exists; refusing to overwrite $tag"
+            exit 1
+          fi
+          gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
+            --title "Swipe Gallery 1.2 (46) — comparison test" \
+            --notes "Unsigned SideStore test IPA; exact source $GITHUB_SHA; seven selected iPhone simulator cases passed. Physical device install not verified." \
+            Swipe-Gallery-iOS.ipa Swipe-Gallery-iOS.ipa.sha256 build-receipt.json native-summary.json
+          gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,tagName,isPrerelease,assets
+
 
   simulator:
     if: github.event_name == 'workflow_dispatch' && inputs.simulator

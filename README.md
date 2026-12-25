@@ -29,6 +29,10 @@ Quick **Rotate** turns the media immediately without replacing the review dock. 
 
 For compatible rotate-only video copies, the app can change orientation metadata without re-encoding. Video crops and incompatible sources still render. iOS permits limited background time, so stay in the app for long edits when possible. A copy isn't marked saved until Photos confirms it.
 
+## Compare two photos
+
+In Gallery, tap the blend icon, select photo A and then photo B, and tap **Compare A and B**. Hold the full photo stage to reveal B and release to return to A; the explicit A/B control provides the same result without a hold. Choose the timing controls to tune the silent loop preview and export. Export creates a new MP4 in Photos; the original photos and review history are unchanged.
+
 ## Best Shot and practice
 
 **Best Shot** appears when on-device Vision finds visual matches among nearby unreviewed photos whose previews are available locally. Browse the comparison, pick a keeper, review the rest and explicitly confirm the queue change. This keeps one and queues the others; it never deletes them. Return can restore an intact latest Best Shot decision.

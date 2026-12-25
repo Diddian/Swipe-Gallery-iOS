@@ -1,0 +1,142 @@
+import XCTest
+
+/// Actual product route on the explicitly disposable simulator with synthetic Photos.
+/// No device test, no live Photos, no deletes, no original transformations.
+final class PhotoComparisonFlowTests: XCTestCase {
+    private func requireFixture() throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] == "1",
+                         "Run only in the explicitly seeded disposable simulator")
+    }
+
+    @MainActor
+    private func openPair(_ app: XCUIApplication) throws -> (String?, String, String) {
+        let queue = app.buttons["queue"]
+        XCTAssertTrue(queue.waitForExistence(timeout: 10))
+        let originalQueue = queue.value as? String
+        let coach = app.buttons["skip-swipe-coach"]
+        if coach.exists { coach.tap() }
+        app.buttons["open-grid"].tap()
+        let open = app.buttons["open-fade-comparison"]
+        XCTAssertTrue(open.waitForExistence(timeout: 10) && open.isEnabled)
+        XCTAssertTrue(app.scrollViews["photo-grid"].exists, "Use the existing gallery")
+        let cells = app.descendants(matching: .any).matching(identifier: "grid-item")
+        let photos = cells.matching(NSPredicate(format: "label BEGINSWITH 'Photo,'"))
+        let first = photos.element(boundBy: 0), second = photos.element(boundBy: 1), third = photos.element(boundBy: 2)
+        XCTAssertTrue(third.waitForExistence(timeout: 10) && third.isHittable)
+        let entryA = first.label, entryB = second.label
+        // Ordinal cells and explicit A/B values remain decisive even when date labels coincide.
+        open.tap()
+        let start = app.buttons["start-fade-comparison"]
+        XCTAssertTrue(start.waitForExistence(timeout: 5))
+        XCTAssertFalse(start.isEnabled, "Zero choices cannot compare")
+        if let video = cells.allElementsBoundByIndex.first(where: { $0.label.hasPrefix("Video,") && $0.isHittable }) {
+            XCTAssertFalse(video.isEnabled, "Video is explicitly unavailable for still comparison")
+            video.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+            XCTAssertFalse(start.isEnabled); XCTAssertFalse(video.isSelected, "No videos in still comparison")
+        }
+        first.tap()
+        XCTAssertTrue(first.isSelected)
+        requireValue(first,"Photo A")
+        XCTAssertFalse(start.isEnabled, "One photo cannot compare")
+        first.tap()
+        XCTAssertFalse(first.isSelected, "Tapping A again deselects; cannot select same photo twice")
+        first.tap(); second.tap()
+        XCTAssertTrue(start.isEnabled)
+        XCTAssertTrue(first.isSelected && second.isSelected)
+        requireValue(first,"Photo A"); requireValue(second,"Photo B")
+        third.tap()
+        XCTAssertFalse(third.isSelected, "Exactly two photos, no implicit replacement")
+        XCTAssertTrue(first.isSelected && second.isSelected)
+        requireValue(first,"Photo A"); requireValue(second,"Photo B")
+        start.tap()
+        let stage = app.descendants(matching: .any)["hold-fade"].firstMatch
+        XCTAssertTrue(stage.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["comparison-toggle"].waitForExistence(timeout: 10))
+        XCTAssertFalse(app.buttons["delete"].exists, "Comparison has no destructive review actions")
+        XCTAssertFalse(app.buttons["bulk-keep"].exists)
+        XCTAssertFalse(app.buttons["transform-media-copy"].exists)
+        return (originalQueue,entryA,entryB)
+    }
+
+    @MainActor
+    private func requireValue(_ element: XCUIElement, _ expected: String, timeout: Double = 5) {
+        let predicate = NSPredicate(format: "value == %@", expected)
+        let wait = XCTNSPredicateExpectation(predicate: predicate, object: element)
+        XCTAssertEqual(XCTWaiter.wait(for: [wait], timeout: timeout), .completed, "Expected \(expected), got \(String(describing: element.value))")
+    }
+
+    @MainActor
+    func testGalleryComparisonSelectionHoldAndCancelPreserveReview() throws {
+        try requireFixture(); continueAfterFailure = false
+        let app = XCUIApplication(); app.launch()
+        let (queue, a, b) = try openPair(app)
+        let stage = app.descendants(matching: .any)["hold-fade"].firstMatch
+        // The native alternative is reachable without a long press/precise touch.
+        requireValue(stage,"A")
+        app.buttons["comparison-toggle"].tap(); requireValue(stage,"B")
+        app.buttons["comparison-toggle"].tap(); requireValue(stage,"A")
+        let stageFrame = stage.frame
+        stage.press(forDuration: 0.4)
+        requireValue(stage,"A") // XCTest press returns after lift: mid-touch verified manually, not inferred.
+        XCTAssertEqual(stage.frame, stageFrame, "A and B use stable stage geometry")
+        app.buttons["comparison-stage-swap"].tap(); requireValue(stage,"A")
+        // Backgrounding clears transient full reveal and restores same view.
+        app.buttons["comparison-toggle"].tap(); requireValue(stage,"B")
+        XCUIDevice.shared.press(.home); app.activate(); requireValue(stage,"A")
+        app.buttons["comparison-close"].tap()
+        XCTAssertTrue(app.scrollViews["photo-grid"].waitForExistence(timeout: 8))
+        let cells = app.descendants(matching: .any).matching(identifier: "grid-item")
+        XCTAssertTrue(cells.matching(NSPredicate(format:"label == %@",a)).firstMatch.exists)
+        XCTAssertTrue(cells.matching(NSPredicate(format:"label == %@",b)).firstMatch.exists)
+        XCTAssertFalse(app.buttons["start-fade-comparison"].exists)
+        // Re-enter picker, select only A, then cancel and navigate back to Review.
+        // The Review dock is deliberately hidden while picking, so use visible Cancel.
+        app.buttons["open-fade-comparison"].tap()
+        XCTAssertFalse(app.buttons["start-fade-comparison"].isEnabled)
+        let photo = cells.matching(NSPredicate(format: "label BEGINSWITH 'Photo,'")).firstMatch
+        photo.tap(); requireValue(photo,"Photo A")
+        app.buttons["Cancel"].tap()
+        XCTAssertFalse(app.buttons["start-fade-comparison"].exists)
+        app.buttons["Back to review"].tap()
+        XCTAssertTrue(app.buttons["queue"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["start-fade-comparison"].exists)
+        XCTAssertFalse(app.buttons["comparison-export"].exists)
+        XCTAssertEqual(app.buttons["queue"].value as? String,queue,"No queue changes without review action")
+        app.buttons["open-grid"].tap()
+        app.buttons["open-fade-comparison"].tap()
+        XCTAssertFalse(app.buttons["start-fade-comparison"].isEnabled)
+        XCTAssertFalse(cells.matching(NSPredicate(format: "label BEGINSWITH 'Photo,'")).firstMatch.isSelected)
+        app.buttons["Cancel"].tap()
+    }
+
+    @MainActor
+    func testGalleryComparisonExportsOneSilentCopyAndReturnsToReview() throws {
+        try requireFixture(); continueAfterFailure = false
+        let app = XCUIApplication(); app.launch()
+        let (queue, a, b) = try openPair(app)
+        let export = app.buttons["comparison-export"]
+        XCTAssertTrue(export.waitForExistence(timeout: 5) && export.isEnabled)
+        // Compare controls remain inline; no extra pop-up/sheet for slider controls.
+        app.buttons["comparison-options"].tap()
+        for id in ["comparison-a-hold","comparison-fade-to-blend","comparison-blend-opacity","comparison-mid-hold","comparison-fade-to-full","comparison-final-hold","comparison-fade-back"] {
+            XCTAssertTrue(app.sliders[id].waitForExistence(timeout: 5),"Missing phase slider: \(id)")
+        }
+        if app.buttons["comparison-options"].exists && app.sliders["comparison-a-hold"].exists {
+            app.buttons["comparison-options"].tap()
+        }
+        export.tap()
+        let status = app.descendants(matching: .any)["comparison-status"].firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 10))
+        // Use the stable receipt's exact confirmed-save wording, not merely progress disappearance.
+        let saved = NSPredicate(format: "label CONTAINS[c] %@", "saved")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: saved, object: status)],timeout:60), .completed, status.label)
+        app.buttons["comparison-close"].tap()
+        XCTAssertTrue(app.scrollViews["photo-grid"].waitForExistence(timeout: 10))
+        let cells = app.descendants(matching: .any).matching(identifier: "grid-item")
+        XCTAssertTrue(cells.matching(NSPredicate(format:"label == %@",a)).firstMatch.exists)
+        XCTAssertTrue(cells.matching(NSPredicate(format:"label == %@",b)).firstMatch.exists)
+        app.buttons["Back to review"].tap()
+        XCTAssertTrue(app.buttons["queue"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons["queue"].value as? String,queue)
+    }
+}

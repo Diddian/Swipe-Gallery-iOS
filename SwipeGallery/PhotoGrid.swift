@@ -11,6 +11,9 @@ struct PhotoGrid: View {
     @Binding var scrollAnchor: String?
     let motion: Namespace.ID?
     let matchedAssetID: String?
+    // Comparison is an ordered, tap-only selection; never enter bulk drag mode.
+    var allowsDragSelection = true
+    var comparisonSelection: [String]? = nil
 
     @Environment(\.isEnabled) private var isEnabled
     private let columns = Array(repeating: GridItem(.flexible(minimum: 1), spacing: 0), count: GalleryDragGrid.columnCount)
@@ -26,7 +29,7 @@ struct PhotoGrid: View {
                 .scrollTargetLayout()
                 .background {
                     GallerySelectionPan(sourceID: ObjectIdentifier(library), itemCount: library.count,
-                                        selection: selection, enabled: selection != nil && isEnabled) { event in
+                                        selection: selection, enabled: selection != nil && isEnabled && allowsDragSelection) { event in
                         dragSelection(event.map { library.object(at: $0).localIdentifier }, ObjectIdentifier(library))
                     }
                     .allowsHitTesting(false)
@@ -46,6 +49,8 @@ struct PhotoGrid: View {
         let decision = decisions[id]
         let selected = selection?.contains(id) == true
         let video = asset.mediaType == .video
+        let comparisonIndex = comparisonSelection?.firstIndex(of: id)
+        let comparisonUnavailable = comparisonSelection != nil && asset.mediaType != .image
 
         return ZStack {
             AssetThumbnail(asset: asset, edge: 320, download: true)
@@ -75,7 +80,15 @@ struct PhotoGrid: View {
                 }
             }
             .overlay(alignment: .topTrailing) {
-                if selection != nil {
+                if let comparisonIndex {
+                    Text(comparisonIndex == 0 ? "A" : "B")
+                        .font(.headline.weight(.bold))
+                        .foregroundStyle(.white)
+                        .padding(7)
+                        .background(GalleryTheme.mediaPlate.opacity(0.9), in: Circle())
+                        .padding(4)
+                        .allowsHitTesting(false)
+                } else if selection != nil && !comparisonUnavailable {
                     Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                         .font(.title3.weight(.semibold))
                         .foregroundStyle(selected ? GalleryTheme.keep : .white)
@@ -85,9 +98,11 @@ struct PhotoGrid: View {
                         .allowsHitTesting(false)
                 }
             }
+            .opacity(comparisonUnavailable ? 0.45 : 1)
             .clipped()
             .contentShape(Rectangle())
             .gesture(LongPressGesture(minimumDuration: 0.4).exclusively(before: TapGesture()).onEnded { result in
+                guard !comparisonUnavailable else { return }
                 switch result {
                 case .first: select(asset)
                 case .second: activate(asset)
@@ -96,10 +111,11 @@ struct PhotoGrid: View {
             .accessibilityElement(children: .ignore)
             .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
             .accessibilityLabel("\(video ? "Video" : "Photo"), \(asset.creationLabel)")
-            .accessibilityValue(selection == nil ? "" : (decision?.label ?? ""))
+            .accessibilityValue(comparisonSelection != nil ? (comparisonIndex.map { $0 == 0 ? "Photo A" : "Photo B" } ?? (comparisonUnavailable ? "Unavailable for photo comparison" : "Not selected")) : (selection == nil ? "" : (decision?.label ?? "")))
             .accessibilityIdentifier("grid-item")
-            .accessibilityAction { activate(asset) }
-            .accessibilityAction(named: Text("Toggle selection")) { select(asset) }
+            .accessibilityAction { if !comparisonUnavailable { activate(asset) } }
+            .accessibilityAction(named: Text("Toggle selection")) { if !comparisonUnavailable { select(asset) } }
+            .disabled(comparisonUnavailable)
     }
 
     private func badge(_ symbol: String) -> some View {

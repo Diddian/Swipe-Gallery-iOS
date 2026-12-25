@@ -2,6 +2,7 @@ import Photos
 import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
+import UIKit
 
 // Local, bounded diagnostic breadcrumbs. Never include a filename, photo ID,
 // GPS metadata, image, account detail or raw error description.
@@ -73,7 +74,7 @@ struct GalleryView: View {
     @State private var didNudge = false
     @State private var practiceRating = 0
 
-    private enum Route { case review, grid, card, kept }
+    private enum Route: Equatable { case review, grid, card, kept }
     private enum InlineMode {
         case transform(ReviewMediaEditRequest)
         case bestShot(BestShotSource)
@@ -156,6 +157,7 @@ struct GalleryView: View {
             GalleryNavigationItem(title: "Review", symbol: "rectangle.stack.fill",
                                   identifier: "Back to review", selected: route == .review) {
                 guard route != .review else { return }
+                cancelFade()
                 animate { selectionPreview.invalidate(); selection = nil; route = .review }
             }
             GalleryNavigationItem(title: "Gallery", symbol: "square.grid.2x2.fill",
@@ -254,7 +256,9 @@ struct GalleryView: View {
                           activate: { asset in if fadePicking { pickFadeAsset(asset) } else { activateGridItem(asset) } },
                           select: { asset in if fadePicking { pickFadeAsset(asset) } else { selectGridItem(asset) } },
                           dragSelection: { event, source in if !fadePicking { handleDraggedGridSelection(event, source: source) } }, scrollAnchor: $scrollAnchor,
-                          motion: reduceMotion ? nil : mediaMotion, matchedAssetID: matchedAssetID)
+                          motion: reduceMotion ? nil : mediaMotion, matchedAssetID: matchedAssetID,
+                          allowsDragSelection: !fadePicking,
+                          comparisonSelection: fadePicking ? fadeAssets.map(\.localIdentifier) : nil)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .disabled(store.working)
             } else if let asset = displayedAsset {
@@ -267,10 +271,13 @@ struct GalleryView: View {
                 emptyState
             }
 
-            if fadePicking {
-                Button("Compare A and B") { fadePresented = true }
+            if fadePicking && route == .grid {
+                Button("Compare A and B") {
+                    guard fadeAssets.count == 2, !store.working else { return }
+                    fadePresented = true
+                }
                     .buttonStyle(.borderedProminent)
-                    .disabled(fadeAssets.count != 2)
+                    .disabled(fadeAssets.count != 2 || store.working)
                     .accessibilityIdentifier("start-fade-comparison")
             } else if showsActions {
                 footer
@@ -464,6 +471,9 @@ struct GalleryView: View {
             comparison.removeAll { !visible.contains($0.localIdentifier) }
             if comparison.count < 2 { comparison = [] }
         }
+        .onChange(of: route) { _, destination in
+            if destination != .grid && fadePicking { cancelFade() }
+        }
         .onChange(of: store.library) { _, _ in selectionPreview.invalidate(); reconcileLibrary() }
         .onChange(of: store.working) { _, working in if working { selectionPreview.invalidate() } }
         .onChange(of: store.canRead) { _, allowed in
@@ -634,6 +644,7 @@ struct GalleryView: View {
                     headerTextButton("Cancel", action: cancelFade)
                 } else if selection == nil {
                     Button {
+                        selectionPreview.invalidate()
                         fadeAssets = []
                         fadePicking = true
                     } label: {
@@ -642,6 +653,7 @@ struct GalleryView: View {
                     }
                     .accessibilityLabel("Blend photos")
                     .accessibilityIdentifier("open-fade-comparison")
+                    .disabled(store.working || !store.canRead || store.library?.count == 0)
                     headerTextButton("Select") { animate { selectionPreview.invalidate(); selection = [] } }
                         .disabled(store.library?.count == 0)
                 } else {
@@ -1506,6 +1518,14 @@ struct GalleryView: View {
             endCrop("access lost")
             panel = .none
         } else if route == .grid {
+            if fadePicking {
+                let selectedIDs = fadeAssets.map(\.localIdentifier)
+                let current = Dictionary(uniqueKeysWithValues: store.assets(for: selectedIDs).map { ($0.localIdentifier, $0) })
+                // Never reorder the user's picks according to library fetch order.
+                let refreshed = selectedIDs.compactMap { current[$0] }.filter { $0.mediaType == .image }
+                if refreshed.count != fadeAssets.count && fadePresented { cancelFade() }
+                else { fadeAssets = refreshed }
+            }
             reconcileGridSelection()
         } else if route == .kept, !store.working {
             refreshKeptCurrent()
@@ -1705,10 +1725,20 @@ private struct GallerySheetView: View {
 
 private struct FadeBlendIcon: Shape {
     func path(in rect: CGRect) -> Path {
+        // Photo frame with a circular blend aperture and progressively smaller
+        // dots: distinct from the existing Copy/stack and crop symbols.
+        let s = min(rect.width, rect.height)
+        let x = rect.midX - s / 2, y = rect.midY - s / 2
         var path = Path()
-        let d = min(rect.width, rect.height) * 0.65
-        path.addEllipse(in: CGRect(x: rect.minX + 1, y: rect.midY - d / 2, width: d, height: d))
-        path.addEllipse(in: CGRect(x: rect.maxX - d - 1, y: rect.midY - d / 2, width: d, height: d))
+        path.addRoundedRect(in: CGRect(x: x + s * 0.10, y: y + s * 0.13,
+                                      width: s * 0.80, height: s * 0.69),
+                            cornerSize: CGSize(width: s * 0.12, height: s * 0.12))
+        path.addEllipse(in: CGRect(x: x + s * 0.30, y: y + s * 0.22,
+                                  width: s * 0.40, height: s * 0.40))
+        for (index, d) in ([0.065, 0.045, 0.025] as [CGFloat]).enumerated() {
+            path.addEllipse(in: CGRect(x: x + s * (0.32 + CGFloat(index) * 0.14),
+                                      y: y + s * 0.69, width: s * d, height: s * d))
+        }
         return path
     }
 }
@@ -1719,73 +1749,537 @@ private struct FadeComparisonScreen: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @AppStorage("fadeComparisonDemoSeen") private var demoSeen = false
     @State private var a: UIImage?
     @State private var b: UIImage?
+    @State private var loadID = UUID()
     @State private var failed = false
-    @State private var demo = false
-    @GestureState private var held = false
+    @State private var held = false
     @State private var accessibleOverlay = false
+    @State private var previewStart: Date?
+    @State private var settings = ComparisonTimeline.Settings()
+    @State private var showOptions = false
+    @State private var zoomReset = UUID()
+    @State private var exportTask: Task<Void, Never>?
+    @State private var exportID: UUID?
+    @State private var visible = true
+    @State private var progress = 0.0
+    @State private var pendingVideo: URL?
+    @State private var saving = false
+    @State private var status: String?
+    @State private var saved = false
+    // Survives scene dismissal and relaunch if Photos import was interrupted.
+    @AppStorage("comparisonPhotoImportUnconfirmed") private var uncertainSave = false
+    private var ready: Bool { a != nil && b != nil && !failed }
+    private var busy: Bool { exportTask != nil || saving }
 
     var body: some View {
         ZStack {
-            Color.black.ignoresSafeArea()
-            GeometryReader { geometry in
-                ZStack {
-                    if let a {
-                        Image(uiImage: a).resizable().scaledToFit()
-                    }
-                    if let b {
-                        Image(uiImage: b).resizable().scaledToFit()
-                            .opacity(scenePhase == .active && (held || demo || accessibleOverlay) ? 1 : 0)
-                    }
-                }
-                .frame(width: geometry.size.width, height: geometry.size.height)
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.35), value: held || demo || accessibleOverlay)
-            }
-            if failed {
-                Text("Unable to load both photos.").foregroundStyle(.white)
-            } else if a == nil || b == nil {
-                ProgressView().tint(.white)
-            }
-            VStack {
-                HStack {
-                    Spacer()
-                    Button("Done") { dismiss() }.padding(16)
-                }
-                Spacer()
-                if a != nil && b != nil {
-                    FadeBlendIcon().stroke(lineWidth: 2)
-                        .frame(width: 28, height: 28)
-                        .frame(width: 64, height: 64)
-                        .background(.white.opacity(0.18), in: Circle())
-                        .contentShape(Circle())
-                        .gesture(DragGesture(minimumDistance: 0).updating($held) { _, state, _ in state = true })
-                        .accessibilityLabel("Hold to blend photos")
-                        .accessibilityAddTraits(.isButton)
-                        .accessibilityAction { accessibleOverlay.toggle() }
+            GalleryTheme.canvas.ignoresSafeArea()
+            if let a, let b, !failed {
+                TimelineView(.animation(paused: previewStart == nil)) { context in
+                    let opacity = displayedOpacity(at: context.date)
+                    FadeComparisonCanvas(a: a, b: b, opacity: opacity,
+                                         animated: previewStart == nil && !reduceMotion,
+                                         enableHold: !busy && previewStart == nil && scenePhase == .active,
+                                         reset: zoomReset,
+                                         onHold: { value in
+                                             if value { accessibleOverlay = false }
+                                             held = value
+                                         })
+                        .ignoresSafeArea()
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel("Photo comparison")
+                        .accessibilityValue(opacity > 0.99 ? "B" : opacity < 0.01 ? "A" : "Blend")
+                        .accessibilityHint("Hold to see B. Use Compare button as an alternative.")
                         .accessibilityIdentifier("hold-fade")
-                    Text("Hold to blend").font(.caption).padding(.bottom, 12)
+                        .accessibilityAction(named: Text("Toggle comparison")) { toggleComparison() }
+                }
+            } else if failed {
+                VStack(spacing: 12) {
+                    Image(systemName: "photo.badge.exclamationmark").font(.largeTitle)
+                    Text("Couldn't load both photos.").font(.headline)
+                    Text("An original may be unavailable or still in iCloud.")
+                        .font(.footnote).foregroundStyle(GalleryTheme.secondary)
+                    Button("Retry") { loadID = UUID() }.buttonStyle(.bordered)
+                        .accessibilityIdentifier("comparison-retry-load")
+                }
+                .padding()
+            } else {
+                ProgressView("Loading photos…").tint(GalleryTheme.ink)
+                    .accessibilityIdentifier("comparison-loading")
+            }
+
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Spacer(minLength: 0)
+                    if ready {
+                        Text(previewStart != nil ? "Preview" : held || accessibleOverlay ? "B" : "A")
+                            .font(.headline.monospaced())
+                            .frame(minWidth: 44, minHeight: 44)
+                            .galleryGlass(in: Capsule())
+                            .accessibilityHidden(true)
+                    }
+                    Spacer(minLength: 0)
+                }
+                .overlay(alignment: .leading) {
+                    control("Close comparison", icon: "xmark", identifier: "comparison-close") {
+                        dismiss()
+                    }
+                    .disabled(busy)
+                }
+                .overlay(alignment: .trailing) {
+                    if ready {
+                        HStack(spacing: 8) {
+                            control("Reset zoom", icon: "arrow.up.left.and.arrow.down.right", identifier: "comparison-reset-zoom") {
+                                zoomReset = UUID()
+                            }
+                            control("Swap A and B", icon: "arrow.left.arrow.right", identifier: "comparison-stage-swap") {
+                                let previousA = a
+                                a = b; b = previousA
+                                stopPreview(); zoomReset = UUID(); discardTemp(); if !uncertainSave { status = nil }
+                            }
+                            .disabled(busy)
+                        }
+                    }
+                }
+                .frame(minHeight: 44)
+                .padding(.horizontal, 12).padding(.top, 8)
+                Spacer(minLength: 0)
+                if ready {
+                    bottomControls
+                        .padding(.horizontal, 12).padding(.bottom, 8)
                 }
             }
-            .foregroundStyle(.white)
         }
-        .task {
-            a = await PhotosMedia.image(first, edge: 2400, download: true)
-            b = await PhotosMedia.image(second, edge: 2400, download: true)
-            guard !Task.isCancelled else { return }
+        .foregroundStyle(GalleryTheme.ink)
+        .preferredColorScheme(.dark)
+        .task(id: loadID) {
+            let ticket = loadID
+            failed = false; a = nil; b = nil
+            let firstImage = await PhotosMedia.image(first, edge: 2048, download: true)
+            guard !Task.isCancelled, loadID == ticket else { return }
+            let secondImage = await PhotosMedia.image(second, edge: 2048, download: true)
+            guard !Task.isCancelled, loadID == ticket else { return }
+            a = firstImage; b = secondImage
             failed = a == nil || b == nil
-            guard !failed, !demoSeen, scenePhase == .active else { return }
-            demoSeen = true
-            guard !reduceMotion else { return }
-            try? await Task.sleep(for: .milliseconds(500))
-            guard !Task.isCancelled, scenePhase == .active else { return }
-            demo = true
-            try? await Task.sleep(for: .milliseconds(700))
-            demo = false
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase != .active { demo = false; accessibleOverlay = false }
+            if phase != .active { stopPreview() }
         }
+        .onChange(of: settings) { _, _ in
+            discardTemp(); if !uncertainSave { status = nil }
+            if previewStart != nil { previewStart = .now }
+        }
+        .onAppear { visible = true }
+        .onDisappear {
+            visible = false
+            stopPreview()
+            if !saving { exportTask?.cancel(); discardTemp() }
+        }
+    }
+
+    private func displayedOpacity(at date: Date) -> Double {
+        guard scenePhase == .active else { return 0 }
+        if let previewStart {
+            let timeline = ComparisonTimeline(settings: settings)
+            let elapsed = max(0, date.timeIntervalSince(previewStart))
+            let frame = Int(elapsed * Double(timeline.framesPerSecond)) % max(1, timeline.frameCount)
+            return timeline.opacity(atFrame: frame)
+        }
+        return held || accessibleOverlay ? 1 : 0
+    }
+
+    private var bottomControls: some View {
+        VStack(spacing: 10) {
+            if uncertainSave && !busy {
+                Text("Previous save status unconfirmed. Check Photos before exporting again.")
+                    .font(.footnote.weight(.medium))
+                    .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("comparison-status")
+                Button("I checked Photos") {
+                    uncertainSave = false
+                    discardTemp()
+                    status = "Ready to export again if needed."
+                }
+                .buttonStyle(.bordered)
+                .accessibilityIdentifier("comparison-acknowledge-save")
+            } else if let status {
+                Text(status)
+                    .font(.footnote.weight(.medium))
+                    .multilineTextAlignment(.center)
+                    .accessibilityIdentifier("comparison-status")
+            }
+            if busy {
+                HStack(spacing: 12) {
+                    if saving {
+                        ProgressView()
+                    } else {
+                        ProgressView(value: progress)
+                    }
+                    Text(saving ? "Saving to Photos…" : "Creating video… \(Int(progress * 100))%")
+                        .font(.caption.monospacedDigit())
+                    if !saving {
+                        Button("Cancel") { exportTask?.cancel() }
+                            .buttonStyle(.bordered)
+                            .accessibilityIdentifier("comparison-cancel-export")
+                    }
+                }
+            } else if showOptions {
+                ScrollView {
+                    exportOptions
+                }
+                .frame(maxHeight: 300)
+            }
+            HStack(spacing: 6) {
+                Button { toggleComparison() } label: {
+                    bottomLabel(accessibleOverlay ? "Show A" : "Compare", icon: "circle.lefthalf.filled")
+                }
+                .accessibilityIdentifier("comparison-toggle")
+                .disabled(busy || previewStart != nil)
+                Button { togglePreview() } label: {
+                    bottomLabel(previewStart == nil ? "Preview" : "Stop",
+                                icon: previewStart == nil ? "play.fill" : "stop.fill")
+                }
+                .accessibilityIdentifier("comparison-preview")
+                .disabled(busy)
+                Button {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
+                        showOptions.toggle()
+                    }
+                } label: {
+                    bottomLabel("Video", icon: "slider.horizontal.3")
+                }
+                .accessibilityIdentifier("comparison-options")
+                .disabled(busy)
+                Button { beginExport() } label: {
+                    bottomLabel(pendingVideo == nil ? "Save video" : "Retry save", icon: "square.and.arrow.down")
+                }
+                .accessibilityIdentifier("comparison-export")
+                .disabled(busy || saved || uncertainSave)
+            }
+            .buttonStyle(.plain)
+            .padding(6)
+            .galleryGlass(in: RoundedRectangle(cornerRadius: 24))
+            if !showOptions && !busy {
+                Text("Hold photo to compare · Pinch to zoom")
+                    .font(.caption).foregroundStyle(GalleryTheme.secondary)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(8)
+        .background {
+            if showOptions || busy || status != nil || uncertainSave {
+                RoundedRectangle(cornerRadius: 20).fill(GalleryTheme.canvas)
+            }
+        }
+    }
+
+    private var exportOptions: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("Video timing").font(.subheadline.weight(.semibold))
+            Text("A → Blend → B → Loop")
+                .font(.caption).foregroundStyle(GalleryTheme.secondary)
+            timingSlider("A hold", value: $settings.baseHold, range: 0...30, step: 0.1, id: "comparison-a-hold")
+            timingSlider("Fade to blend", value: $settings.fadeToBlend, range: (1.0 / 30)...2, step: 1.0 / 30, id: "comparison-fade-to-blend")
+            HStack {
+                Text("Blend opacity").frame(width: 92, alignment: .leading)
+                Slider(value: $settings.blendOpacity, in: 0.4...0.6, step: 0.01)
+                    .accessibilityLabel("Blend opacity")
+                    .accessibilityIdentifier("comparison-blend-opacity")
+                Text("\(Int((settings.blendOpacity * 100).rounded()))%")
+                    .monospacedDigit().frame(minWidth: 46, alignment: .trailing)
+            }
+            .font(.footnote)
+            timingSlider("Blend hold", value: $settings.blendHold, range: 0...30, step: 0.1, id: "comparison-mid-hold")
+            timingSlider("Fade to B", value: $settings.fadeToFull, range: (1.0 / 30)...2, step: 1.0 / 30, id: "comparison-fade-to-full")
+            timingSlider("B hold", value: $settings.fullHold, range: 0...30, step: 0.1, id: "comparison-final-hold")
+            timingSlider("Fade to A", value: $settings.fadeBack, range: (1.0 / 30)...2, step: 1.0 / 30, id: "comparison-fade-back")
+            HStack {
+                Text("Silent video · New item only")
+                    .font(.caption).foregroundStyle(GalleryTheme.secondary)
+                Spacer()
+                Button("Reset") { settings = .init() }
+                    .font(.footnote.weight(.medium))
+                    .frame(minHeight: 44)
+                    .accessibilityIdentifier("comparison-reset-timing")
+            }
+        }
+        .padding(.horizontal, 6)
+    }
+
+    private func timingSlider(_ label: String, value: Binding<Double>, range: ClosedRange<Double>,
+                              step: Double, id: String) -> some View {
+        HStack {
+            Text(label).frame(width: 92, alignment: .leading)
+            Slider(value: value, in: range, step: step)
+                .accessibilityLabel(label)
+                .accessibilityIdentifier(id)
+            Text("\(value.wrappedValue.formatted(.number.precision(.fractionLength(2)))) s")
+                .monospacedDigit().frame(minWidth: 46, alignment: .trailing)
+        }
+        .font(.footnote)
+    }
+
+    private func control(_ title: String, icon: String, identifier: String,
+                         action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Image(systemName: icon).font(.body.weight(.semibold))
+                .frame(width: 44, height: 44)
+                .galleryGlass(in: Circle(), interactive: true)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityIdentifier(identifier)
+    }
+
+    private func bottomLabel(_ title: String, icon: String) -> some View {
+        VStack(spacing: 4) {
+            Image(systemName: icon).font(.body.weight(.semibold)).accessibilityHidden(true)
+            Text(title).font(.caption2.weight(.medium)).lineLimit(1).minimumScaleFactor(0.75)
+        }
+        .frame(minWidth: 44, maxWidth: .infinity, minHeight: 48)
+        .contentShape(Rectangle())
+    }
+
+    private func toggleComparison() {
+        guard !busy, previewStart == nil, ready else { return }
+        held = false
+        accessibleOverlay.toggle()
+    }
+
+    private func togglePreview() {
+        held = false; accessibleOverlay = false
+        previewStart = previewStart == nil ? .now : nil
+    }
+
+    private func stopPreview() {
+        held = false; accessibleOverlay = false; previewStart = nil
+    }
+
+    private func beginExport() {
+        guard !busy, !saved, !uncertainSave, let a, let b else { return }
+        stopPreview(); status = nil; progress = 0
+        let timing = settings
+        let jobID = UUID(); exportID = jobID
+        exportTask = Task { @MainActor in
+            var beganPhotosTransaction = false
+            defer {
+                exportTask = nil; exportID = nil
+                if !visible { discardTemp() }
+            }
+            do {
+                let url: URL
+                if let pendingVideo {
+                    url = pendingVideo
+                } else {
+                    url = try await PhotoComparisonExporter.export(a: a, b: b, settings: timing) { fraction in
+                        Task { @MainActor in
+                            if exportID == jobID { progress = min(1, max(progress, fraction)) }
+                        }
+                    }
+                    pendingVideo = url
+                }
+                try Task.checkCancellation()
+                let permission = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
+                try Task.checkCancellation()
+                guard permission == .authorized || permission == .limited else {
+                    status = "Allow adding photos in Settings, then retry saving the video."
+                    return
+                }
+                // After this atomic Photos transaction begins, cancellation
+                // cannot promise undo; only rendering is cancellable.
+                beganPhotosTransaction = true
+                uncertainSave = true
+                saving = true
+                defer { saving = false }
+                try await PHPhotoLibrary.shared().performChanges {
+                    let request = PHAssetCreationRequest.forAsset()
+                    request.addResource(with: .video, fileURL: url, options: nil)
+                }
+                uncertainSave = false
+                discardTemp()
+                status = "Video saved to Photos."
+                saved = true
+            } catch {
+                if Task.isCancelled && !beganPhotosTransaction {
+                    discardTemp()
+                    status = "Cancelled. Nothing was saved."
+                } else if Task.isCancelled && beganPhotosTransaction {
+                    status = "Save status unconfirmed. Check Photos before exporting again."
+                    uncertainSave = true
+                } else {
+                    if beganPhotosTransaction { uncertainSave = false }
+                    status = pendingVideo == nil ? "Couldn't create the video. Try again."
+                        : "Photos couldn't save the video. Retry without recreating it."
+                }
+                GalleryDiagnostics.record("comparison export failed")
+            }
+        }
+    }
+
+    private func discardTemp() {
+        if let url = pendingVideo { try? FileManager.default.removeItem(at: url) }
+        pendingVideo = nil
+        saved = false
+    }
+}
+
+/// One opaque A-defined canvas; both layers share one native zoom/pan transform.
+/// No loading, review mutation, permissions or export ownership in this view.
+private struct FadeComparisonCanvas: UIViewRepresentable {
+    let a: UIImage
+    let b: UIImage
+    let opacity: Double
+    let animated: Bool
+    let enableHold: Bool
+    let reset: UUID
+    let onHold: (Bool) -> Void
+
+    func makeUIView(context: Context) -> FadeComparisonScrollView { FadeComparisonScrollView(frame: .zero) }
+
+    func updateUIView(_ view: FadeComparisonScrollView, context: Context) {
+        view.onHold = onHold
+        view.configure(a: a, b: b, canvasSize: PhotoComparisonExporter.canvasSize(for: a),
+                       opacity: CGFloat(opacity), animated: animated, enableHold: enableHold, reset: reset)
+    }
+
+    static func dismantleUIView(_ view: FadeComparisonScrollView, coordinator: ()) {
+        view.onHold = nil
+    }
+}
+
+private final class FadeComparisonScrollView: UIScrollView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
+    private let canvas = UIView()
+    private let aLayer = UIImageView()
+    private let bLayer = UIImageView()
+    private let matte = UIColor(red: 0.080, green: 0.080, blue: 0.084, alpha: 1)
+    private var resetToken: UUID?
+    private var aspect: CGFloat = 1
+    private var fittedViewport = CGSize.zero
+    private var presentedOpacity: CGFloat = 0
+    private var held = false
+    var onHold: ((Bool) -> Void)?
+
+    private lazy var holdRecognizer: UILongPressGestureRecognizer = {
+        let recognizer = UILongPressGestureRecognizer(target: self, action: #selector(holdChanged(_:)))
+        recognizer.minimumPressDuration = 0
+        recognizer.allowableMovement = 8
+        recognizer.cancelsTouchesInView = false
+        recognizer.delegate = self
+        return recognizer
+    }()
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = matte
+        delegate = self
+        minimumZoomScale = 1; maximumZoomScale = 5
+        bouncesZoom = true
+        showsHorizontalScrollIndicator = false; showsVerticalScrollIndicator = false
+        contentInsetAdjustmentBehavior = .never
+        delaysContentTouches = false
+        canvas.backgroundColor = matte
+        for layer in [aLayer, bLayer] {
+            layer.backgroundColor = matte
+            layer.contentMode = .scaleAspectFit
+            layer.clipsToBounds = true
+            canvas.addSubview(layer)
+        }
+        bLayer.alpha = 0
+        addSubview(canvas)
+        addGestureRecognizer(holdRecognizer)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    func configure(a: UIImage, b: UIImage, canvasSize: CGSize, opacity: CGFloat,
+                   animated: Bool, enableHold: Bool, reset: UUID) {
+        let newPair = aLayer.image !== a || bLayer.image !== b
+        if newPair {
+            aLayer.image = a; bLayer.image = b
+            aspect = max(0.001, canvasSize.width / max(canvasSize.height, 1))
+            fittedViewport = .zero
+        }
+        if newPair || resetToken != reset {
+            resetToken = reset
+            setZoomScale(1, animated: false)
+            fittedViewport = .zero
+            setNeedsLayout()
+        }
+        if holdRecognizer.isEnabled != enableHold {
+            // SwiftUI owns the visible held flag; suppress reentrant callbacks
+            // during updateUIView as that state is already reset by its owner.
+            let callback = onHold
+            onHold = nil
+            holdRecognizer.isEnabled = enableHold
+            if !enableHold { held = false }
+            onHold = callback
+        }
+        guard abs(presentedOpacity - opacity) > 0.0001 else { return }
+        presentedOpacity = opacity
+        if animated {
+            UIView.animate(withDuration: 0.13, delay: 0,
+                           options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
+                self.bLayer.alpha = opacity
+            }
+        } else {
+            bLayer.layer.removeAllAnimations()
+            bLayer.alpha = opacity
+        }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        if fittedViewport != bounds.size {
+            let oldZoom = zoomScale
+            if oldZoom != 1 { setZoomScale(1, animated: false) }
+            let width = min(bounds.width, bounds.height * aspect)
+            let height = width / aspect
+            canvas.frame = CGRect(x: 0, y: 0, width: width, height: height)
+            aLayer.frame = canvas.bounds; bLayer.frame = canvas.bounds
+            contentSize = canvas.bounds.size
+            fittedViewport = bounds.size
+            if oldZoom != 1 { setZoomScale(oldZoom, animated: false) }
+        }
+        centerCanvas()
+    }
+
+    private func centerCanvas() {
+        let x = max(0, (bounds.width - contentSize.width) / 2)
+        let y = max(0, (bounds.height - contentSize.height) / 2)
+        let insets = UIEdgeInsets(top: y, left: x, bottom: y, right: x)
+        if contentInset != insets { contentInset = insets }
+        if zoomScale <= 1.001, !isDragging, !isZooming {
+            let centered = CGPoint(x: -x, y: -y)
+            if contentOffset != centered { setContentOffset(centered, animated: false) }
+        }
+    }
+
+    func viewForZooming(in scrollView: UIScrollView) -> UIView? { canvas }
+    func scrollViewDidZoom(_ scrollView: UIScrollView) { centerCanvas() }
+    func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) { setHeld(false) }
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { setHeld(false) }
+
+    @objc private func holdChanged(_ gesture: UILongPressGestureRecognizer) {
+        switch gesture.state {
+        case .began:
+            if pinchGestureRecognizer?.state != .began && pinchGestureRecognizer?.state != .changed {
+                setHeld(true)
+            }
+        case .ended, .cancelled, .failed:
+            setHeld(false)
+        default:
+            break
+        }
+    }
+
+    private func setHeld(_ value: Bool) {
+        if held != value { held = value; onHold?(value) }
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        true
     }
 }
