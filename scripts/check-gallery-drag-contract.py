@@ -14,7 +14,7 @@ gesture = read("SwipeGallery/GalleryDragSelection.swift")
 build = read("SwipeGallery.xcodeproj/project.pbxproj")
 entries = {
     "one pan for the ScrollView, not per thumbnail": "target.addGestureRecognizer(self.pan)" in gesture
-        and "GallerySelectionPan(sourceID:" in grid and "LibraryAssets(items: library)" in grid,
+        and "GallerySelectionPan(sourceID:" in grid and "GalleryMediaItems(count: source.count, sourceID: ObjectIdentifier(source)" in grid and "source.object(at: $0)" in grid and r"ForEach(items, id: \.localIdentifier)" in grid,
     "only enabled Select mode can update tiles": "enabled: selection != nil && isEnabled" in grid
         and "guard route == .grid, scenePhase == .active, !store.working" in app,
     "vertical scrolling fails the selection dependency before UIKit pan recognition":

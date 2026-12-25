@@ -3,6 +3,9 @@ import PhotosUI
 import SwiftUI
 import UniformTypeIdentifiers
 import UIKit
+#if DEBUG && targetEnvironment(simulator)
+import CryptoKit
+#endif
 
 // Local, bounded diagnostic breadcrumbs. Never include a filename, photo ID,
 // GPS metadata, image, account detail or raw error description.
@@ -45,6 +48,25 @@ enum GalleryDiagnostics {
         }
     }
 
+    #if DEBUG && targetEnvironment(simulator)
+    static var demoProofEnabled: Bool {
+        let env = ProcessInfo.processInfo.environment
+        return env["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] == "1" && env["SWIPE_GALLERY_TEST_DEMO_ISOLATION"] == "1"
+    }
+    static func clearDemoProof() {
+        guard demoProofEnabled, let target = file?.deletingLastPathComponent().appendingPathComponent("demo-isolation-receipt.json") else { return }
+        try? FileManager.default.removeItem(at: target)
+    }
+    static func writeDemoProof(_ gates: [String: Bool]) {
+        guard demoProofEnabled, let target = file?.deletingLastPathComponent().appendingPathComponent("demo-isolation-receipt.json"),
+              let data = try? JSONSerialization.data(withJSONObject: gates, options: [.sortedKeys]) else { return }
+        do {
+            try data.write(to: target, options: .atomic)
+            record(gates.values.allSatisfy { $0 } ? "demo.real-state.unchanged" : "demo.real-state.changed")
+        } catch { record("demo.real-state.proof-unavailable") }
+    }
+    #endif
+
     static func report() -> String {
         "Swipe Gallery diagnostic log v1\nLocal breadcrumbs, not an iOS crash stack.\nPersistence: \(storageOK ? "OK" : "unavailable")\n\n"
             + events.joined(separator: "\n")
@@ -67,13 +89,6 @@ struct GalleryView: View {
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openURL) private var openURL
-    @AppStorage(SwipeTourProgress.persistenceKey) private var finishedCoach = false
-    @State private var coachProgress = SwipeTourProgress()
-    @State private var coachNotice: GalleryPracticeNotice?
-    @State private var coachNudge: CGFloat = 0
-    @State private var didNudge = false
-    @State private var practiceRating = 0
-
     private enum Route: Equatable { case review, grid, card, kept }
     private enum InlineMode {
         case transform(ReviewMediaEditRequest)
@@ -110,6 +125,35 @@ struct GalleryView: View {
     @State private var rotationClockOrigin = ContinuousClock().now
     @State private var transformPreviewReady = false
     @State private var sheet: GallerySheet?
+    @State private var demoRequested = false
+    @State private var demoPresented = false
+    #if DEBUG && targetEnvironment(simulator)
+    private struct DemoIsolationFixtureState {
+        let store: GalleryStore.DemoSafetySnapshot
+        let route: Route
+        let selection: Set<String>?
+        let scrollAnchor: String?
+        let displayedFingerprint: String?
+        let keptResumeID: String?
+        let preferences: [String]
+    }
+    @State private var demoIsolationBefore: DemoIsolationFixtureState?
+    private func demoIsolationSnapshot() -> DemoIsolationFixtureState? {
+        guard GalleryDiagnostics.demoProofEnabled, let storeProof = store.demoSafetySnapshot() else { return nil }
+        let keys = [ComparisonPreferences.timingKey, ComparisonPreferences.skipConfirmationKey,
+                    MediaMetadataPreferences.storageKey, "comparisonPhotoImportUnconfirmed", SwipeTourProgress.persistenceKey]
+        // Compare persisted owner values, not AppStorage's registered defaults.
+        guard let domain = Bundle.main.bundleIdentifier else { return nil }
+        let persisted = UserDefaults.standard.persistentDomain(forName: domain) ?? [:]
+        let prefs = keys.map { key -> String in
+            guard let value = persisted[key] else { return "absent" }
+            guard let data = try? PropertyListSerialization.data(fromPropertyList: [value], format: .binary, options: 0) else { return "unavailable" }
+            return SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        }
+        return .init(store: storeProof, route: route, selection: selection, scrollAnchor: scrollAnchor,
+                     displayedFingerprint: displayedAsset?.fingerprint, keptResumeID: keptResumeID, preferences: prefs)
+    }
+    #endif
     @State private var deletionIntent: QueueDeletionIntent?
     @State private var matchedAssetID: String?
     @State private var reviewPresentation = ReviewPresentationReceipt()
@@ -209,23 +253,22 @@ struct GalleryView: View {
         return nil
     }
 
-    private var coachActive: Bool {
-        SwipeTourProgress.shouldPresent(hasFinished: finishedCoach) && route == .review && displayedAsset != nil && inlineMode == nil && sheet == nil
-    }
-
     var body: some View {
         completionContent
             .fullScreenCover(isPresented: $fadePresented, onDismiss: finishCloseFade) {
                 if fadePresentedAssets.count == 2 {
-                    FadeComparisonScreen(first: fadePresentedAssets[0], second: fadePresentedAssets[1],
+                    FadeComparisonScreen(first: .library(fadePresentedAssets[0]), second: .library(fadePresentedAssets[1]),
                                          onClose: requestCloseFade)
                 }
             }
-            .sheet(item: $sheet) { route in
+            .fullScreenCover(isPresented: $demoPresented, onDismiss: resumeAfterDemo) {
+                DemoGalleryView(onClose: { demoPresented = false })
+            }
+            .sheet(item: $sheet, onDismiss: presentRequestedDemo) { route in
                 if route == .settings {
-                    GallerySettingsView(showSwipeGuide: swipeGuidePreference) {
-                        sheet = nil
-                        openSample()
+                    GallerySettingsView(canOpenDemo: canStartDemo) {
+                        guard canStartDemo else { return }
+                        demoRequested = true; sheet = nil
                     }
                 } else {
                     GallerySheetView(route: route, store: store)
@@ -244,41 +287,11 @@ struct GalleryView: View {
                 Text(store.message ?? "")
             }
             .queueClearFeedback(store.deletionReceipt, active: sheet == nil)
-            .galleryPracticeFeedback($coachNotice)
-            .task(id: coachActive) {
-                guard coachActive, !didNudge, !reduceMotion else { return }
-                didNudge = true
-                try? await Task.sleep(for: .milliseconds(520))
-                guard !Task.isCancelled, coachActive, !coachProgress.hasKept,
-                      !coachProgress.hasQueued else { return }
-                withAnimation(.easeInOut(duration: 0.16)) { coachNudge = -6 }
-                try? await Task.sleep(for: .milliseconds(160))
-                guard !Task.isCancelled else { return }
-                withAnimation(.easeInOut(duration: 0.29)) { coachNudge = 0 }
-            }
     }
 
     private var galleryLayout: some View {
         VStack(spacing: 8) {
             header.disabled(store.working)
-            if coachActive {
-                HStack(spacing: 8) {
-                    Text("Practice here. Left queues, right keeps.")
-                        .font(.footnote.weight(.medium))
-                        .foregroundStyle(GalleryTheme.secondary)
-                    Spacer(minLength: 4)
-                    Button("Skip") { finishCoach() }
-                        .font(.footnote.weight(.semibold))
-                        .frame(minWidth: 44, minHeight: 44)
-                        .accessibilityIdentifier("skip-swipe-coach")
-                }
-                .padding(.horizontal, 12)
-                .galleryPlate(in: RoundedRectangle(cornerRadius: 12), fill: GalleryTheme.surface)
-                .padding(.horizontal, 16)
-                .accessibilityElement(children: .contain)
-                .accessibilityIdentifier("review-coach")
-            }
-
             if case .bestShot(let source) = inlineMode {
                 inlineBestShot(source)
             } else if route == .grid {
@@ -309,22 +322,7 @@ struct GalleryView: View {
             }
 
             if fadePicking && route == .grid {
-                GalleryControlGroup {
-                    Button(action: presentFadePair) {
-                        Text("Compare A and B")
-                            .font(.subheadline.weight(.semibold))
-                            .frame(maxWidth: .infinity, minHeight: GalleryDockMetrics.itemHeight)
-                            .foregroundStyle(.white)
-                            .background(Color.accentColor, in: Capsule())
-                            .contentShape(Capsule())
-                    }
-                    .buttonStyle(GalleryPressStyle())
-                    .opacity(fadeAssets.count == 2 && !store.working ? 1 : 0.38)
-                    .disabled(fadeAssets.count != 2 || store.working)
-                    .accessibilityIdentifier("start-fade-comparison")
-                }
-                .frame(maxWidth: 240)
-                .padding(.horizontal, 16)
+                GalleryComparisonStartButton(enabled: fadeAssets.count == 2 && !store.working, action: presentFadePair)
             } else if showsActions {
                 footer
                     .transition(dockTransition)
@@ -344,8 +342,8 @@ struct GalleryView: View {
 
     @ViewBuilder private func inlineBestShot(_ source: BestShotSource) -> some View {
         switch source {
-        case .sample:
-            BestShotView(source: source, onClose: closeInlineMode)
+        case .demo:
+            EmptyView() // Dedicated demo view owns the disposable decision sink.
         case .library(let snapshots):
             BestShotView(source: source, onClose: closeInlineMode) { decision, thumbnails in
                 store.saveBestShot(decision, snapshots: snapshots, thumbnails: thumbnails)
@@ -358,7 +356,44 @@ struct GalleryView: View {
         animate { inlineMode = nil }
         scheduleQuickRotation()
     }
-    private func openSample() { inlineMode = .bestShot(.sample) }
+    private var canStartDemo: Bool {
+        !store.working && !mediaCopyJob.isActive && quickRotation.nextDeadline == nil
+            && crop == nil && inlineMode == nil && batch == nil && fadePresentedAssets.isEmpty
+    }
+    private func presentRequestedDemo() {
+        guard demoRequested else { return }
+        demoRequested = false
+        guard canStartDemo, store.suspendForDemo() else { return }
+        #if DEBUG && targetEnvironment(simulator)
+        if GalleryDiagnostics.demoProofEnabled {
+            GalleryDiagnostics.clearDemoProof()
+            demoIsolationBefore = demoIsolationSnapshot()
+        }
+        #endif
+        demoPresented = true
+    }
+    private func resumeAfterDemo() {
+        store.resumeAfterDemo()
+        #if DEBUG && targetEnvironment(simulator)
+        if GalleryDiagnostics.demoProofEnabled {
+            guard let before = demoIsolationBefore, let after = demoIsolationSnapshot() else {
+                GalleryDiagnostics.writeDemoProof(["snapshotAvailable": false]); return
+            }
+            demoIsolationBefore = nil
+            let a = before.store, b = after.store
+            GalleryDiagnostics.writeDemoProof([
+                "snapshotAvailable": a.readable && b.readable,
+                "ledgerUnchanged": a.ledger == b.ledger,
+                "archiveUnchanged": a.archive == b.archive,
+                "receiptFilesUnchanged": a.photoReceipts == b.photoReceipts && a.transformReceipts == b.transformReceipts,
+                "photosCountUnchanged": a.photosCount == b.photosCount,
+                "currentIdentityUnchanged": a.currentFingerprint == b.currentFingerprint && before.displayedFingerprint == after.displayedFingerprint,
+                "routeStateUnchanged": before.route == after.route && before.selection == after.selection && before.scrollAnchor == after.scrollAnchor && before.keptResumeID == after.keptResumeID,
+                "preferencesUnchanged": !before.preferences.contains("unavailable") && !after.preferences.contains("unavailable") && before.preferences == after.preferences
+            ])
+        }
+        #endif
+    }
 
     private var headerEditing: Bool { crop != nil || inlineMode != nil }
 
@@ -454,6 +489,7 @@ struct GalleryView: View {
                 .padding(.horizontal, 12).padding(.vertical, canStop ? 0 : 7)
                 .galleryPlate(in: RoundedRectangle(cornerRadius: 8), fill: GalleryTheme.surface)
                 .padding(.horizontal, 16)
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("media-copy-in-progress")
                 .allowsHitTesting(canStop)
             case .saved:
@@ -511,13 +547,14 @@ struct GalleryView: View {
             store.open()
             keptResumeID = store.validSavedKeptReviewID()
         }
-        .task(id: comparisonAnchor?.fingerprint) {
-            guard let anchor = comparisonAnchor else { return }
+        .task(id: demoPresented ? nil : comparisonAnchor?.fingerprint) {
+            guard !demoPresented, let anchor = comparisonAnchor else { return }
             let group = await store.similar(to: anchor)
-            guard !Task.isCancelled, comparisonAnchor?.fingerprint == anchor.fingerprint else { return }
+            guard !Task.isCancelled, !demoPresented, comparisonAnchor?.fingerprint == anchor.fingerprint else { return }
             animate { comparison = group }
         }
         .onChange(of: scenePhase) { _, phase in
+            guard !demoPresented else { return }
             if phase != .active { selectionPreview.invalidate() }
             if phase == .active && store.loaded {
                 store.open()
@@ -584,8 +621,7 @@ struct GalleryView: View {
     private func canDecideDisplayedAsset(_ asset: PHAsset, practiceOnly: Bool) -> Bool {
         guard !store.working, route != .grid, crop == nil, inlineMode == nil,
               displayedAsset?.fingerprint == asset.fingerprint else { return false }
-        if practiceOnly && coachActive { return true }
-        return !coachActive && !practiceOnly
+        return !practiceOnly
             && reviewPresentation.isVisible(presentationKey: presentationKey(for: asset, practiceOnly: false))
     }
 
@@ -595,12 +631,12 @@ struct GalleryView: View {
             return ReviewCropBinding(session: cropBinding(for: snapshot),
                                      prepared: cropPreparationBinding(for: snapshot.sessionID))
         }
-        let practiceOnly = coachActive
+        let practiceOnly = false
         let presentedKey = presentationKey(for: asset, practiceOnly: practiceOnly)
         let canCrop = asset.supportsCrop || (asset.mediaType == .video && asset.supportsTransformCopy)
-        let canCompare = route == .review && comparison.count >= 2 && !coachActive
+        let canCompare = route == .review && comparison.count >= 2
         let previewSession = transformRequest?.sessionID
-        return ReviewCard(asset: asset, cropEdit: photoCrop,
+        return ReviewCard(asset: .library(asset), cropEdit: photoCrop,
                           photoCropWaitingToReload: crop?.assetID == asset.localIdentifier && photoCrop == nil,
                           photoCropReceiptUnconfirmed: !store.working && (crop.map { store.photoCropReceipts?.blocks($0.sourceFingerprint) == true } ?? false),
                           photoCropFeedback: crop.flatMap { cropFeedback(for: $0) },
@@ -629,14 +665,14 @@ struct GalleryView: View {
                           }, disabled: store.working, practiceOnly: practiceOnly,
                           onPresentationAppeared: { token, visible in
                               guard displayedAsset?.fingerprint == asset.fingerprint,
-                                    presentationKey(for: asset, practiceOnly: coachActive) == presentedKey else { return }
+                                    presentationKey(for: asset, practiceOnly: false) == presentedKey else { return }
                               reviewPresentation.begin(presentationKey: presentedKey, token: token, visible: visible)
                           },
                           onPresentationChanged: { token, visible in
                               reviewPresentation.publish(presentationKey: presentedKey, token: token, visible: visible)
                           },
                           onPresentationDeparted: { token in reviewPresentation.end(token: token) },
-                          stars: practiceOnly ? practiceRating : store.ledger.ratings[asset.localIdentifier, default: 0],
+                          stars: store.ledger.ratings[asset.localIdentifier, default: 0],
                           panel: $panel, crop: canCrop ? { beginCrop(asset) } : nil,
                           transformCopy: asset.supportsTransformCopy ? { rotateImmediately(asset) } : nil,
                           bestShot: canCompare ? openBestShot : nil,
@@ -644,11 +680,10 @@ struct GalleryView: View {
                           browse: { direction in browse(direction, from: asset) },
                           galleryNavigationAllowed: store.canRead && !store.working && !headerEditing && !mediaCopyJob.isActive,
                           showGrid: { openGrid(from: asset) }, motion: reduceMotion ? nil : mediaMotion,
-                          nudge: coachActive && !reduceMotion ? coachNudge : 0,
+                          nudge: 0,
                           decide: { action, image in submit(action, asset: asset, image: image, practiceOnly: practiceOnly) },
                           rate: { stars in
-                              if practiceOnly || coachActive { practiceRating = stars }
-                              else if canDecideDisplayedAsset(asset, practiceOnly: false) { store.rate(stars, for: [asset.localIdentifier]) }
+                              if canDecideDisplayedAsset(asset, practiceOnly: false) { store.rate(stars, for: [asset.localIdentifier]) }
                           })
             .id(presentedKey)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -689,13 +724,7 @@ struct GalleryView: View {
 
     private var header: some View {
         HStack(spacing: 5) {
-            if case .bestShot(.sample) = inlineMode {
-                editBackButton
-                Text("Sample burst").font(.title2.weight(.semibold))
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("inline-review-title")
-                Spacer(minLength: 4)
-            } else if let batch {
+            if let batch {
                 if headerEditing { editBackButton }
                 Text("Crop \(batch.position) of \(batch.count)")
                     .font(.title2.weight(.semibold).monospacedDigit())
@@ -821,7 +850,6 @@ struct GalleryView: View {
         result.append(.init(symbol: "trash", title: "Deletion queue", identifier: "queue", style: store.ledger.pending.isEmpty ? .standard : .delete,
                             value: store.ledger.pending.count.formatted(), iconOnly: true,
                             badge: store.ledger.pending.isEmpty ? nil : store.ledger.pending.count.formatted()) {
-            if coachActive { showPractice("Practice won’t change your queue", icon: "info"); return }
             sheet = .queue
         })
         if !keptOnly {
@@ -832,17 +860,7 @@ struct GalleryView: View {
     }
 
     private func headerTextButton(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
-        GalleryControlGroup {
-            Button(action: action) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: 44)
-                    .contentShape(Capsule())
-            }
-            .buttonStyle(GalleryPressStyle())
-        }
-        .disabled(store.working)
+        GalleryHeaderTextButton(title: title, action: action).disabled(store.working)
     }
 
     private var emptyState: some View {
@@ -913,7 +931,7 @@ struct GalleryView: View {
     }
 
     private func openBestShot() {
-        guard route == .review, !coachActive, !store.working, comparison.count >= 2,
+        guard route == .review, !store.working, comparison.count >= 2,
               let anchor = displayedAsset,
               comparison.contains(where: { $0.fingerprint == anchor.fingerprint }) else { return }
         panel = .none
@@ -967,19 +985,17 @@ struct GalleryView: View {
     }
 
     private func reviewItems(for asset: PHAsset) -> [GalleryActionItem] {
-        let practiceOnly = coachActive
+        let practiceOnly = false
         let canDecide = canDecideDisplayedAsset(asset, practiceOnly: practiceOnly)
-        let canUndo = practiceOnly ? coachProgress.hasKept || coachProgress.hasQueued : store.canReturnLastDecision
+        let canUndo = store.canReturnLastDecision
         let rated = store.ledger.ratings[asset.localIdentifier] != nil
         return [
             .init(symbol: "xmark", title: "Delete", identifier: "delete", style: .delete, enabled: canDecide, accessibilityTitle: "Queue for deletion") {
                 submit(.queued, asset: asset, practiceOnly: practiceOnly)
             },
             .init(symbol: "arrow.uturn.backward", title: "Return", identifier: "undo", enabled: canUndo,
-                  accessibilityTitle: !practiceOnly && store.canUndoBestShotGroup ? "Return Best Shot group" : "Return last item") {
-                if practiceOnly {
-                    coachProgress.undoLast(); showPractice("Returned in practice", icon: "arrow.uturn.backward")
-                } else if let restored = store.undo() {
+                  accessibilityTitle: store.canUndoBestShotGroup ? "Return Best Shot group" : "Return last item") {
+                if let restored = store.undo() {
                     if route == .card { inspectedAsset = restored }
                     if route == .kept { refreshKeptCurrent() }
                 }
@@ -1105,10 +1121,6 @@ struct GalleryView: View {
     }
 
     private func rotateImmediately(_ asset: PHAsset) {
-        if coachActive {
-            showPractice("Skip practice to rotate", icon: "rotate.right")
-            return
-        }
         guard !store.working, crop == nil, inlineMode == nil, asset.supportsTransformCopy,
               !transformCopyBlocked(for: asset), displayedAsset?.fingerprint == asset.fingerprint else { return }
         // Only the rendered angle changes now. No route or dock state is mutated.
@@ -1120,7 +1132,7 @@ struct GalleryView: View {
     private func scheduleQuickRotation() {
         rotationWake?.cancel()
         rotationWake = nil
-        guard !mediaCopyJob.isActive, crop == nil, transformRequest == nil,
+        guard !demoPresented, !mediaCopyJob.isActive, crop == nil, transformRequest == nil,
               let deadline = quickRotation.nextDeadline else { return }
         rotationWake = Task { @MainActor in
             let wait = deadline - rotationNow
@@ -1128,7 +1140,7 @@ struct GalleryView: View {
                 do { try await Task.sleep(for: wait) }
                 catch { return }
             }
-            guard !Task.isCancelled, !mediaCopyJob.isActive, crop == nil, transformRequest == nil else { return }
+            guard !Task.isCancelled, !demoPresented, !mediaCopyJob.isActive, crop == nil, transformRequest == nil else { return }
             guard let intent = quickRotation.takeDue(at: rotationNow) else {
                 scheduleQuickRotation()
                 return
@@ -1193,10 +1205,6 @@ struct GalleryView: View {
     }
 
     private func beginTransformCopy(_ asset: PHAsset, enteringCrop: Bool = false) {
-        if coachActive {
-            showPractice("Skip practice to edit", icon: "rotate.right")
-            return
-        }
         guard !store.working, asset.supportsTransformCopy, !transformCopyBlocked(for: asset) else { return }
         transformSelection = ReviewMediaTransform()
         transformPreviewReady = false
@@ -1207,10 +1215,6 @@ struct GalleryView: View {
     private func beginCrop(_ asset: PHAsset) {
         if asset.mediaType == .video {
             beginTransformCopy(asset, enteringCrop: true)
-            return
-        }
-        if coachActive {
-            showPractice("Skip practice to edit", icon: "crop")
             return
         }
         guard !store.working, asset.supportsCrop, asset.pixelWidth > 0, asset.pixelHeight > 0 else {
@@ -1245,46 +1249,10 @@ struct GalleryView: View {
         .accessibilityLabel(label)
     }
 
-    private var swipeGuidePreference: Binding<Bool> {
-        Binding(get: { !finishedCoach }, set: { enabled in
-            if enabled {
-                coachProgress = SwipeTourProgress()
-                coachNotice = nil
-                coachNudge = 0
-                didNudge = false
-                practiceRating = 0
-                finishedCoach = false
-            } else {
-                finishCoach()
-            }
-        })
-    }
-
-    private func finishCoach() {
-        coachNudge = 0
-        practiceRating = 0
-        panel = .none
-        finishedCoach = true
-    }
-
-    private func showPractice(_ title: LocalizedStringKey, icon: String) {
-        withAnimation(reduceMotion ? nil : .easeOut(duration: GalleryMotion.quickFadeSeconds)) {
-            coachNotice = GalleryPracticeNotice(title: title, icon: icon)
-        }
-    }
-
     private func submit(_ action: ReviewLedger.Action, asset: PHAsset, image: UIImage? = nil,
                         practiceOnly: Bool) {
-        if SwipeTourProgress.blocksLiveAction(startedInPractice: practiceOnly, coachActive: coachActive) {
-            guard coachActive, action == .queued || action == .kept else { return }
-            coachProgress.record(action == .kept ? .right : .left)
-            if coachProgress.isComplete {
-                finishCoach()
-                showPractice("Practice complete", icon: "checkmark")
-            } else if action == .kept { showPractice("Kept in practice", icon: "checkmark") }
-            else { showPractice("Queued in practice", icon: "arrow.left") }
-            return
-        }
+        // A stale/imported practice callback can never reach the live ledger.
+        guard !SwipeTourProgress.blocksLiveAction(startedInPractice: practiceOnly, coachActive: false) else { return }
         guard canDecideDisplayedAsset(asset, practiceOnly: false) else { return }
         if route == .kept {
             guard !store.working, keptPass?.current?.localIdentifier == asset.localIdentifier else { return }
@@ -1375,7 +1343,6 @@ struct GalleryView: View {
         guard !store.working else { return }
         if route == .kept { checkpointCurrentKeptReview() }
         animate {
-            if coachActive { finishCoach() }
             browseArrival = nil
             matchedAssetID = asset?.localIdentifier
             if let matchedAssetID { scrollAnchor = matchedAssetID }
@@ -1808,9 +1775,9 @@ private struct FadeBlendPattern: Shape {
     }
 }
 
-private struct FadeComparisonScreen: View {
-    let first: PHAsset
-    let second: PHAsset
+struct FadeComparisonScreen: View {
+    let first: GalleryMediaSource
+    let second: GalleryMediaSource
     let onClose: () -> Void
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -1821,7 +1788,7 @@ private struct FadeComparisonScreen: View {
     @State private var heldOpacity: Double?
     @State private var accessibleOverlay = false
     @State private var previewStart: Date?
-    @State private var settings = ComparisonPreferences.loadTiming()
+    @State private var settings: ComparisonTimeline.Settings
     @State private var showOptions = false
     @State private var hudHidden = false
     @State private var zoomReset = UUID()
@@ -1835,7 +1802,18 @@ private struct FadeComparisonScreen: View {
     @State private var status: String?
     @State private var saved = false
     // Survives scene dismissal and relaunch if Photos import was interrupted.
-    @AppStorage("comparisonPhotoImportUnconfirmed") private var uncertainSave = false
+    @AppStorage("comparisonPhotoImportUnconfirmed") private var liveUncertainSave = false
+    private var demoMode: Bool { first.isDemo && second.isDemo }
+    private var uncertainSave: Bool {
+        get { demoMode ? false : liveUncertainSave }
+        nonmutating set { if !demoMode { liveUncertainSave = newValue } }
+    }
+    @State private var comparisonHint = true
+
+    init(first: GalleryMediaSource, second: GalleryMediaSource, onClose: @escaping () -> Void) {
+        self.first = first; self.second = second; self.onClose = onClose
+        _settings = State(initialValue: first.isDemo && second.isDemo ? .init() : ComparisonPreferences.loadTiming())
+    }
     private var ready: Bool { a != nil && b != nil && !failed }
     private var busy: Bool { exportTask != nil || saving }
     private var requiresHUD: Bool { busy || uncertainSave || status != nil }
@@ -1855,6 +1833,7 @@ private struct FadeComparisonScreen: View {
                                          onHold: { value in
                                              if value != nil { accessibleOverlay = false }
                                              heldOpacity = value
+                                             if demoMode, let value, value > 0 && value < 1 { comparisonHint = false }
                                          })
                         .ignoresSafeArea()
                         .accessibilityElement(children: .ignore)
@@ -1980,6 +1959,11 @@ private struct FadeComparisonScreen: View {
                 }
                 .padding(.horizontal, 12).padding(.top, 8)
                 Spacer(minLength: 0)
+                if demoMode && comparisonHint && ready && !hidesHUD {
+                    Text("Demo · Hold to see B, drag to blend, release for A. Use the Show or Hide controls button.")
+                        .font(.footnote.weight(.medium)).padding(8).galleryGlass(in: Capsule())
+                        .padding(.horizontal, 12).allowsHitTesting(false)
+                }
                 if ready && !hidesHUD {
                     bottomControls
                         .padding(.horizontal, 12).padding(.bottom, 8)
@@ -1992,9 +1976,10 @@ private struct FadeComparisonScreen: View {
         .task(id: loadID) {
             let ticket = loadID
             failed = false; a = nil; b = nil; swappedOrder = false
-            let firstImage = await PhotosMedia.image(first, edge: 2048, download: true)
+            guard first.isDemo == second.isDemo else { failed = true; return }
+            let firstImage = await first.image(edge: 2048, download: true)
             guard !Task.isCancelled, loadID == ticket else { return }
-            let secondImage = await PhotosMedia.image(second, edge: 2048, download: true)
+            let secondImage = await second.image(edge: 2048, download: true)
             guard !Task.isCancelled, loadID == ticket else { return }
             a = firstImage; b = secondImage
             failed = a == nil || b == nil
@@ -2003,7 +1988,7 @@ private struct FadeComparisonScreen: View {
             if phase != .active { stopPreview() }
         }
         .onChange(of: settings) { _, newSettings in
-            ComparisonPreferences.saveTiming(newSettings)
+            if !demoMode { ComparisonPreferences.saveTiming(newSettings) }
             discardTemp(); if !uncertainSave { status = nil }
             if previewStart != nil { previewStart = .now }
         }
@@ -2185,7 +2170,7 @@ private struct FadeComparisonScreen: View {
     }
 
     private func beginExport() {
-        guard !busy, !saved, !uncertainSave, let a, let b else { return }
+        guard first.isDemo == second.isDemo, !busy, !saved, !uncertainSave, let a, let b else { return }
         stopPreview(); status = nil; progress = 0
         let timing = settings
         let jobID = UUID(); exportID = jobID
@@ -2208,6 +2193,13 @@ private struct FadeComparisonScreen: View {
                     pendingVideo = url
                 }
                 try Task.checkCancellation()
+                if demoMode {
+                    // Local output is real, but the sandbox never requests or
+                    // writes to Photos. Discard the temporary video on exit.
+                    progress = 1; status = "Demo video created. Nothing added to Photos."
+                    saved = true
+                    return
+                }
                 let permission = await PHPhotoLibrary.requestAuthorization(for: .addOnly)
                 try Task.checkCancellation()
                 guard permission == .authorized || permission == .limited else {

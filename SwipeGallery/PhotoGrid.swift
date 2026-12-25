@@ -15,22 +15,56 @@ struct PhotoGrid: View {
     var allowsDragSelection = true
     var comparisonSelection: [String]? = nil
 
+    var body: some View {
+        let items = library.map { source in
+            GalleryMediaItems(count: source.count, sourceID: ObjectIdentifier(source), element: { .library(source.object(at: $0)) })
+        }
+        GalleryMediaGrid(items: items, decisions: decisions, selection: selection,
+            activate: { if let asset = $0.libraryAsset { activate(asset) } },
+            select: { if let asset = $0.libraryAsset { select(asset) } },
+            dragSelection: dragSelection, scrollAnchor: $scrollAnchor, motion: motion,
+            matchedAssetID: matchedAssetID, allowsDragSelection: allowsDragSelection, comparisonSelection: comparisonSelection)
+    }
+}
+
+/// Lazy indexed source, not a materialized photo library.
+struct GalleryMediaItems: RandomAccessCollection {
+    let count: Int
+    let sourceID: ObjectIdentifier
+    let element: (Int) -> GalleryMediaSource
+    var startIndex: Int { 0 }
+    var endIndex: Int { count }
+    subscript(index: Int) -> GalleryMediaSource { element(index) }
+}
+
+struct GalleryMediaGrid: View {
+    let items: GalleryMediaItems?
+    let decisions: [String: ReviewLedger.Action]
+    let selection: Set<String>?
+    let activate: (GalleryMediaSource) -> Void
+    let select: (GalleryMediaSource) -> Void
+    let dragSelection: (GallerySelectionEvent<String>, ObjectIdentifier) -> Void
+    @Binding var scrollAnchor: String?
+    let motion: Namespace.ID?
+    let matchedAssetID: String?
+    var allowsDragSelection = true
+    var comparisonSelection: [String]? = nil
     @Environment(\.isEnabled) private var isEnabled
     private let columns = Array(repeating: GridItem(.flexible(minimum: 1), spacing: 0), count: GalleryDragGrid.columnCount)
 
     var body: some View {
-        if let library, library.count > 0 {
+        if let items, items.count > 0 {
             ScrollView {
                 LazyVGrid(columns: columns, spacing: 0) {
-                    ForEach(LibraryAssets(items: library), id: \.localIdentifier) { asset in
+                    ForEach(items, id: \.localIdentifier) { asset in
                         cell(asset)
                     }
                 }
                 .scrollTargetLayout()
                 .background {
-                    GallerySelectionPan(sourceID: ObjectIdentifier(library), itemCount: library.count,
+                    GallerySelectionPan(sourceID: items.sourceID, itemCount: items.count,
                                         selection: selection, enabled: selection != nil && isEnabled && allowsDragSelection) { event in
-                        dragSelection(event.map { library.object(at: $0).localIdentifier }, ObjectIdentifier(library))
+                        dragSelection(event.map { items[$0].localIdentifier }, items.sourceID)
                     }
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
@@ -44,7 +78,7 @@ struct PhotoGrid: View {
         }
     }
 
-    private func cell(_ asset: PHAsset) -> some View {
+    private func cell(_ asset: GalleryMediaSource) -> some View {
         let id = asset.localIdentifier
         let decision = decisions[id]
         let selected = selection?.contains(id) == true
@@ -53,7 +87,7 @@ struct PhotoGrid: View {
         let comparisonUnavailable = comparisonSelection != nil && asset.mediaType != .image
 
         return ZStack {
-            AssetThumbnail(asset: asset, edge: 320, download: true)
+            GridMediaThumbnail(asset: asset)
                 .galleryMediaMotion(id: id, in: matchedAssetID == id ? motion : nil)
         }
             .aspectRatio(1, contentMode: .fit)
@@ -126,9 +160,21 @@ struct PhotoGrid: View {
     }
 }
 
-private struct LibraryAssets: RandomAccessCollection {
-    let items: PHFetchResult<PHAsset>
-    var startIndex: Int { 0 }
-    var endIndex: Int { items.count }
-    subscript(index: Int) -> PHAsset { items.object(at: index) }
+
+private struct GridMediaThumbnail: View {
+    let asset: GalleryMediaSource
+    @State private var image: UIImage?
+    var body: some View {
+        Group {
+            if let original = asset.libraryAsset {
+                AssetThumbnail(asset: original, edge: 320, download: true)
+            } else {
+                Color.clear.overlay {
+                    if let image { Image(uiImage: image).resizable().scaledToFill() }
+                    else { Color.gray }
+                }.clipped()
+                .task(id: asset.fingerprint) { image = await asset.image(edge: 320, download: false) }
+            }
+        }.accessibilityHidden(true)
+    }
 }

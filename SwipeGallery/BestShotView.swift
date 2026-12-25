@@ -2,25 +2,20 @@ import Photos
 import SwiftUI
 
 enum BestShotSource: Identifiable {
-    case sample
     case library([PHAsset])
-
-    var isSample: Bool {
-        if case .sample = self { return true }
-        return false
-    }
+    case demo([DemoMedia])
 
     var ids: [String] {
         switch self {
-        case .sample: ["sample-1", "sample-2", "sample-3"]
         case .library(let assets): assets.map(\.localIdentifier)
+        case .demo(let items): items.map(\.id)
         }
     }
 
     var id: String {
         switch self {
-        case .sample: "sample"
         case .library(let assets): assets.map(\.fingerprint).joined(separator: "|")
+        case .demo(let items): items.map(\.fingerprint).joined(separator: "|")
         }
     }
 }
@@ -35,7 +30,6 @@ struct BestShotView: View {
     @State private var previews: [String: UIImage] = [:]
     @State private var loading = false
     @State private var previewAttempt = 0
-    @State private var sampleFinished = false
     @State private var error: String?
 
     init?(source: BestShotSource, onClose: @escaping () -> Void, applyToLibrary: ((BestShotDecision, [String: Data]) -> String?)? = nil) {
@@ -44,30 +38,19 @@ struct BestShotView: View {
         self.onClose = onClose
         self.applyToLibrary = applyToLibrary
         _selection = State(initialValue: selection)
+        if case .demo(let items) = source { _previews = State(initialValue: Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0.image) })) }
     }
 
     private func plan(loaded: Set<String>) -> BestShotPreviewPlan {
         BestShotPreviewPlan(ids: selection.ids, loaded: loaded)
     }
     private var missingCount: Int { plan(loaded: Set(previews.keys)).missing.count }
-    private var ready: Bool { source.isSample || plan(loaded: Set(previews.keys)).missing.isEmpty }
-    private var canChoose: Bool { source.isSample || previews[selection.currentID] != nil }
+    private var ready: Bool { plan(loaded: Set(previews.keys)).missing.isEmpty }
+    private var canChoose: Bool { previews[selection.currentID] != nil }
 
     var body: some View {
         Group {
-            if sampleFinished {
-                VStack(spacing: 8) {
-                    ContentUnavailableView("Sample complete", systemImage: "checkmark.circle",
-                                           description: Text("No photos or review history changed."))
-                        .frame(maxHeight: .infinity)
-                    ReviewDock {
-                        GallerySlidingActions(items: [
-                            .init(symbol: "xmark", title: "Close", identifier: "best-shot-close", style: .delete, action: onClose), .space, .space,
-                            .init(symbol: "checkmark", title: "Done", identifier: "best-shot-done", style: .keep, action: onClose)
-                        ], context: "best-shot-sample-complete")
-                    }
-                }
-            } else if let review { reviewGroup(review) }
+            if let review { reviewGroup(review) }
             else { comparison }
         }
         .background(GalleryTheme.canvas)
@@ -91,11 +74,6 @@ struct BestShotView: View {
 
     private var comparison: some View {
         VStack(spacing: 0) {
-            if source.isSample {
-                Text("Practice only. No library access needed.")
-                    .font(.footnote.weight(.medium)).foregroundStyle(GalleryTheme.secondary)
-                    .padding(.horizontal, 12).padding(.bottom, 8)
-            }
             TabView(selection: Binding(get: { selection.currentID }, set: { selection.browse(to: $0) })) {
                 ForEach(Array(selection.ids.enumerated()), id: \.element) { index, id in
                     picture(id, crop: false)
@@ -219,7 +197,7 @@ struct BestShotView: View {
                             .accessibilityLabel("Queue shot \((selection.ids.firstIndex(of: id) ?? 0) + 1)")
                     }
                 }
-                Text(source.isSample ? "Practice only." : "Nothing is deleted.")
+                Text("Nothing is deleted.")
                     .font(.footnote).foregroundStyle(GalleryTheme.secondary)
                 if let error { Text(error).font(.footnote).accessibilityAddTraits(.updatesFrequently) }
             }
@@ -229,7 +207,7 @@ struct BestShotView: View {
                 GallerySlidingActions(items: [
                     .init(symbol: "xmark", title: "Cancel", identifier: "best-shot-close", style: .delete, action: onClose),
                     .init(symbol: "chevron.left", title: "Back", identifier: "best-shot-back", action: back), .space,
-                    .init(symbol: "checkmark", title: source.isSample ? "Confirm sample" : "Queue others", identifier: "best-shot-confirm", style: .keep) { commit(decision) }
+                    .init(symbol: "checkmark", title: "Queue others", identifier: "best-shot-confirm", style: .keep) { commit(decision) }
                 ], context: "best-shot-confirm-\(decision.keeperID)-\(decision.queueIDs.joined(separator: "|"))")
             }
         }
@@ -241,71 +219,22 @@ struct BestShotView: View {
     }
 
     @ViewBuilder private func picture(_ id: String, crop: Bool) -> some View {
-        if source.isSample {
-            SampleBurstFrame(index: selection.ids.firstIndex(of: id) ?? 0)
-                .aspectRatio(4.0 / 3, contentMode: crop ? .fill : .fit)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .clipped()
-        } else {
-            Color.clear.overlay {
-                if let image = previews[id] {
-                    Image(uiImage: image).resizable().aspectRatio(contentMode: crop ? .fill : .fit)
-                } else {
-                    Image(systemName: "photo").foregroundStyle(GalleryTheme.secondary)
-                }
+        Color.clear.overlay {
+            if let image = previews[id] {
+                Image(uiImage: image).resizable().aspectRatio(contentMode: crop ? .fill : .fit)
+            } else {
+                Image(systemName: "photo").foregroundStyle(GalleryTheme.secondary)
             }
-            .clipped()
         }
+        .clipped()
     }
 
     private func commit(_ decision: BestShotDecision) {
         guard decision == selection.decision, decision == review, ready else { return }
-        if source.isSample {
-            review = nil
-            sampleFinished = true
-            return
-        }
         guard let applyToLibrary else { return }
-        let images = previews.compactMapValues { PhotosMedia.preview($0) }
+        let images: [String: Data]
+        if case .demo = source { images = [:] } else { images = previews.compactMapValues { PhotosMedia.preview($0) } }
         error = applyToLibrary(decision, images)
         if error == nil { onClose() }
-    }
-}
-
-struct SampleBurstFrame: View {
-    let index: Int
-
-    var body: some View {
-        Canvas { context, canvas in
-            func point(_ x: Double, _ y: Double) -> CGPoint {
-                CGPoint(x: x * canvas.width, y: y * canvas.height)
-            }
-            func silhouette(_ points: [(Double, Double)], _ fill: Color) {
-                guard let first = points.first else { return }
-                var path = Path()
-                path.move(to: point(first.0, first.1))
-                for (x, y) in points.dropFirst() { path.addLine(to: point(x, y)) }
-                path.closeSubpath()
-                context.fill(path, with: .color(fill))
-            }
-            let colors = [Color(red: 0.17, green: 0.31, blue: 0.43), Color(red: 0.79, green: 0.47, blue: 0.37)]
-            let canvasPath = Path(CGRect(origin: .zero, size: canvas))
-            context.fill(canvasPath, with: .linearGradient(Gradient(colors: colors),
-                                                          startPoint: .zero, endPoint: point(0, 0.85)))
-            let sun = CGRect(x: canvas.width * 0.70, y: canvas.height * 0.26,
-                             width: canvas.width * 0.16, height: canvas.width * 0.16)
-            context.fill(Path(ellipseIn: sun), with: .color(Color(red: 0.98, green: 0.75, blue: 0.51)))
-            silhouette([(0, 0.79), (0.25, 0.49), (0.50, 0.77), (0.66, 0.60), (1, 0.76), (1, 1), (0, 1)],
-                       Color(red: 0.27, green: 0.33, blue: 0.42))
-            silhouette([(0, 0.8), (0.23, 0.88), (0.62, 0.73), (0.85, 0.85), (1, 0.82), (1, 1), (0, 1)],
-                       Color(red: 0.10, green: 0.15, blue: 0.19))
-            let birdX = [0.43, 0.56, 0.76][index]
-            let birdY = [0.42, 0.38, 0.41][index]
-            let wing = [0.02, 0.095, 0.04][index]
-            silhouette([(birdX - 0.11, birdY - wing), (birdX - 0.03, birdY - 0.027),
-                        (birdX, birdY), (birdX + 0.038, birdY - 0.038), (birdX + 0.12, birdY - wing),
-                        (birdX + 0.05, birdY - 0.005), (birdX, birdY + 0.024),
-                        (birdX - 0.04, birdY + 0.012)], Color(red: 0.08, green: 0.10, blue: 0.14))
-        }
     }
 }

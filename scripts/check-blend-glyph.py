@@ -5,7 +5,7 @@ import sys
 root=Path(sys.argv[1]) if len(sys.argv)>1 else Path(__file__).resolve().parents[1]/"SwipeGallery"
 app=(root/"SwipeGalleryApp.swift").read_text()
 ui=(root/"GalleryExperienceViews.swift").read_text()
-glyph=app.partition("struct FadeBlendIcon: View")[2].partition("private struct FadeComparisonScreen:")[0]
+glyph=app.partition("struct FadeBlendIcon: View")[2].partition("struct FadeComparisonScreen:")[0]
 checks={
 "single shared custom vector glyph": ui.count("FadeBlendIcon()")==1 and "struct FadeBlendPattern: Shape" in glyph and "path.addRect" in glyph,
 "17pt optical footprint matches peer symbols": "opticalSize: CGFloat = 17" in glyph and ".frame(width: Self.opticalSize, height: Self.opticalSize)" in glyph and "FadeBlendIcon().frame" not in ui,

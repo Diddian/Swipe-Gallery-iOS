@@ -38,10 +38,11 @@ class BrowseFeedback(unittest.TestCase):
 
     def test_local_thumbnail_never_comes_from_previous_asset(self):
         load = source("ReviewCard").split("private func load() async", 1)[1]
-        self.assertIn("PhotosMedia.image(asset, edge: 560, download: false, fast: true)", load)
+        self.assertIn("asset.image(edge: 560, download: false, fast: true)", load)
+        self.assertIn("case .library(let asset): return await PhotosMedia.image(asset, edge: edge, download: download, fast: fast)", source("DemoGallery"))
         self.assertIn("defer { previewTask.cancel() }", load)
         self.assertIn("!Task.isCancelled, photo == nil, player == nil", load)
-        self.assertIn("PhotosMedia.image(asset, edge: 2048, download: true)", load)
+        self.assertIn("asset.image(edge: 2048, download: true)", load)
 
 if __name__ == "__main__":
     unittest.main()

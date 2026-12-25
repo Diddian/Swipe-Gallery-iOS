@@ -2,6 +2,7 @@
 """Source regression; native testEditBackCancelsSameAssetAndPreservesCopySafety is separate."""
 import pathlib, sys
 app = pathlib.Path(sys.argv[1]).read_text() if len(sys.argv)>1 else pathlib.Path("SwipeGallery/SwipeGalleryApp.swift").read_text()
+demo = pathlib.Path("SwipeGallery/DemoGallery.swift").read_text()
 def region(start,end):
     return app.split(start,1)[1].split(end,1)[0] if start in app and end in app else ""
 header=region("private var header: some View", "private var gridHeaderTitle")
@@ -16,7 +17,7 @@ checks={
 "single cancel/skip owner": "guard canCancelCurrentEdit else" in policy and 'if batch != nil { endCrop("skip"); advanceBatch() }' in policy and 'else { endCrop("cancel") }' in policy and "closeInlineMode()" in policy,
 "arrow same owner with safe enabled state": 'action: cancelCurrentEdit' in button and '.disabled(!canCancelCurrentEdit)' in button and 'accessibilityIdentifier("edit-back")' in button,
 "route-aware Back before ordinary card navigation": 'if headerEditing' in title and 'editBackButton' in title and 'else if route == .card' in title and 'action: openGrid' in title,
-"kept and sample and batch have edit Back": header.count("editBackButton") >= 3 and 'action: closeKeptReview' in header and 'action: openGrid).disabled(headerEditing)' in header,
+"kept and batch have edit Back; same identifier and one Demo cancel owner": header.count("editBackButton") >= 2 and 'action: closeKeptReview' in header and 'action: openGrid).disabled(headerEditing)' in header and 'identifier: "edit-back", enabled: !copying, iconOnly: true, action: cancelEdit' in demo and 'guard !copying else { return }\n        endEdit(); if cropBatch != nil { advanceBatch() }' in demo,
 "other header actions remain disabled": ".disabled(headerEditing)" in controls and header.count(".disabled(headerEditing)") >= 3,
 "photo and video Cancel same owner": 'identifier: "cancel-crop", style: .delete, glyphOnlyTint: true, action: cancelCurrentEdit' in crop and "ReviewMediaEditor(request: request, close: cancelCurrentEdit," in app,
 "copy safety unchanged": 'ownCopyBusy: draftLifecycle.active?.session == request.sessionID' in app and 'Button(action: mediaCopyJob.stopBeforeImport)' in app and 'if outcome == .close { closeInlineMode() }' in app and 'store.photoCropReceipts?.blocks(crop.sourceFingerprint) == false' in crop,

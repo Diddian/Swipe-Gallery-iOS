@@ -16,7 +16,7 @@ checks = [
     ("entering crop never leaks viewing zoom into a clean editor", "return isEditing ? Self() : clamped(in: viewport, media: media)" in gesture and "zoom.videoPresentation(isEditing: transformEdit != nil)" in card),
     ("geometry change reclamps zoom instead of resetting it", ".onChange(of: zoomMediaSize)" in stage and "zoom = zoom.clamped(in: viewport, media: size)" in stage and "resetZoom()" not in stage.partition(".onChange(of: zoomMediaSize)")[2].partition(".accessibilityElement")[0]),
     ("motion, real media and transport stay behind same overlay", 'accessibilityIdentifier("review-canvas")' in card and "videoTransportSlot" in card and "hasVisibleMedia: Bool { photo != nil || player != nil || loadingPreview != nil }" in card),
-    ("the poster stays this asset's local-only request", "PhotosMedia.image(asset, edge: 560, download: false, fast: true)" in handoff and "guard !Task.isCancelled, photo == nil, player == nil" in handoff),
+    ("the poster stays this asset's local-only request", "asset.image(edge: 560, download: false, fast: true)" in handoff and "guard !Task.isCancelled, photo == nil, player == nil" in handoff),
     ("pinch contact still cannot submit a review decision", "run.cancelReviewActions()" in gesture and "run.acceptsSingleFingerAction(zoomed: parent.zoomed)" in gesture),
 ]
 for name, passed in checks:

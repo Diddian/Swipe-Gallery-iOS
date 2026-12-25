@@ -30,39 +30,7 @@ struct GalleryToast: View {
     }
 }
 
-struct GalleryPracticeNotice: Identifiable {
-    let id = UUID()
-    let title: LocalizedStringKey
-    let icon: String
-}
-
-private struct GalleryPracticeFeedback: ViewModifier {
-    @Binding var notice: GalleryPracticeNotice?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func body(content: Content) -> some View {
-        content.overlay(alignment: .top) {
-            if let notice {
-                GalleryToast(title: notice.title, icon: notice.icon, ringExpanded: true, showRing: false)
-                    .padding(.top, 8)
-                    .accessibilityIdentifier("practice-feedback")
-                    .allowsHitTesting(false)
-                    .transition(reduceMotion ? .identity : .opacity)
-                    .task(id: notice.id) {
-                        try? await Task.sleep(for: .seconds(1.35))
-                        guard !Task.isCancelled else { return }
-                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { self.notice = nil }
-                    }
-            }
-        }
-    }
-}
-
 extension View {
-    func galleryPracticeFeedback(_ notice: Binding<GalleryPracticeNotice?>) -> some View {
-        modifier(GalleryPracticeFeedback(notice: notice))
-    }
-
     func queueClearFeedback(_ receipt: QueueDeletionReceipt?, active: Bool = true) -> some View {
         modifier(QueueClearFeedback(receipt: receipt, active: active))
     }
@@ -152,6 +120,47 @@ struct GalleryPressStyle: ButtonStyle {
         configuration.label
             .opacity(configuration.isPressed ? 0.62 : 1)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: configuration.isPressed)
+    }
+}
+
+/// Shared selection and comparison controls for the live and sandbox sources.
+struct GalleryHeaderTextButton: View {
+    let title: LocalizedStringKey
+    let action: () -> Void
+    var body: some View {
+        GalleryControlGroup {
+            Button(action: action) {
+                Text(title)
+                    .font(.subheadline.weight(.semibold))
+                    .padding(.horizontal, 14)
+                    .frame(minHeight: 44)
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(GalleryPressStyle())
+        }
+    }
+}
+
+struct GalleryComparisonStartButton: View {
+    let enabled: Bool
+    let action: () -> Void
+    var body: some View {
+        GalleryControlGroup {
+            Button(action: action) {
+                Text("Compare A and B")
+                    .font(.subheadline.weight(.semibold))
+                    .frame(maxWidth: .infinity, minHeight: GalleryDockMetrics.itemHeight)
+                    .foregroundStyle(.white)
+                    .background(Color.accentColor, in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(GalleryPressStyle())
+            .opacity(enabled ? 1 : 0.38)
+            .disabled(!enabled)
+            .accessibilityIdentifier("start-fade-comparison")
+        }
+        .frame(maxWidth: 240)
+        .padding(.horizontal, 16)
     }
 }
 
@@ -358,6 +367,7 @@ struct GallerySlidingActions: View {
     let items: [GalleryActionItem]
     let context: String
     var compact = false
+    var onSlide: (() -> Void)? = nil
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -472,7 +482,10 @@ struct GallerySlidingActions: View {
                     ? current.release(origin: origin, start: value.startLocation, location: value.location) : nil
                 if origin != nil { recordActionSlide(destination == nil ? "action.slide.cancel" : "action.slide.commit") }
                 clear()
-                if let destination { activate(destination, fromSlide: true) }
+                if let destination {
+                    if abs(value.translation.width) > 12 { onSlide?() }
+                    activate(destination, fromSlide: true)
+                }
             }
     }
 
@@ -527,21 +540,14 @@ struct GalleryCompletionAction: View {
 }
 
 struct GallerySettingsView: View {
-    @Binding var showSwipeGuide: Bool
     @AppStorage(ComparisonPreferences.skipConfirmationKey) private var skipFadeConfirmation = false
-    var openSampleBurst: () -> Void
+    let canOpenDemo: Bool
+    var openDemo: () -> Void
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
         NavigationStack {
             Form {
-                Section {
-                    Toggle("Show swipe guide", isOn: $showSwipeGuide)
-                } header: {
-                    Text("Review")
-                } footer: {
-                    Text("Show the practice guide when a photo is available. You can skip it anytime.")
-                }
                 Section {
                     Toggle("Open comparison after selecting two photos", isOn: $skipFadeConfirmation)
                         .accessibilityIdentifier("gallery-settings-comparison-skip-confirmation")
@@ -594,20 +600,11 @@ struct GallerySettingsView: View {
     private var advanced: some View {
         List {
             Section {
-                NavigationLink {
-                    GallerySamplePhotoReview()
-                } label: {
-                    Label("Practice photo swipes", systemImage: "rectangle.stack")
-                }
-                .accessibilityIdentifier("try-photo-sample")
-                Button(action: openSampleBurst) {
-                    Label("Try sample burst", systemImage: "square.stack.3d.up")
-                }
-                .accessibilityIdentifier("try-best-shot-sample")
-            } header: {
-                Text("Practice")
+                Button(action: openDemo) {
+                    Label("Demo", systemImage: "rectangle.stack")
+                }.disabled(!canOpenDemo).accessibilityIdentifier("gallery-settings-demo")
             } footer: {
-                Text("Uses sample artwork. No Photos access, library changes or review history.")
+                Text("Try the actual Gallery and Review controls in an isolated sample library. The Settings gear exits Demo. Your photos and review history stay unchanged.")
             }
         }
         .navigationTitle("Advanced")
@@ -671,74 +668,3 @@ private struct GalleryMetadataSettingsView: View {
     }
 }
 
-/// A disposable session with no GalleryStore, PHAsset, or Photos writer.
-private struct GallerySamplePhotoReview: View {
-    private static let frames = 3
-    @State private var decisions: [ReviewSwipePolicy.Direction] = []
-    @GestureState private var offset: CGFloat = 0
-
-    var body: some View {
-        VStack(spacing: 16) {
-            if decisions.count < Self.frames {
-                VStack(spacing: 5) {
-                    Text("Sample \(decisions.count + 1) of \(Self.frames)")
-                        .font(.headline.monospacedDigit())
-                        .accessibilityIdentifier("sample-photo-progress")
-                    Text("Left to queue, right to keep. This is only practice.")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
-                GeometryReader { proxy in
-                    SampleBurstFrame(index: decisions.count)
-                        .clipShape(RoundedRectangle(cornerRadius: 22))
-                        .offset(x: offset)
-                        .contentShape(Rectangle())
-                        .gesture(DragGesture(minimumDistance: ReviewSwipePolicy.startDistance)
-                            .updating($offset) { drag, value, _ in
-                                value = ReviewSwipePolicy.displayOffset(x: drag.translation.width,
-                                                                       y: drag.translation.height)
-                            }
-                            .onEnded { drag in
-                                if let direction = ReviewSwipePolicy.direction(
-                                    width: proxy.size.width,
-                                    x: drag.translation.width, y: drag.translation.height,
-                                    predictedX: drag.predictedEndTranslation.width,
-                                    predictedY: drag.predictedEndTranslation.height
-                                ) { record(direction) }
-                            })
-                        .accessibilityLabel("Practice photo")
-                        .accessibilityIdentifier("sample-photo-card")
-                }
-                .aspectRatio(4.0 / 5.0, contentMode: .fit)
-                HStack {
-                    Button { record(.left) } label: { Label("Queue", systemImage: "trash") }
-                        .accessibilityIdentifier("sample-photo-queue")
-                    Spacer()
-                    Button { record(.right) } label: { Label("Keep", systemImage: "checkmark") }
-                        .accessibilityIdentifier("sample-photo-keep")
-                }
-                .buttonStyle(.bordered)
-            } else {
-                ContentUnavailableView("Practice complete", systemImage: "checkmark.circle",
-                                       description: Text("No photos or review history changed."))
-                Button("Start over") { decisions.removeAll() }
-                    .buttonStyle(.bordered)
-            }
-            if !decisions.isEmpty {
-                Button("Undo last sample choice") { decisions.removeLast() }
-                    .buttonStyle(.plain)
-                    .frame(minHeight: 44)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding()
-        .frame(maxWidth: 420)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .navigationTitle("Practice swipes")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private func record(_ direction: ReviewSwipePolicy.Direction) {
-        guard decisions.count < Self.frames else { return }
-        decisions.append(direction)
-    }
-}

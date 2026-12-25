@@ -22,9 +22,10 @@ checks = {
         and app.count('identifier: "open-grid"') == 0 and card.count('identifier: "open-grid"') == 1 and '.accessibilityIdentifier(item.identifier)' in dock
         and 'if !fadePicking && !showsActions && showsNavigation' in app and 'else if showsNavigation && route != .grid' in app
         and 'else if showsActions' in app,
-    "coach group does not replace its actionable Skip identifier":
-        '.accessibilityElement(children: .contain)\n                .accessibilityIdentifier("review-coach")' in coach
-        and '.accessibilityIdentifier("skip-swipe-coach")' in coach,
+    "live review never intercepts with a separate practice surface; Demo has explicit guide":
+        '.accessibilityIdentifier("review-coach")' not in app
+        and '.accessibilityIdentifier("skip-swipe-coach")' not in app
+        and 'identifier: "demo-guide"' in card and "SwipeTourProgress.blocksLiveAction" in app,
     "review dock is a semantic container, not the accessibility identity of its children":
         '.accessibilityElement(children: .contain)\n            .accessibilityIdentifier("review-dock")' in review_dock
         and all(f'identifier: "{x}"' in app for x in ["delete", "undo", "rate", "keep"])
@@ -33,7 +34,7 @@ checks = {
         '.accessibilityElement(children: .ignore)\n                        .accessibilityLabel("Photo comparison")' in app
         and '.accessibilityIdentifier("hold-fade")' in app,
     "single inline mode owner": "enum InlineMode" in app and "@State private var inlineMode: InlineMode?" in app and "private var transformRequest" in app and "inlineMode == nil" in app,
-    "only history/queue remain on sheet": app.count(".sheet(") == 1 and ".sheet(item: $sheet)" in app,
+    "only history/queue remain on sheet": app.count(".sheet(") == 1 and ".sheet(item: $sheet, onDismiss: presentRequestedDemo)" in app,
     "no user-facing fullscreen entry": "open-full-screen" not in app + card and "toggleFullscreen" not in app,
     "no photo or video badge lookup in review": "asset.badges" not in card and "func badge(" not in card,
     "info lives with queue, not media": "GallerySlidingActions(items: headerActions(gallery: false" in app and 'identifier: "metadata"' in app and 'identifier: "queue"' in app and 'accessibilityIdentifier("metadata")' not in card,
@@ -47,7 +48,7 @@ checks = {
         and "if outcome == .close { closeInlineMode() }" in app,
     "photo crop framing control no longer overlays photo": "CropControl" not in crop and 'identifier: "crop-ratio"' in app and "GallerySlidingActions(items: cropItems(for: asset)" in app,
     "inline compare and explicit queue review": "ReviewDock {" in best and "NavigationStack" not in best and ".confirmationDialog" not in best and "review = selection.decision" in best and "commit(decision)" in best,
-    "sample does not read or commit real assets": "guard case .library(let assets) = source" in best and "sampleFinished = true\n            return" in best,
+    "sample does not read or commit real assets": "guard case .library(let assets) = source" in best and "if case .demo = source { images = [:] }" in best and "decision == selection.decision, decision == review, ready" in best,
     "44+ point dock and quiet rail": "static let itemHeight: CGFloat = 50" in dock and "minWidth: 44, maxWidth: compact ? 44 : .infinity, minHeight: compact ? 44 : GalleryDockMetrics.itemHeight" in dock and "ReviewDock {" in app and "width: 44, height: 44" in card,
     "store queue confirmation and prior gesture route preserved": ".confirmQueueDeletion($deletionIntent)" in app and "ReviewStageGesture(" in card and "reviewEnd:" in card,
 }

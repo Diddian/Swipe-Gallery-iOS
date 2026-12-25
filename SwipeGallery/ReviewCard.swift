@@ -25,7 +25,7 @@ enum CardPanel {
 }
 
 struct ReviewCard: View {
-    let asset: PHAsset
+    let asset: GalleryMediaSource
     let cropEdit: ReviewCropBinding?
     let photoCropWaitingToReload: Bool
     let photoCropReceiptUnconfirmed: Bool
@@ -57,6 +57,8 @@ struct ReviewCard: View {
     let nudge: CGFloat
     let decide: (ReviewLedger.Action, UIImage?) -> Void
     let rate: (Int) -> Void
+    var demoGuide: (() -> Void)? = nil
+    var demoGesture: ((DemoGuide.Event) -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -97,7 +99,7 @@ struct ReviewCard: View {
             && ProcessInfo.processInfo.environment["SWIPE_GALLERY_TEST_HOLD_BLANK_VIDEO"] == "1"
     }
     private var simulatorHoldsVideo: Bool {
-        asset.mediaType == .video && !simulatorVideoReleased
+        !asset.isDemo && asset.mediaType == .video && !simulatorVideoReleased
             && ProcessInfo.processInfo.environment["SWIPE_GALLERY_TEST_HOLD_VIDEO"] == "1"
     }
     #endif
@@ -182,7 +184,7 @@ struct ReviewCard: View {
             guard metadataFingerprint != fingerprint else { return }
             metadataCopyReceipt = false
             embeddedDetails = nil
-            let result = await PhotosMedia.localMetadata(asset)
+            let result = await asset.localMetadata()
             guard !Task.isCancelled, panel == .details, metadataExpanded, asset.fingerprint == fingerprint else { return }
             embeddedDetails = result
             metadataFingerprint = fingerprint
@@ -251,7 +253,7 @@ struct ReviewCard: View {
                     .allowsHitTesting(!editing && panel == .none)
                     .accessibilityHidden(editing || panel != .none)
                 if let cropEdit, let cropGeometry, photo != nil {
-                    CropEditor(asset: asset, session: cropEdit.session, prepared: cropEdit.prepared,
+                    CropEditor(asset: asset.libraryAsset, session: cropEdit.session, prepared: cropEdit.prepared,
                                photoSize: photo?.size, geometry: cropGeometry)
                         .id(cropEdit.session.wrappedValue.sessionID)
                         .disabled(disabled || photoCropReceiptUnconfirmed)
@@ -333,9 +335,13 @@ struct ReviewCard: View {
             if let direction = ReviewBrowseDirection.at(x: location.x, width: viewport.width) { navigate(direction) }
         }, hold: openCompactInformation, pinch: { factor, location in
             guard hasVisibleMedia else { return }
-            zoom = zoom.magnified(by: factor, around: location, in: viewport, media: zoomMediaSize)
+            let next = zoom.magnified(by: factor, around: location, in: viewport, media: zoomMediaSize)
+            if next != zoom { demoGesture?(.zoom) }
+            zoom = next
         }, pan: { delta in
-            zoom = zoom.panned(by: delta, in: viewport, media: zoomMediaSize)
+            let next = zoom.panned(by: delta, in: viewport, media: zoomMediaSize)
+            if next != zoom { demoGesture?(.pan) }
+            zoom = next
         }, reviewDrag: { change in
             guard canDecideMedia else { offset = 0; return }
             offset = ReviewSwipePolicy.displayOffset(x: change.width, y: change.height)
@@ -388,8 +394,10 @@ struct ReviewCard: View {
 
     private func changeZoom(by factor: CGFloat, viewport: CGSize) {
         guard !disabled, !editing, hasVisibleMedia else { return }
-        zoom = zoom.magnified(by: factor, around: CGPoint(x: viewport.width / 2, y: viewport.height / 2),
-                              in: viewport, media: zoomMediaSize)
+        let next = zoom.magnified(by: factor, around: CGPoint(x: viewport.width / 2, y: viewport.height / 2),
+                                  in: viewport, media: zoomMediaSize)
+        if next != zoom { demoGesture?(.zoom) }
+        zoom = next
     }
 
     private func resetZoom() { zoom = ReviewZoomViewport() }
@@ -403,6 +411,7 @@ struct ReviewCard: View {
     private func openCompactInformation() {
         guard !disabled, !editing, panel == .none, hasVisibleMedia, !practiceOnly else { return }
         metadataExpanded = false
+        demoGesture?(.info)
         withAnimation(reduceMotion ? nil : .easeInOut(duration: GalleryMotion.quickFadeSeconds)) { panel = .details }
     }
 
@@ -576,6 +585,7 @@ struct ReviewCard: View {
         }
         guard !photoCropWaitingToReload, !photoCropReceiptUnconfirmed else { return [] }
         var result: [GalleryActionItem] = []
+        if let demoGuide { result.append(.init(symbol: "questionmark.circle", title: "Toggle gesture guide", identifier: "demo-guide", iconOnly: true, action: demoGuide)) }
         if let bestShot { result.append(.init(symbol: "square.on.square", title: "Best Shot", identifier: "open-best-shot", iconOnly: true, action: bestShot)) }
         if zoom.isZoomed { result.append(.init(symbol: "arrow.down.right.and.arrow.up.left", title: "Reset zoom", identifier: "reset-review-zoom", iconOnly: true, action: resetZoom)) }
         if let crop { result.append(.init(symbol: "crop", title: "Crop", identifier: "crop", enabled: !(asset.mediaType == .video && transformCopyBlocked), iconOnly: true, action: crop)) }
@@ -750,7 +760,7 @@ struct ReviewCard: View {
     private var metadataRows: [MediaMetadataField] {
         let embedded = metadataFingerprint == asset.fingerprint ? embeddedDetails?.fields ?? [] : []
         return MediaMetadataPresentation.expandedRows(summary: metadataSummaryRows, embedded: embedded,
-            preferences: MediaMetadataPreferences.decode(metadataPreferenceStorage))
+            preferences: asset.isDemo ? .defaults : MediaMetadataPreferences.decode(metadataPreferenceStorage))
     }
 
     private var metadataBasicRows: [MediaMetadataField] {
@@ -762,6 +772,7 @@ struct ReviewCard: View {
     }
 
     private func setMetadataExpanded(_ expanded: Bool) {
+        if expanded { demoGesture?(.more) }
         guard metadataExpanded != expanded else { return }
         withAnimation(reduceMotion ? nil : .spring(response: 0.30, dampingFraction: 0.85)) {
             metadataExpanded = expanded
@@ -911,6 +922,8 @@ struct ReviewCard: View {
                 Label("Copied", systemImage: "checkmark")
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(GalleryTheme.keep)
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("Copied")
                     .accessibilityIdentifier("media-details-copy-status")
             }
         }
@@ -931,7 +944,7 @@ struct ReviewCard: View {
         #if DEBUG && targetEnvironment(simulator)
         if simulatorHoldsBlankVideo { return }
         if simulatorHoldsVideo {
-            let frame = await PhotosMedia.image(asset, edge: 560, download: false, fast: true)
+            let frame = await asset.image(edge: 560, download: false, fast: true)
             if !Task.isCancelled { loadingPreview = frame }
             return // Test advances this task explicitly, never based on a race with a timer.
         }
@@ -939,13 +952,13 @@ struct ReviewCard: View {
         // Only this asset's local thumbnail may stand in while high quality
         // media loads. Never show the previous photo under a new asset ID.
         let previewTask = Task { @MainActor in
-            let preview = await PhotosMedia.image(asset, edge: 560, download: false, fast: true)
+            let preview = await asset.image(edge: 560, download: false, fast: true)
             guard !Task.isCancelled, photo == nil, player == nil else { return }
             loadingPreview = preview
         }
         defer { previewTask.cancel() }
         if asset.mediaType == .video {
-            guard let item = await PhotosMedia.video(asset), !Task.isCancelled else {
+            guard let item = await asset.video(), !Task.isCancelled else {
                 if !Task.isCancelled { loadingFailed = true }
                 return
             }
@@ -955,7 +968,7 @@ struct ReviewCard: View {
             loadingPreview = nil
             updatePlayback(video)
         } else {
-            let image = await PhotosMedia.image(asset, edge: 2048, download: true)
+            let image = await asset.image(edge: 2048, download: true)
             guard !Task.isCancelled else { return }
             photo = image
             if image != nil { loadingPreview = nil }

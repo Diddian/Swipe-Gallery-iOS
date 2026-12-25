@@ -23,7 +23,7 @@ checks = {
     "reject changed library event, require active scene and no rating sheet": "ObjectIdentifier(library) == source" in handler and "scenePhase == .active" in handler and "!showBatchRating" in handler,
     "calls invalidate on committed tap, mode exit, source replacement, inactive app and working": "selectionPreview.invalidate()\n        animate {\n            var selected" in a and 'headerTextButton("Cancel") { animate { selectionPreview.invalidate(); selection = nil } }' in a and "if phase != .active { selectionPreview.invalidate() }" in a and ".onChange(of: store.library) { _, _ in selectionPreview.invalidate();" in a and ".onChange(of: store.working) { _, working in if working { selectionPreview.invalidate() } }" in a,
     "all three bulk mutation paths protect against active preview": a.count("guard canSubmitSelection, let selection else { return }") == 3 and "!selectionPreview.isActive" in a,
-    "drag uses old library only to translate position deltas into stable IDs": "event.map { library.object(at: $0).localIdentifier }" in p,
+    "drag uses old library only to translate position deltas into stable IDs": "event.map { items[$0].localIdentifier }" in p and "sourceID: ObjectIdentifier(source)" in p and "source.object(at: $0)" in p,
     "unchanged vertical-scroll handoff and bounded edge clock": "GalleryDragGrid.yieldsToScroll(translation: translation)" in g and "self.edgeClock?.invalidate()" in g and "self.selectRectangle(to: marker.convert(fixedPoint, from: scroll.window))" in g,
 }
 for name, passed in checks.items():

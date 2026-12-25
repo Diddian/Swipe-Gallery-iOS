@@ -16,17 +16,19 @@ settings=read('SwipeGallery/GalleryExperienceViews.swift')
 def section(s,start,end):
     return s.split(start,1)[-1].split(end,1)[0] if start in s else ''
 entry=section(app,'@State private var fadePicking','private var showsActions')
-cta=section(app,'if fadePicking && route == .grid','} else if showsActions')
+ctaEntry=section(app,'if fadePicking && route == .grid','} else if showsActions')
+cta=section(settings,'struct GalleryComparisonStartButton','struct ReviewDock')
+demo=read('SwipeGallery/DemoGallery.swift')
 nav=section(app,'private var navigationDock','private var showingBestShot')
-icon=section(app,'struct FadeBlendIcon','private struct FadeComparisonScreen')
-stage=section(app,'private struct FadeComparisonScreen','private struct FadeComparisonCanvas')
+icon=section(app,'struct FadeBlendIcon','struct FadeComparisonScreen')
+stage=section(app,'struct FadeComparisonScreen','private struct FadeComparisonCanvas')
 canvas=section(app,'private struct FadeComparisonCanvas','private final class FadeComparisonScrollView')
 native=app.split('private final class FadeComparisonScrollView',1)[-1]
 checks={
  'one guarded pair presentation owner': app.count('fadePresented = true')==1 and 'private func presentFadePair()' in entry and 'fadeAssets[0].localIdentifier != fadeAssets[1].localIdentifier' in entry and 'fadeAssets.allSatisfy' in entry and 'fadePresentedAssets.isEmpty, !fadePresented' in entry,
- 'skip is opt-in and shares guarded presentation': '@AppStorage(ComparisonPreferences.skipConfirmationKey) private var skipFadeConfirmation = false' in app and '@AppStorage(ComparisonPreferences.skipConfirmationKey) private var skipFadeConfirmation = false' in settings and 'if skipFadeConfirmation && fadeAssets.count == 2 { presentFadePair() }' in entry and 'Button(action: presentFadePair)' in cta,
+ 'skip is opt-in and shares guarded presentation': '@AppStorage(ComparisonPreferences.skipConfirmationKey) private var skipFadeConfirmation = false' in app and '@AppStorage(ComparisonPreferences.skipConfirmationKey) private var skipFadeConfirmation = false' in settings and 'if skipFadeConfirmation && fadeAssets.count == 2 { presentFadePair() }' in entry and 'GalleryComparisonStartButton(enabled: fadeAssets.count == 2 && !store.working, action: presentFadePair)' in ctaEntry,
  'CTA reuses navigation sizing and shape': 'GalleryControlGroup' in cta and 'GalleryRouteDock' in nav and all(x in cta and x in nav for x in ('frame(maxWidth: 240)','padding(.horizontal, 16)')) and 'minHeight: GalleryDockMetrics.itemHeight' in cta and 'minHeight: GalleryDockMetrics.itemHeight' in section(settings,'struct GalleryRouteDock','private var navigationTouch') and 'GalleryDockMetrics.navigationPadding' in section(settings,'struct GalleryControlGroup','struct GalleryPressStyle') and 'GalleryDockMetrics.navigationPadding' in section(settings,'struct GalleryRouteDock','private func item') and 'galleryGlass(in: Capsule(), interactive: !reduceMotion)' in section(settings,'struct GalleryRouteDock','private func item') and 'galleryGlass(in: Capsule(), interactive: true)' in section(settings,'struct GalleryControlGroup','struct GalleryPressStyle') and 'contentShape(Capsule())' in cta and 'Color.accentColor' in cta,
- 'CTA remains disabled until two valid stills': 'disabled(fadeAssets.count != 2 || store.working)' in cta and 'asset.mediaType == .image' in entry and 'if fadeAssets.count < 2' in entry,
+ 'CTA remains disabled until two valid stills': 'disabled(!enabled)' in cta and 'GalleryComparisonStartButton(enabled: fadeAssets.count == 2 && !store.working, action: presentFadePair)' in ctaEntry and 'GalleryComparisonStartButton(enabled: fade?.count == 2, action: startComparison)' in demo and 'asset.mediaType == .image' in entry and 'if fadeAssets.count < 2' in entry,
  'blend icon square with bottom dot rows and no central ring': 'struct FadeBlendPattern: Shape' in icon and 'RoundedRectangle' in icon and 'path.addRect' in icon and 'addEllipse' not in icon and 'opticalSize: CGFloat = 17' in icon and 'FadeBlendIcon()' in settings and 'FadeBlendIcon().frame' not in settings and 'GallerySlidingActions(items: headerActions(gallery: true)' in app,
  'settings persist normalized exact seven values': 'enum ComparisonPreferences' in model and 'JSONEncoder().encode(normalizedForControls(settings))' in model and 'JSONDecoder().decode(ComparisonTimeline.Settings.self, from: data)' in model and 'ComparisonPreferences.loadTiming()' in stage and 'ComparisonPreferences.saveTiming(newSettings)' in stage,
  'reset writes through shared change observer': 'Button("Reset") { settings = .init() }' in stage and '.onChange(of: settings) { _, newSettings in' in stage,
@@ -42,7 +44,7 @@ checks={
  'preview/export/scene reset clear any hold': 'private func stopPreview() {\n        heldOpacity = nil; accessibleOverlay = false; previewStart = nil' in stage and 'if phase != .active { stopPreview() }' in stage and 'stopPreview(); status = nil; progress = 0' in stage,
  'disposable-only bounded gesture breadcrumbs': '#if DEBUG' in native and 'SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS' in native and 'didLogBlend' in native and 'recordFixtureScrub("begin")' in native and 'recordFixtureScrub("blend")' in native and 'recordFixtureScrub("end")' in native,
  'selection close snapshot remains through dismissal': 'fadePresentedAssets = []' in entry and 'private func finishCloseFade()' in entry and '.fullScreenCover(isPresented: $fadePresented, onDismiss: finishCloseFade)' in app,
- 'save and cancel actual existing safety guards remain': 'guard !busy, !saved, !uncertainSave' in stage and 'uncertainSave = true' in stage and 'beganPhotosTransaction = true' in stage and 'status = "Video saved to Photos."' in stage and 'comparison-cancel-export' in stage,
+ 'save and cancel actual existing safety guards remain': 'guard first.isDemo == second.isDemo, !busy, !saved, !uncertainSave' in stage and 'uncertainSave = true' in stage and 'beganPhotosTransaction = true' in stage and 'status = "Video saved to Photos."' in stage and 'comparison-cancel-export' in stage,
 }
 for name,passed in checks.items():
     print(('PASS ' if passed else 'FAIL ')+name)

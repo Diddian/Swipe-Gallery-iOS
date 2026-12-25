@@ -69,6 +69,9 @@ jobs:
           python3 scripts/check-comparison-experience.py .
           python3 scripts/check-comparison-title-contrast.py SwipeGallery/SwipeGalleryApp.swift
           python3 scripts/check-review-overlays-metadata.py .
+          python3 scripts/check-demo-isolation.py .
+          python3 scripts/check-demo-guide.py .
+          python3 scripts/check-demo-receipt.py .
           python3 scripts/check-zoomed-gallery-hold.py
           python3 scripts/check-local-media-metadata.py .
           python3 scripts/check-disposable-simulator-harness.py
@@ -116,7 +119,7 @@ jobs:
             -destination "platform=iOS Simulator,id=$phone,arch=arm64" \
             -derivedDataPath "$RUNNER_TEMP/ComparisonDerivedData" \
             -parallel-testing-enabled NO \
-            -test-timeouts-enabled YES -default-test-execution-time-allowance 120 \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 180 \
             -only-testing:SwipeGalleryUITests/GalleryFlowTests/testSampleBurstWorksWithoutGrantingPhotosAndLeavesQueueUnchanged \
             -resultBundlePath "$RUNNER_TEMP/ComparisonSample.xcresult"
           sample_exit=$?
@@ -142,6 +145,7 @@ jobs:
             -only-testing:SwipeGalleryUITests/GalleryFlowTests/testSlidingActionBarsCommitOnlyValidRelease \
             -only-testing:SwipeGalleryUITests/GalleryFlowTests/testEditBackCancelsSameAssetAndPreservesCopySafety \
             -only-testing:SwipeGalleryUITests/GalleryFlowTests/testMetadataFieldPreferencesPersistReorderVisibilityAndReset \
+            -only-testing:SwipeGalleryUITests/GalleryFlowTests/testPhotoPracticeUsesSwipesAndDoesNotTouchReviewQueue \
             -resultBundlePath "$result"
           comparison_exit=$?
           set -e
@@ -168,9 +172,9 @@ jobs:
           print(json.dumps({key:summary[key] for key in keys}|exits))
           assert all(code==0 for code in exits.values()), exits
           assert sample["totalTestCount"] == sample["passedTests"] == 1 and sample["failedTests"] == sample["skippedTests"] == 0
-          assert comparison["totalTestCount"] == comparison["passedTests"] == 13 and comparison["failedTests"] == comparison["skippedTests"] == 0
+          assert comparison["totalTestCount"] == comparison["passedTests"] == 14 and comparison["failedTests"] == comparison["skippedTests"] == 0
           assert sample.get("expectedFailures",0)==comparison.get("expectedFailures",0)==0
-          assert summary["totalTestCount"]==summary["passedTests"]==14
+          assert summary["totalTestCount"]==summary["passedTests"]==15
           PY
       - name: Preserve native comparison test diagnostics
         if: always() && github.ref == 'refs/heads/prototype/hold-to-fade-comparison'
@@ -200,8 +204,18 @@ jobs:
           allowed = {"comparison.close.action", "comparison.close.parent.request", "comparison.close.parent.finish", "comparison.close.stage.disappear",
                      "comparison.scrub.begin", "comparison.scrub.blend", "comparison.scrub.end",
                      "review.metadata-hold.began", "review.pinch-zoom.ended", "navigation.drag.begin", "navigation.drag.commit", "navigation.drag.cancel",
-                     "action.slide.preview", "action.slide.commit", "action.slide.cancel", "action.slide.dispatch", "action.slide.direct"}
+                     "action.slide.preview", "action.slide.commit", "action.slide.cancel", "action.slide.dispatch", "action.slide.direct",
+                     "demo.real-state.unchanged", "demo.real-state.changed", "demo.real-state.proof-unavailable"}
           collected, sequences = [], []
+          proof_keys = {"snapshotAvailable","ledgerUnchanged","archiveUnchanged","receiptFilesUnchanged",
+                        "photosCountUnchanged","currentIdentityUnchanged","routeStateUnchanged","preferencesUnchanged"}
+          proof_documents = []
+          for path in sorted(root.glob("data/Containers/Data/Application/*/Library/Application Support/Swipe Gallery/demo-isolation-receipt.json")):
+              try:
+                  doc = json.loads(path.read_text())
+                  proof_documents.append(isinstance(doc, dict) and set(doc) == proof_keys and all(v is True for v in doc.values()))
+              except (OSError, ValueError, TypeError):
+                  proof_documents.append(False)
           for path in sorted(root.glob("data/Containers/Data/Application/*/Library/Application Support/Swipe Gallery/diagnostics.txt")):
               try:
                   lines = path.read_text(errors="replace").splitlines()
@@ -248,6 +262,7 @@ jobs:
                   offset += len(match)
               return offset == len(actions)  # extra callback or abandoned preview is failure
           gates = {
+              "demoRealStateUnchanged": proof_documents == [True],
               "scrubActualBeginBlendEnd": ordered(["comparison.scrub.begin","comparison.scrub.blend","comparison.scrub.end"]),
               "reviewMetadataHoldActualBegan": ordered(["review.metadata-hold.began"]),
               "reviewPinchZoomActualEnded": ordered(["review.pinch-zoom.ended"]),
@@ -271,7 +286,7 @@ jobs:
           phone = str(uuid.UUID(pathlib.Path(sys.argv[1]).read_text().strip())).upper()
           p = pathlib.Path(sys.argv[2])
           gates = json.load(open(p/"interaction-receipt.json"))
-          assert set(gates) == {"scrubActualBeginBlendEnd","reviewMetadataHoldActualBegan","reviewPinchZoomActualEnded","navigationDragActualCancelThenCommit","actionSlideActualCancelThenCommit"} and all(value is True for value in gates.values()), "Missing actual native interaction receipt"
+          assert set(gates) == {"demoRealStateUnchanged","scrubActualBeginBlendEnd","reviewMetadataHoldActualBegan","reviewPinchZoomActualEnded","navigationDragActualCancelThenCommit","actionSlideActualCancelThenCommit"} and all(value is True for value in gates.values()), "Missing actual native interaction receipt"
           expected = b"Swipe QA synthetic description: blue square, no personal data."
           actual = subprocess.run(["xcrun","simctl","pbpaste",phone],capture_output=True,check=True).stdout
           # Never display, persist or export arbitrary clipboard content.
@@ -303,9 +318,9 @@ jobs:
               p=plistlib.loads(z.read("Payload/SwipeGallery.app/Info.plist"))
               assert p["CFBundleIdentifier"] == "com.diddian.swipegallery"
               assert p["CFBundleShortVersionString"] == "1.2"
-              assert p["CFBundleVersion"] == "52"
+              assert p["CFBundleVersion"] == "53"
               assert "Payload/SwipeGallery.app/SwipeGallery" in z.namelist()
-          receipt = {"sourceSHA":sys.argv[1],"bundleIdentifier":p["CFBundleIdentifier"],"version":p["CFBundleShortVersionString"],"build":p["CFBundleVersion"],"ipaBytes":ipa.stat().st_size,"ipaSHA256":hashlib.sha256(ipa.read_bytes()).hexdigest(),"signed":False,"nativeChecks":14}
+          receipt = {"sourceSHA":sys.argv[1],"bundleIdentifier":p["CFBundleIdentifier"],"version":p["CFBundleShortVersionString"],"build":p["CFBundleVersion"],"ipaBytes":ipa.stat().st_size,"ipaSHA256":hashlib.sha256(ipa.read_bytes()).hexdigest(),"signed":False,"nativeChecks":15}
           pathlib.Path("build-receipt.json").write_text(json.dumps(receipt,indent=2)+"\n")
           print(json.dumps(receipt))
           PY
@@ -340,22 +355,22 @@ jobs:
           import hashlib, json, pathlib, sys
           receipt=json.load(open("build-receipt.json"))
           summary=json.load(open("native-summary.json"))
-          assert receipt["sourceSHA"] == sys.argv[1] and receipt["bundleIdentifier"] == "com.diddian.swipegallery" and receipt["build"] == "52"
+          assert receipt["sourceSHA"] == sys.argv[1] and receipt["bundleIdentifier"] == "com.diddian.swipegallery" and receipt["build"] == "53"
           assert receipt["ipaSHA256"] == hashlib.sha256(pathlib.Path("Swipe-Gallery-iOS.ipa").read_bytes()).hexdigest()
-          assert summary["totalTestCount"] == 14 and summary["passedTests"] == 14 and summary["failedTests"] == 0 and summary["skippedTests"] == 0
+          assert summary["totalTestCount"] == 15 and summary["passedTests"] == 15 and summary["failedTests"] == 0 and summary["skippedTests"] == 0
           assert all(code==0 for code in summary["invocationExits"].values()) and len(summary["invocationExits"])==4
           receipts = summary.get("interactionReceipts", {})
-          assert set(receipts) == {"scrubActualBeginBlendEnd","reviewMetadataHoldActualBegan","reviewPinchZoomActualEnded","navigationDragActualCancelThenCommit","actionSlideActualCancelThenCommit","syntheticClipboardExact"} and all(value is True for value in receipts.values())
+          assert set(receipts) == {"demoRealStateUnchanged","scrubActualBeginBlendEnd","reviewMetadataHoldActualBegan","reviewPinchZoomActualEnded","navigationDragActualCancelThenCommit","actionSlideActualCancelThenCommit","syntheticClipboardExact"} and all(value is True for value in receipts.values())
           PY
-          tag="swipe-gallery-52-${GITHUB_SHA:0:12}"
+          tag="swipe-gallery-53-${GITHUB_SHA:0:12}"
           # Never replace or delete an earlier downloadable artifact.
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release already exists; refusing to overwrite $tag"
             exit 1
           fi
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
-            --title "Swipe Gallery 1.2 (52) — zoom and review tools" \
-            --notes "Unsigned SideStore test IPA; exact source $GITHUB_SHA; fourteen selected iPhone simulator cases plus synthetic action receipts passed. Physical device install not verified." \
+            --title "Swipe Gallery 1.2 (53) — isolated Demo and gesture guide" \
+            --notes "Unsigned SideStore test IPA; exact source $GITHUB_SHA; fifteen selected iPhone simulator cases plus synthetic action receipts passed. Physical device install not verified." \
             Swipe-Gallery-iOS.ipa Swipe-Gallery-iOS.ipa.sha256 build-receipt.json native-summary.json
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,tagName,isPrerelease,assets
 

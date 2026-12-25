@@ -1,4 +1,7 @@
 import Photos
+#if DEBUG && targetEnvironment(simulator)
+import CryptoKit
+#endif
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -29,12 +32,66 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     private static var activeTransformReceipts = Set<UUID>()
     private let similarity = PhotoSimilarity()
     private var observing = false
+    private var demoSuspended = false
+
+    func suspendForDemo() -> Bool {
+        guard !working, !demoSuspended, pendingKeptCheckpoint == nil else { return false }
+        demoSuspended = true
+        if observing { PHPhotoLibrary.shared().unregisterChangeObserver(self); observing = false }
+        return true
+    }
+
+    func resumeAfterDemo() {
+        guard demoSuspended else { return }
+        demoSuspended = false
+        refreshAuthorization()
+        refresh(preferredID: current?.localIdentifier)
+    }
+
+    #if DEBUG && targetEnvironment(simulator)
+    struct DemoSafetySnapshot: Equatable {
+        enum FileDigest: Equatable {
+            case absent, digest(String), unavailable
+        }
+        let ledger: String?
+        let archive: FileDigest
+        let photoReceipts: FileDigest
+        let transformReceipts: FileDigest
+        let photosCount: Int?
+        let currentFingerprint: String?
+        var readable: Bool {
+            ledger != nil && photosCount != nil &&
+                archive != .unavailable && photoReceipts != .unavailable && transformReceipts != .unavailable
+        }
+    }
+
+    /// The authorized QA fixture only. Hash locally; no source identifiers or
+    /// receipt contents are printed, persisted as proof, or uploaded.
+    func demoSafetySnapshot() -> DemoSafetySnapshot? {
+        let env = ProcessInfo.processInfo.environment
+        guard env["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] == "1",
+              env["SWIPE_GALLERY_TEST_DEMO_ISOLATION"] == "1" else { return nil }
+        func digest(_ data: Data) -> String { SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() }
+        func fileDigest(_ url: URL?) -> DemoSafetySnapshot.FileDigest {
+            guard let url else { return .unavailable }
+            do { return .digest(digest(try Data(contentsOf: url))) }
+            catch let error as CocoaError where error.code == .fileReadNoSuchFile { return .absent }
+            catch { return .unavailable }
+        }
+        let encoder = JSONEncoder(); encoder.outputFormatting = [.sortedKeys]
+        return .init(ledger: (try? encoder.encode(ledger)).map(digest), archive: fileDigest(archive),
+            photoReceipts: fileDigest(photoCropReceiptFile), transformReceipts: fileDigest(transformCopyReceiptFile),
+            photosCount: library?.count, currentFingerprint: current?.fingerprint)
+    }
+    #endif
+
     private enum KeptCheckpoint { case write(String?) }
     private var pendingKeptCheckpoint: KeptCheckpoint?
 
     var canRead: Bool { status == .authorized || status == .limited }
 
     func open() {
+        guard !demoSuspended else { return }
         refreshAuthorization()
         if archive == nil && !loaded {
             do {
@@ -79,18 +136,21 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     func authorize() async {
+        guard !demoSuspended else { return }
         _ = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         open()
     }
 
     nonisolated func photoLibraryDidChange(_ changeInstance: PHChange) {
         Task { @MainActor [weak self] in
-            self?.refreshAuthorization()
-            self?.refresh()
+            guard let self, !self.demoSuspended else { return }
+            self.refreshAuthorization()
+            self.refresh()
         }
     }
 
     private func refreshAuthorization() {
+        guard !demoSuspended else { return }
         let next = PHPhotoLibrary.authorizationStatus(for: .readWrite)
         if status != next { status = next }
         if canRead && !observing {
@@ -104,6 +164,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     func browseReview(_ direction: ReviewBrowseDirection) -> Bool {
+        guard !demoSuspended else { return false }
         guard !working, let current, let index = deck.firstIndex(where: { $0.localIdentifier == current.localIdentifier }) else { return false }
         if direction == .next && index + 1 == deck.count { refill(minimum: deck.count + 1) }
         if direction == .previous && index == 0 { prependEarlier(minimum: 1) }
@@ -114,6 +175,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     func libraryNeighbor(from asset: PHAsset, direction: ReviewBrowseDirection) -> PHAsset? {
+        guard !demoSuspended else { return nil }
         guard !working, canRead, let library else { return nil }
         let index = library.index(of: asset)
         guard index != NSNotFound, let destination = direction.destination(from: index, count: library.count) else { return nil }
@@ -121,11 +183,13 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     func select(_ asset: PHAsset) {
+        guard !demoSuspended else { return }
         guard deck.contains(where: { $0.localIdentifier == asset.localIdentifier }) else { return }
         current = asset
     }
 
     func decide(_ action: ReviewLedger.Action, ids: [String], image: UIImage? = nil) async -> Bool {
+        guard !demoSuspended else { return false }
         guard !working, !Task.isCancelled, let archive else {
             if self.archive == nil { openStorageError() }
             return false
@@ -160,6 +224,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
 
     /// The comparison only stages journal changes; actual deletion remains a separate Photos action.
     func saveBestShot(_ decision: BestShotDecision, snapshots: [PHAsset], thumbnails: [String: Data]) -> String? {
+        guard !demoSuspended else { return "Exit Demo before changing the photo library." }
         guard !working, !Task.isCancelled, let archive else {
             return "Your review history isn’t available. Nothing changed."
         }
@@ -209,6 +274,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
 
     @discardableResult
     func undo() -> PHAsset? {
+        guard !demoSuspended else { return nil }
         guard canRead, !working else { return nil }
         guard let target = ledger.undoTarget else {
             message = ReviewReturnFeedback.nothingToReturn
@@ -231,6 +297,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
 
     @discardableResult
     func rate(_ stars: Int, for ids: [String]) -> Bool {
+        guard !demoSuspended else { return false }
         guard !working, !ids.isEmpty, let archive else {
             if self.archive == nil { openStorageError() }
             return false
@@ -256,6 +323,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     func saveCrop(_ crop: CropSession, for asset: PHAsset, preparation: CropPreparation) async -> Bool {
+        guard !demoSuspended else { return false }
         guard !working, !Task.isCancelled, asset.localIdentifier == crop.assetID,
               let receipts = photoCropReceipts,
               !receipts.blocks(crop.sourceFingerprint) else { return false }
@@ -381,6 +449,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     func checkPhotoCropInPhotos() {
+        guard !demoSuspended else { return }
         refreshAuthorization()
         refresh()
     }
@@ -411,6 +480,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     func verifyTransformSource(_ asset: PHAsset) throws {
+        guard !demoSuspended else { throw ReviewMediaRenderError.unavailable }
         try verifyTransformSourceIdentity(asset)
         let receipts = try reloadTransformCopyReceipts()
         guard receipts.receipt(for: asset.fingerprint) == nil else { throw ReviewMediaRenderError.copyReceiptPending }
@@ -426,6 +496,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     func saveTransformCopy(for asset: PHAsset, file: URL, selection: ReviewMediaTransform, quickRotation: Bool, willSubmit: @MainActor () -> Void) async throws {
+        guard !demoSuspended else { throw ReviewMediaRenderError.unavailable }
         let video = asset.mediaType == .video
         let kind: PHAssetResourceType = video ? .video : .photo
         guard let ownedCopy = ReviewCopyScratch.ownedRegularFile(
@@ -507,6 +578,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     func resolveTransformCopyReceipt(_ receipt: TransformCopyReceipts.Receipt, for asset: PHAsset) -> Bool {
+        guard !demoSuspended else { return false }
         guard canResolveTransformCopyReceipt(receipt), canRead, let latest = find([asset.localIdentifier]).first,
               latest.fingerprint == receipt.sourceFingerprint, asset.fingerprint == receipt.sourceFingerprint,
               let receipts = try? reloadTransformCopyReceipts(),
@@ -527,11 +599,13 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     func checkpointKeptReview(_ id: String?) {
+        guard !demoSuspended else { return }
         pendingKeptCheckpoint = .write(id)
         flushKeptReviewCheckpoint()
     }
 
     private func flushKeptReviewCheckpoint() {
+        guard !demoSuspended else { return }
         guard !working, let request = pendingKeptCheckpoint, let archive else { return }
         pendingKeptCheckpoint = nil
         guard case .write(let candidate) = request else { return }
@@ -567,6 +641,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     func returnPending(_ asset: PHAsset) {
+        guard !demoSuspended else { return }
         guard !working, ledger.decisions[asset.localIdentifier] == .queued, let archive else { return }
         var update = ledger
         update.record(.returned, for: asset.localIdentifier)
@@ -582,6 +657,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     func emptyQueue(expectedIDs: Set<String>) async {
+        guard !demoSuspended else { return }
         guard !working, !ledger.pending.isEmpty, let archive else { return }
         let requestIDs = ledger.pending
         if !QueueDeletionIntent.matches(expectedIDs, current: requestIDs) {
@@ -633,6 +709,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     func clearUnavailable(expected: QueueUnavailableIntent) {
+        guard !demoSuspended else { return }
         guard !working, let archive else { return }
         guard let current = unavailableQueueCleanupIntent(), expected.matches(current),
               PHPhotoLibrary.authorizationStatus(for: .readWrite) == .authorized else {
@@ -645,6 +722,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     func similar(to anchor: PHAsset) async -> [PHAsset] {
+        guard !demoSuspended else { return [] }
         guard anchor.mediaType == .image, let date = anchor.creationDate else { return [] }
         let nearby = deck.filter { asset in
             guard asset.mediaType == .image, let captured = asset.creationDate else { return false }
@@ -654,7 +732,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         guard !candidates.isEmpty else { return [] }
         var images: [String: UIImage] = [:]
         for asset in [anchor] + candidates {
-            if Task.isCancelled { return [] }
+            if Task.isCancelled || demoSuspended { return [] }
             images[asset.fingerprint] = await PhotosMedia.image(asset, edge: 256, download: false)
         }
         let matchedKeys = await similarity.matches(anchor: anchor.fingerprint,
@@ -664,6 +742,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
     }
 
     private func refresh(preferredID: String? = nil) {
+        guard !demoSuspended else { return }
         guard canRead else { library = nil; deck = []; current = nil; return }
         let preserve = preferredID ?? current?.localIdentifier
         let options = PHFetchOptions()

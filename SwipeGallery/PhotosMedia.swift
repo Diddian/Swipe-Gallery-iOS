@@ -179,14 +179,20 @@ enum MediaMetadataPresentation {
         // Derive only an unambiguous pair from the original Description, before
         // applying visibility. Explicit semantic metadata always wins separately
         // for each prompt type; aliases never create duplicate derived values.
-        if groups["AI prompt"] == nil || groups["Negative prompt"] == nil {
-            let pairs = Set((groups["Description"] ?? []).compactMap { promptPair(in: $0.value) })
-            if pairs.count == 1, let pair = pairs.first {
+        if groups["AI prompt"] == nil || groups["Negative prompt"] == nil || groups["Generation parameters"] == nil {
+            let pairs = (groups["Description"] ?? []).compactMap { promptPair(in: $0.value) }
+            // ImageIO may expose the same description through TIFF, IPTC and
+            // XMP with different line-ending normalization. Compare only a
+            // canonical identity; use one original pair for exact display/copy.
+            if let pair = pairs.first, pairs.allSatisfy({ $0.identity == pair.identity }) {
                 if groups["AI prompt"] == nil {
                     groups["AI prompt"] = [.init(title: "AI prompt", value: pair.positive)]
                 }
                 if groups["Negative prompt"] == nil {
                     groups["Negative prompt"] = [.init(title: "Negative prompt", value: pair.negative)]
+                }
+                if groups["Generation parameters"] == nil, let generation = pair.generation {
+                    groups["Generation parameters"] = [.init(title: "Generation parameters", value: generation)]
                 }
             }
         }
@@ -199,13 +205,35 @@ enum MediaMetadataPresentation {
     private struct PromptPair: Hashable {
         let positive: String
         let negative: String
+        let generation: String?
+        var identity: Self {
+            func lineEndings(_ text: String) -> String {
+                text.replacingOccurrences(of: "\r\n", with: "\n")
+                    .replacingOccurrences(of: "\r", with: "\n")
+                    .replacingOccurrences(of: "\u{0085}", with: "\n")
+                    .replacingOccurrences(of: "\u{2028}", with: "\n")
+                    .replacingOccurrences(of: "\u{2029}", with: "\n")
+            }
+            return .init(positive: lineEndings(positive), negative: lineEndings(negative), generation: generation.map(lineEndings))
+        }
     }
 
-    // Only explicit labels or a single line-leading dash are accepted. Ordinary
-    // inline hyphens, multiple candidate separators and missing halves are not AI
-    // evidence. Match one separator at a time to keep large metadata bounded.
+    // First line-leading dash splits the ENTIRE original Description. Later
+    // dash lines are part of the negative text, never competing separators.
+    // Accept Unicode dash punctuation/minus and optional spacing. Explicit
+    // Negative prompt labels retain support; an ordinary inline hyphen is not a marker.
     private static let promptSeparator = try? NSRegularExpression(
-        pattern: #"(?im)(?:^[ \t]*(?:-[ \t]*)?negative[ \t]+prompt[ \t]*:|[ \t]+-[ \t]+negative[ \t]+prompt[ \t]*:|^[ \t]*-(?:[ \t]+|(?=\r?$)))"#
+        pattern: #"(?im)(?:^[\t\p{Zs}]*(?:[\p{Pd}\u2212][\t\p{Zs}]*)?negative[\t\p{Zs}]+prompt[\t\p{Zs}]*:|[\t\p{Zs}]+[\p{Pd}\u2212][\t\p{Zs}]+negative[\t\p{Zs}]+prompt[\t\p{Zs}]*:|^[\t\p{Zs}]*[\p{Pd}\u2212][\t\p{Zs}]*)"#
+    )
+
+    // A numeric Steps header plus a known generation-settings key separates
+    // the technical suffix from the negative prompt. Do not truncate ordinary
+    // prose or an uncorroborated line such as "Steps: 30".
+    private static let generationHeader = try? NSRegularExpression(
+        pattern: #"(?im)^[\t\p{Zs}]*steps[\t\p{Zs}]*:[\t\p{Zs}]*[0-9]{1,6}(?=[\t\p{Zs}]*(?:,|$))"#
+    )
+    private static let generationKey = try? NSRegularExpression(
+        pattern: #"(?im)(?:^|[,])[\t\p{Zs}]*(?:sampler|scheduler|cfg[\t\p{Zs}]+scale|guidance[\t\p{Zs}]+scale|seed|size|model(?:[\t\p{Zs}]+hash)?|denoising[\t\p{Zs}]+strength|clip[\t\p{Zs}]+skip|version)[\t\p{Zs}]*:"#
     )
 
     private static func promptPair(in description: String) -> PromptPair? {
@@ -213,14 +241,20 @@ enum MediaMetadataPresentation {
         guard let separator = promptSeparator,
               let match = separator.firstMatch(in: description, range: full),
               let range = Range(match.range, in: description) else { return nil }
-        let end = NSMaxRange(match.range)
-        let remaining = NSRange(location: end, length: full.length - end)
-        guard separator.firstMatch(in: description, options: [.withTransparentBounds, .withoutAnchoringBounds],
-                                   range: remaining) == nil else { return nil }
         let positive = String(description[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
-        let negative = String(description[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        var negative = String(description[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        var generation: String?
+        let negativeRange = NSRange(negative.startIndex..<negative.endIndex, in: negative)
+        if let header = generationHeader?.firstMatch(in: negative, range: negativeRange),
+           let headerRange = Range(header.range, in: negative), headerRange.lowerBound != negative.startIndex {
+            let suffix = String(negative[headerRange.lowerBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if generationKey?.firstMatch(in: suffix, range: NSRange(suffix.startIndex..<suffix.endIndex, in: suffix)) != nil {
+                generation = suffix
+                negative = String(negative[..<headerRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
         guard !positive.isEmpty, !negative.isEmpty else { return nil }
-        return .init(positive: positive, negative: negative)
+        return .init(positive: positive, negative: negative, generation: generation)
     }
 
     /// Use explicit semantic names rather than expose the ImageIO dictionary

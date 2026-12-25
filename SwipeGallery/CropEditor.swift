@@ -8,7 +8,7 @@ struct ReviewCropBinding {
 
 /// The guide owns crop gestures and preparation only; it never creates another image.
 struct CropEditor: View {
-    let asset: PHAsset
+    let asset: PHAsset?
     @Binding var session: CropSession
     @Binding var prepared: CropPreparation?
     let photoSize: CGSize?
@@ -76,6 +76,7 @@ struct CropEditor: View {
             .task(id: reload) {
                 let snapshot = session.sessionID
                 prepared = nil
+                guard let asset else { preparationFailed = false; return }
                 let preparation = await PhotosMedia.prepareCrop(asset)
                 guard !Task.isCancelled, session.sessionID == snapshot else { return }
                 if let preparation {

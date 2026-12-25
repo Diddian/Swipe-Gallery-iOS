@@ -33,12 +33,12 @@ jpeg_base=base64.b64decode(
 description=b"Synthetic TIFF description\nSecond line\x00"
 def ifd(entries):
     return struct.pack("<H",len(entries))+b"".join(struct.pack("<HHII",*e) for e in entries)+struct.pack("<I",0)
-def exif_jpeg():
+def exif_jpeg(description=description):
     assert jpeg_base[:2]==b"\xff\xd8" and b"Exif\x00\x00" not in jpeg_base
     payload=b"Exif\x00\x00II\x2a\x00"+struct.pack("<I",8)+ifd([(270,2,len(description),26)])+description
     assert len(payload)<65534
     return jpeg_base[:2]+b"\xff\xe1"+struct.pack(">H",len(payload)+2)+payload+jpeg_base[2:]
-def standalone_tiff():
+def standalone_tiff(description=description):
     # Valid 2x2 uncompressed grayscale TIFF, single strip, independent tag270.
     base=8+2+11*12+4
     pixel=base+len(description)
@@ -48,7 +48,7 @@ def standalone_tiff():
              (279,4,1,4),(284,3,1,1)]
     data=b"II\x2a\x00"+struct.pack("<I",8)+ifd(entries)+description
     return data+b"\x00"*(pixel-len(data))+b"\x11\x22\x33\x44"
-def assert_raw_description(data, jpeg):
+def assert_raw_description(data, jpeg, description=description):
     if jpeg:
         assert data[:4]==b"\xff\xd8\xff\xe1"
         length=struct.unpack_from(">H",data,4)[0]
@@ -222,16 +222,23 @@ harness=r'''
             ("Garden - Negative prompt: blur, noise","Garden","blur, noise"),
             ("Garden\r\nNegative prompt: blur","Garden","blur"),
             ("Garden\n-\nblur","Garden","blur"),
-            ("東京\n- ぼけ","東京","ぼけ")
+            ("東京\n- ぼけ","東京","ぼけ"),
+            ("Film-grain\r\nDaylight\r\n-blurry\r\n-noise", "Film-grain\r\nDaylight", "blurry\r\n-noise"),
+            ("東京\u{2028}–ぼけ\u{2028}—変形", "東京", "ぼけ\u{2028}—変形"),
+            ("Garden\r−noise\r-blur", "Garden", "noise\r-blur"),
+            ("one\n- two\n- three", "one", "two\n- three"),
+            ("positive\n-2 exposure", "positive", "2 exposure"),
+            ("positive\nNegative prompt: blur\n- noise", "positive", "blur\n- noise"),
+            ("positive\n  —  glare\n- noise", "positive", "glare\n- noise")
         ] {
             let rows = MediaMetadataPresentation.expandedRows(summary:[],embedded:[.init(title:"Description",value:text)])
             check(rows == [.init(title:"Description",value:text),.init(title:"AI prompt",value:pos),.init(title:"Negative prompt",value:neg)],
                 "explicit separator, newline variants and non-ASCII text")
         }
-        for text in ["A normal description", "black-and-white", "one - two", "one\n- two\n- three",
-                     "- no positive", "positive\n- ", "positive\n-2 exposure", "one\nNegative prompt:\n"] {
+        for text in ["A normal description", "black-and-white", "one - two", "one — two",
+                     "- no positive", "positive\n- ", "one\nNegative prompt:\n"] {
             check(MediaMetadataPresentation.expandedRows(summary:[],embedded:[.init(title:"Description",value:text)]) ==
-                [.init(title:"Description",value:text)],"ambiguous, multiple or empty separators never fabricate prompts")
+                [.init(title:"Description",value:text)],"inline, absent or empty separators never fabricate prompts")
         }
         let realCombined = LocalMediaMetadata.image(at:paths[7])
         let realCombinedRows = MediaMetadataPresentation.expandedRows(summary:[],embedded:realCombined.fields)
@@ -240,6 +247,47 @@ harness=r'''
             realCombinedRows.contains(.init(title:"Negative prompt",value:"blur")),
             "actual embedded PNG Description reaches three independent presentation fields")
 
+        let aliases = [MediaMetadataField(title:"{TIFF} / ImageDescription", value:"A\r\nB\r\n-C\r\n-D"),
+                       MediaMetadataField(title:"XMP / dc:description[x-default]", value:"A\nB\n-C\n-D")]
+        check(MediaMetadataPresentation.expandedRows(summary:[],embedded:aliases).filter{$0.title=="AI prompt" || $0.title=="Negative prompt"} ==
+              [.init(title:"AI prompt",value:"A\r\nB"),.init(title:"Negative prompt",value:"C\r\n-D")],"line-ending aliases do not suppress equivalent prompt pair; first exact text retained")
+        let conflict = aliases + [.init(title:"PNG / Description",value:"Different\n-not same")]
+        check(!MediaMetadataPresentation.expandedRows(summary:[],embedded:conflict).contains{$0.title=="AI prompt" || $0.title=="Negative prompt"},"conflicting genuine descriptions are not silently mixed")
+        for (index,label) in [(8,"JPEG EXIF"),(9,"TIFF"),(10,"PNG iTXt")] {
+            let report = LocalMediaMetadata.image(at: paths[index])
+            let rows = MediaMetadataPresentation.expandedRows(summary:[],embedded:report.fields)
+            let raw = rows.filter{$0.title=="Description"}
+            let positives = rows.filter{$0.title=="AI prompt"}
+            let negatives = rows.filter{$0.title=="Negative prompt"}
+            check(!raw.isEmpty,"\(label) actual embedded Description reaches readable row")
+            if index < 10 {
+                check(positives.count == 1 && positives[0].value.replacingOccurrences(of:"\r\n",with:"\n") == "Film-grain\nDaylight" && negatives.count == 1 && negatives[0].value.replacingOccurrences(of:"\r\n",with:"\n") == "blurry\n-noise", "\(label) actual multi-paragraph/no-space metadata splits at first dash")
+            } else {
+                check(positives == [.init(title:"AI prompt",value:"東京\u{2028}光")] && negatives == [.init(title:"Negative prompt",value:"ぼけ\u{2028}—変形")], "PNG iTXt Unicode separators and dash are exact")
+            }
+            var prefs = MediaMetadataPreferences.defaults
+            prefs.setVisible(false,title:"Description")
+            check(MediaMetadataPresentation.expandedRows(summary:[],embedded:report.fields,preferences:prefs).filter{$0.title=="AI prompt" || $0.title=="Negative prompt"} == positives + negatives,"\(label) real derived rows independent from description visibility")
+        }
+        let ownerShape = "A green hillside under soft daylight.\n-noise, hard shadows, oversaturated\nSteps: 4, Sampler: DPM++ 2M, Seed: 123, Size: 768x1024"
+        let ownerShapeRows = MediaMetadataPresentation.expandedRows(summary:[],embedded:[.init(title:"Description",value:ownerShape)])
+        check(ownerShapeRows == [.init(title:"Description",value:ownerShape),.init(title:"AI prompt",value:"A green hillside under soft daylight."),.init(title:"Negative prompt",value:"noise, hard shadows, oversaturated"),.init(title:"Generation parameters",value:"Steps: 4, Sampler: DPM++ 2M, Seed: 123, Size: 768x1024")], "neutral exact reported grammar splits without prompt content disclosure")
+        let steps = "Steps: 28, Sampler: Euler, CFG scale: 7, Seed: 42"
+        let sourceWithSteps = "Garden\nDaylight\n-blur, noise\n" + steps
+        let expectedSteps = [MediaMetadataField(title:"Description",value:sourceWithSteps),.init(title:"AI prompt",value:"Garden\nDaylight"),.init(title:"Negative prompt",value:"blur, noise"),.init(title:"Generation parameters",value:steps)]
+        check(MediaMetadataPresentation.expandedRows(summary:[],embedded:[.init(title:"Description",value:sourceWithSteps)])==expectedSteps,"no-space first dash, line-leading Steps with generation signature splits separate exact suffix")
+        var stepsPrefs = MediaMetadataPreferences.defaults; stepsPrefs.setVisible(false,title:"Description"); stepsPrefs.setVisible(false,title:"Generation parameters")
+        check(MediaMetadataPresentation.expandedRows(summary:[],embedded:[.init(title:"Description",value:sourceWithSteps)],preferences:stepsPrefs)==Array(expectedSteps[1...2]),"prompt visibility independent from Description and generation parameters")
+        for text in ["Garden\n-blur\nSteps: 28", "Garden\n-blur\nSteps: climbing stairs", "Garden\n-blur, Steps: 28, Sampler: phrase"] {
+            let rows = MediaMetadataPresentation.expandedRows(summary:[],embedded:[.init(title:"Description",value:text)])
+            check(!rows.contains{$0.title=="Generation parameters"} && rows.contains{$0.title=="Negative prompt" && $0.value.contains("Steps:")},"ordinary prose/inline/uncorroborated Steps not truncated")
+        }
+        let explicitGeneration = MediaMetadataPresentation.expandedRows(summary:[],embedded:[.init(title:"Description",value:sourceWithSteps),.init(title:"PNG / parameters",value:"Explicit settings")])
+        check(explicitGeneration.filter{$0.title=="Generation parameters"} == [.init(title:"Generation parameters",value:"Explicit settings")],"explicit generation parameters take precedence")
+        for (index,label) in [(11,"JPEG"),(12,"TIFF"),(13,"PNG")] {
+            let rows = MediaMetadataPresentation.expandedRows(summary:[],embedded:LocalMediaMetadata.image(at:paths[index]).fields)
+            check(expectedSteps.allSatisfy{rows.contains($0)},"\(label) real embedded source yields positive, negative, technical settings and exact raw description")
+        }
         let actualJPEG = LocalMediaMetadata.image(at: paths[5])
         check(MediaMetadataPresentation.expandedRows(summary:[],embedded:actualJPEG.fields).filter{$0.title=="Description"} == [.init(title:"Description",value:description)],"actual normalized JPEG source produces one exact human label")
         print("PASS \(count) actual LocalMediaMetadata parser and presentation cases")
@@ -255,6 +303,15 @@ with tempfile.TemporaryDirectory(prefix='swipe-metadata-qa-') as td:
         assert_raw_description(data,is_jpeg)
         path=t/filename; path.write_bytes(data); fixtures.append(path)
     path=t/"combined-description.png"; path.write_bytes(png([chunk(b"tEXt",b"Description\x00Film-grain\n- blur")])); fixtures.append(path)
+    prompt_description=b"Film-grain\r\nDaylight\r\n-blurry\r\n-noise\x00"
+    for filename,data,is_jpeg in (("prompt-description.jpg",exif_jpeg(prompt_description),True),("prompt-description.tiff",standalone_tiff(prompt_description),False)):
+        assert_raw_description(data,is_jpeg,prompt_description)
+        path=t/filename; path.write_bytes(data); fixtures.append(path)
+    path=t/"unicode-prompt.png"; path.write_bytes(png([chunk(b"iTXt",b"Description\x00\x00\x00\x00\x00"+"東京\u2028光\u2028–ぼけ\u2028—変形".encode())])); fixtures.append(path)
+    steps_desc=b"Garden\nDaylight\n-blur, noise\nSteps: 28, Sampler: Euler, CFG scale: 7, Seed: 42\x00"
+    for filename,data,is_jpeg in (("steps.jpg",exif_jpeg(steps_desc),True),("steps.tiff",standalone_tiff(steps_desc),False)):
+        assert_raw_description(data,is_jpeg,steps_desc); path=t/filename; path.write_bytes(data); fixtures.append(path)
+    path=t/"steps.png";path.write_bytes(png([chunk(b"tEXt",b"Description\x00"+steps_desc[:-1])]));fixtures.append(path)
     print("PASS binary oracle: both independent JPEG EXIF and TIFF tag270 carry exact multiline ASCII + NUL", flush=True)
     if fixtures_only:
         # Optional independent local decoder; not a CI dependency.
