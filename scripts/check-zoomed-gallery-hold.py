@@ -10,15 +10,15 @@ runner = (root / "scripts/run-disposable-simulator-qa.sh").read_text()
 hold = gesture.partition("func didHold(")[2].partition("func didPinch")[0]
 present = card.partition("private func presentGrid()")[2].partition("private func mountedMedia")[0]
 checks = {
-    "hold has independent pinched-only policy, not review zoom policy":
-        "var acceptsGalleryHold: Bool { !pinched }" in gesture and "run.acceptsGalleryHold" in hold and "!zoomed" not in hold and "parent.zoomed" not in hold,
-    "only a stationary completed recognizer passes and no inline edit": "recognizer.state == .ended, !parent.disabled" in hold and
+    "hold has independent pinch-and-consumption policy, not review zoom policy":
+        "var acceptsGalleryHold: Bool { !pinched && !galleryHoldClaimed }" in gesture and "run.claimGalleryHold()" in hold and "!zoomed" not in hold and "parent.zoomed" not in hold,
+    "stationary single recognizer dispatches once at 300ms before release and no edit": "recognizer.state == .began, !parent.disabled" in hold and ".ended" not in hold and "recognizer.numberOfTouches == 1" in hold and "hold.minimumPressDuration = 0.30" in gesture and
         "hold.allowableMovement = 11" in gesture and "guard !disabled, !editing" in present and "disabled: disabled || editing" in card,
     "new clean touch restores hold but a second contact invalidates it": "pinched = false" in gesture.partition("if activeContacts == 0 {")[2].partition("}")[0] and
-        "if activeContacts + newContacts > 1 { pinched = true }" in gesture and "run.cancelReviewActions()" in gesture and "run.acceptsGalleryHold" in hold,
+        "if activeContacts + newContacts > 1 { pinched = true }" in gesture and "run.cancelReviewActions()" in gesture and "run.claimGalleryHold()" in hold and "galleryHoldClaimed = true" in gesture,
     "edge taps and delete/keep swipe retain the separate zoom guard":
         gesture.count("run.acceptsSingleFingerAction(zoomed: parent.zoomed)") >= 3 and
-        "func acceptsSingleFingerAction(zoomed: Bool) -> Bool { !pinched && !zoomed }" in gesture and
+        "func acceptsSingleFingerAction(zoomed: Bool) -> Bool { !pinched && !galleryHoldClaimed && !zoomed }" in gesture and
         "if panStartedZoomed" in gesture and "parent.pan(" in gesture,
     "hold and VoiceOver still share navigation and native player pause":
         "hold: presentGrid" in card and 'Text("Open gallery grid")) { presentGrid() }' in card and "player?.pause()" in present and "showGrid()" in present,

@@ -65,6 +65,17 @@ struct ReviewZoomRegression {
         touches.begin(activeContacts: 0, newContacts: 1)
         check(touches.acceptsGalleryHold && !touches.acceptsSingleFingerAction(zoomed: true),
               "next independent press opens Gallery without unlocking review decisions")
+        check(touches.claimGalleryHold(), "one fresh stationary touch claims Gallery on recognition")
+        check(!touches.claimGalleryHold(), "same hold cannot dispatch twice")
+        check(!touches.acceptsGalleryHold && !touches.acceptsSingleFingerAction(zoomed: false),
+              "claimed hold cannot later publish a tap or review decision")
+        touches.begin(activeContacts: 1, newContacts: 1)
+        check(!touches.claimGalleryHold() && touches.pinched, "later pinch cannot resurrect claimed hold")
+        touches.begin(activeContacts: 0, newContacts: 1)
+        check(touches.acceptsGalleryHold && touches.acceptsSingleFingerAction(zoomed: false),
+              "only a separate new contact restores deliberate actions")
+        touches.begin(activeContacts: 1, newContacts: 1)
+        check(!touches.claimGalleryHold(), "pinch before threshold never claims Gallery")
         touches.begin(activeContacts: 0, newContacts: 1, reviewReady: false)
         check(!touches.reviewReadyAtStart && touches.acceptsSingleFingerAction(zoomed: false),
               "blank touch can browse but cannot become a review decision")

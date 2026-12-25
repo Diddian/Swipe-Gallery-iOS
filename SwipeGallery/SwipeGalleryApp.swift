@@ -125,6 +125,7 @@ struct GalleryView: View {
         }
     }
 
+    @AppStorage(ComparisonPreferences.skipConfirmationKey) private var skipFadeConfirmation = false
     @State private var fadePicking = false
     @State private var fadeAssets: [PHAsset] = []
     @State private var fadePresented = false
@@ -138,7 +139,17 @@ struct GalleryView: View {
             fadeAssets.remove(at: index)
         } else if fadeAssets.count < 2 {
             fadeAssets.append(asset)
+            if skipFadeConfirmation && fadeAssets.count == 2 { presentFadePair() }
         }
+    }
+
+    private func presentFadePair() {
+        guard route == .grid, fadePicking, fadeAssets.count == 2,
+              fadeAssets[0].localIdentifier != fadeAssets[1].localIdentifier,
+              fadeAssets.allSatisfy({ $0.mediaType == .image }),
+              fadePresentedAssets.isEmpty, !fadePresented, !store.working else { return }
+        fadePresentedAssets = fadeAssets
+        fadePresented = true
     }
 
     private func requestCloseFade() {
@@ -172,16 +183,13 @@ struct GalleryView: View {
     }
 
     private var navigationDock: some View {
-        GalleryControlGroup {
-            GalleryNavigationItem(title: "Review", symbol: "rectangle.stack.fill",
-                                  identifier: "Back to review", selected: route == .review) {
+        GalleryRouteDock(selected: route == .review ? 0 : 1) { destination in
+            if destination == 0 {
                 guard route != .review else { return }
                 cancelFade()
                 animate { selectionPreview.invalidate(); selection = nil; route = .review }
-            }
-            GalleryNavigationItem(title: "Gallery", symbol: "square.grid.2x2.fill",
-                                  identifier: "open-grid", selected: route == .grid) {
-                if route != .grid { openGrid() }
+            } else if route != .grid {
+                openGrid()
             }
         }
         .frame(maxWidth: 240)
@@ -283,6 +291,13 @@ struct GalleryView: View {
                           comparisonSelection: fadePicking ? fadeAssets.map(\.localIdentifier) : nil)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .disabled(store.working)
+                    // Inset the ordinary grid's scroll safe area, rather than
+                    // clipping its viewport above the glass navigation pill.
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        if !fadePicking && !showsActions && showsNavigation {
+                            navigationDock.transition(dockTransition)
+                        }
+                    }
             } else if let asset = displayedAsset {
                 ZStack {
                     card(for: asset)
@@ -294,18 +309,26 @@ struct GalleryView: View {
             }
 
             if fadePicking && route == .grid {
-                Button("Compare A and B") {
-                    guard fadeAssets.count == 2, fadePresentedAssets.isEmpty, !store.working else { return }
-                    fadePresentedAssets = fadeAssets
-                    fadePresented = true
-                }
-                    .buttonStyle(.borderedProminent)
+                GalleryControlGroup {
+                    Button(action: presentFadePair) {
+                        Text("Compare A and B")
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity, minHeight: GalleryDockMetrics.itemHeight)
+                            .foregroundStyle(.white)
+                            .background(Color.accentColor, in: Capsule())
+                            .contentShape(Capsule())
+                    }
+                    .buttonStyle(GalleryPressStyle())
+                    .opacity(fadeAssets.count == 2 && !store.working ? 1 : 0.38)
                     .disabled(fadeAssets.count != 2 || store.working)
                     .accessibilityIdentifier("start-fade-comparison")
+                }
+                .frame(maxWidth: 240)
+                .padding(.horizontal, 16)
             } else if showsActions {
                 footer
                     .transition(dockTransition)
-            } else if showsNavigation {
+            } else if showsNavigation && route != .grid {
                 navigationDock
                     .transition(dockTransition)
             }
@@ -672,7 +695,7 @@ struct GalleryView: View {
                         fadeAssets = []
                         fadePicking = true
                     } label: {
-                        FadeBlendIcon().stroke(lineWidth: 1.8).frame(width: 24, height: 24)
+                        FadeBlendIcon().frame(width: 28, height: 28)
                             .frame(minWidth: 44, minHeight: 44)
                     }
                     .accessibilityLabel("Blend photos")
@@ -1747,23 +1770,26 @@ private struct GallerySheetView: View {
 }
 
 
-private struct FadeBlendIcon: Shape {
-    func path(in rect: CGRect) -> Path {
-        // Photo frame with a circular blend aperture and progressively smaller
-        // dots: distinct from the existing Copy/stack and crop symbols.
-        let s = min(rect.width, rect.height)
-        let x = rect.midX - s / 2, y = rect.midY - s / 2
-        var path = Path()
-        path.addRoundedRect(in: CGRect(x: x + s * 0.10, y: y + s * 0.13,
-                                      width: s * 0.80, height: s * 0.69),
-                            cornerSize: CGSize(width: s * 0.12, height: s * 0.12))
-        path.addEllipse(in: CGRect(x: x + s * 0.30, y: y + s * 0.22,
-                                  width: s * 0.40, height: s * 0.40))
-        for (index, d) in ([0.065, 0.045, 0.025] as [CGFloat]).enumerated() {
-            path.addEllipse(in: CGRect(x: x + s * (0.32 + CGFloat(index) * 0.14),
-                                      y: y + s * 0.69, width: s * d, height: s * d))
+private struct FadeBlendIcon: View {
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 5)
+                .strokeBorder(style: StrokeStyle(lineWidth: 1.8, lineJoin: .round))
+            VStack(spacing: 2) {
+                Spacer(minLength: 0)
+                ForEach(0..<3) { row in
+                    HStack(spacing: 2) {
+                        ForEach(0..<3) { _ in
+                            RoundedRectangle(cornerRadius: 1)
+                                .frame(width: CGFloat(2 + row), height: CGFloat(2 + row))
+                        }
+                    }
+                }
+            }
+            .padding(.bottom, 4)
         }
-        return path
+        .aspectRatio(1, contentMode: .fit)
+        .accessibilityHidden(true)
     }
 }
 
@@ -1777,11 +1803,12 @@ private struct FadeComparisonScreen: View {
     @State private var b: UIImage?
     @State private var loadID = UUID()
     @State private var failed = false
-    @State private var held = false
+    @State private var heldOpacity: Double?
     @State private var accessibleOverlay = false
     @State private var previewStart: Date?
-    @State private var settings = ComparisonTimeline.Settings()
+    @State private var settings = ComparisonPreferences.loadTiming()
     @State private var showOptions = false
+    @State private var hudHidden = false
     @State private var zoomReset = UUID()
     @State private var swappedOrder = false
     @State private var exportTask: Task<Void, Never>?
@@ -1796,6 +1823,8 @@ private struct FadeComparisonScreen: View {
     @AppStorage("comparisonPhotoImportUnconfirmed") private var uncertainSave = false
     private var ready: Bool { a != nil && b != nil && !failed }
     private var busy: Bool { exportTask != nil || saving }
+    private var requiresHUD: Bool { busy || uncertainSave || status != nil }
+    private var hidesHUD: Bool { hudHidden && !requiresHUD }
 
     var body: some View {
         ZStack {
@@ -1805,17 +1834,18 @@ private struct FadeComparisonScreen: View {
                     let opacity = displayedOpacity(at: context.date)
                     FadeComparisonCanvas(a: a, b: b, opacity: opacity,
                                          animated: previewStart == nil && !reduceMotion,
+                                         holdActive: heldOpacity != nil,
                                          enableHold: !busy && previewStart == nil && scenePhase == .active,
                                          reset: zoomReset,
                                          onHold: { value in
-                                             if value { accessibleOverlay = false }
-                                             held = value
+                                             if value != nil { accessibleOverlay = false }
+                                             heldOpacity = value
                                          })
                         .ignoresSafeArea()
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel("Photo comparison")
                         .accessibilityValue(opacity > 0.99 ? "B" : opacity < 0.01 ? "A" : "Blend")
-                        .accessibilityHint("Hold to see B. Use Compare button as an alternative.")
+                        .accessibilityHint("Hold to see B, drag in either direction to show more A, return toward your starting point to see B, and release to return to A. Use Compare button as an alternative.")
                         .accessibilityIdentifier("hold-fade")
                         .accessibilityAction(named: Text("Toggle comparison")) { toggleComparison() }
                 }
@@ -1835,52 +1865,79 @@ private struct FadeComparisonScreen: View {
             }
 
             VStack(spacing: 0) {
-                // Real sibling controls, with symmetric side widths to keep the passive stage label centered.
-                // No stacked overlays that can obscure another button's hit region.
                 HStack(spacing: 8) {
-                    HStack(spacing: 0) {
-                        control("Close comparison", icon: "xmark", identifier: "comparison-close") {
-                            guard !busy else { return }
-                            GalleryDiagnostics.record("comparison.close.action")
-                            onClose()
+                    if !hidesHUD {
+                        HStack(spacing: 8) {
+                            control("Close comparison", icon: "xmark", identifier: "comparison-close") {
+                                guard !busy else { return }
+                                GalleryDiagnostics.record("comparison.close.action")
+                                onClose()
+                            }
+                            .disabled(busy)
+                            Spacer(minLength: 0)
+                            if ready {
+                                control("Reset zoom", icon: "arrow.up.left.and.arrow.down.right", identifier: "comparison-reset-zoom") {
+                                    heldOpacity = nil; zoomReset = UUID()
+                                }
+                                control("Swap A and B", icon: "arrow.left.arrow.right", identifier: "comparison-stage-swap") {
+                                    let previousA = a
+                                    a = b; b = previousA
+                                    swappedOrder.toggle()
+                                    stopPreview(); zoomReset = UUID(); discardTemp(); if !uncertainSave { status = nil }
+                                }
+                                .accessibilityValue(swappedOrder ? "Original B then A" : "Original A then B")
+                                .disabled(busy)
+                            }
                         }
-                        .disabled(busy)
+                        .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                    } else {
                         Spacer(minLength: 0)
                     }
-                    .frame(width: 96, alignment: .leading)
-                    Spacer(minLength: 0)
                     if ready {
-                        Text(previewStart != nil ? "Preview" : held || accessibleOverlay ? "B" : "A")
-                            .font(.headline.monospaced())
-                            .frame(minWidth: 44, minHeight: 44)
-                            .galleryGlass(in: Capsule())
-                            .accessibilityHidden(true)
-                            .allowsHitTesting(false)
-                    }
-                    Spacer(minLength: 0)
-                    HStack(spacing: 8) {
-                        if ready {
-                            control("Reset zoom", icon: "arrow.up.left.and.arrow.down.right", identifier: "comparison-reset-zoom") {
-                                zoomReset = UUID()
+                        control(hidesHUD ? "Show controls" : "Hide controls",
+                                icon: hidesHUD ? "arrow.down.left.and.arrow.up.right" : "arrow.up.right.and.arrow.down.left",
+                                identifier: "comparison-toggle-hud") {
+                            guard !requiresHUD else { return }
+                            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                                hudHidden.toggle()
                             }
-                            control("Swap A and B", icon: "arrow.left.arrow.right", identifier: "comparison-stage-swap") {
-                                let previousA = a
-                                a = b; b = previousA
-                                swappedOrder.toggle()
-                                stopPreview(); zoomReset = UUID(); discardTemp(); if !uncertainSave { status = nil }
-                            }
-                            .accessibilityValue(swappedOrder ? "Original B then A" : "Original A then B")
-                            .disabled(busy)
                         }
+                        .accessibilityValue(hidesHUD ? "Hidden" : "Visible")
+                        .disabled(requiresHUD)
                     }
-                    .frame(width: 96, alignment: .trailing)
                 }
                 .frame(minHeight: 44)
+                // The centered title is passive, never another glass control.
+                // Keep it inside the gap between the 44pt Close and the three
+                // 44pt trailing targets; on narrow windows it shifts rather than overlaps.
+                .overlay {
+                    if ready && !hidesHUD {
+                        GeometryReader { proxy in
+                            let width = min(CGFloat(84), max(1, proxy.size.width - 208))
+                            let centerX = min(max(proxy.size.width / 2, 52 + width / 2),
+                                              proxy.size.width - 156 - width / 2)
+                            Text(previewStart != nil ? "Preview" :
+                                 (heldOpacity.map { $0 > 0.99 ? "B" : $0 < 0.01 ? "A" : "Blend" }
+                                  ?? (accessibleOverlay ? "B" : "A")))
+                                .font(.headline.monospaced())
+                                .lineLimit(1)
+                                .minimumScaleFactor(0.5)
+                                .frame(width: width)
+                                .position(x: centerX, y: proxy.size.height / 2)
+                                .accessibilityHidden(true)
+                                .allowsHitTesting(false)
+                        }
+                        .accessibilityHidden(true)
+                        .allowsHitTesting(false)
+                        .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+                    }
+                }
                 .padding(.horizontal, 12).padding(.top, 8)
                 Spacer(minLength: 0)
-                if ready {
+                if ready && !hidesHUD {
                     bottomControls
                         .padding(.horizontal, 12).padding(.bottom, 8)
+                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 }
             }
         }
@@ -1899,9 +1956,13 @@ private struct FadeComparisonScreen: View {
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { stopPreview() }
         }
-        .onChange(of: settings) { _, _ in
+        .onChange(of: settings) { _, newSettings in
+            ComparisonPreferences.saveTiming(newSettings)
             discardTemp(); if !uncertainSave { status = nil }
             if previewStart != nil { previewStart = .now }
+        }
+        .onChange(of: requiresHUD) { _, required in
+            if required { hudHidden = false }
         }
         .onAppear { visible = true }
         .onDisappear {
@@ -1920,7 +1981,7 @@ private struct FadeComparisonScreen: View {
             let frame = Int(elapsed * Double(timeline.framesPerSecond)) % max(1, timeline.frameCount)
             return timeline.opacity(atFrame: frame)
         }
-        return held || accessibleOverlay ? 1 : 0
+        return heldOpacity ?? (accessibleOverlay ? 1 : 0)
     }
 
     private var bottomControls: some View {
@@ -1951,6 +2012,7 @@ private struct FadeComparisonScreen: View {
                         ProgressView(value: progress)
                     }
                     Text(saving ? "Saving to Photos…" : "Creating video… \(Int(progress * 100))%")
+                        .accessibilityIdentifier("comparison-export-progress")
                         .font(.caption.monospacedDigit())
                     if !saving {
                         Button("Cancel") { exportTask?.cancel() }
@@ -1995,7 +2057,7 @@ private struct FadeComparisonScreen: View {
             .padding(6)
             .galleryGlass(in: RoundedRectangle(cornerRadius: 24))
             if !showOptions && !busy {
-                Text("Hold photo to compare · Pinch to zoom")
+                Text("Hold and drag to blend · Pinch to zoom")
                     .font(.caption).foregroundStyle(GalleryTheme.secondary)
                     .accessibilityHidden(true)
             }
@@ -2014,20 +2076,21 @@ private struct FadeComparisonScreen: View {
             Text("A → Blend → B → Loop")
                 .font(.caption).foregroundStyle(GalleryTheme.secondary)
             timingSlider("A hold", value: $settings.baseHold, range: 0...30, step: 0.1, id: "comparison-a-hold")
-            timingSlider("Fade to blend", value: $settings.fadeToBlend, range: (1.0 / 30)...2, step: 1.0 / 30, id: "comparison-fade-to-blend")
+            timingSlider("Fade to blend", value: $settings.fadeToBlend, range: ComparisonPreferences.timingFadeRange, step: 1.0 / 30, id: "comparison-fade-to-blend")
             HStack {
                 Text("Blend opacity").frame(width: 92, alignment: .leading)
                 Slider(value: $settings.blendOpacity, in: 0.4...0.6, step: 0.01)
                     .accessibilityLabel("Blend opacity")
+                    .accessibilityValue("\(Int((settings.blendOpacity * 100).rounded()))%")
                     .accessibilityIdentifier("comparison-blend-opacity")
                 Text("\(Int((settings.blendOpacity * 100).rounded()))%")
                     .monospacedDigit().frame(minWidth: 46, alignment: .trailing)
             }
             .font(.footnote)
             timingSlider("Blend hold", value: $settings.blendHold, range: 0...30, step: 0.1, id: "comparison-mid-hold")
-            timingSlider("Fade to B", value: $settings.fadeToFull, range: (1.0 / 30)...2, step: 1.0 / 30, id: "comparison-fade-to-full")
+            timingSlider("Fade to B", value: $settings.fadeToFull, range: ComparisonPreferences.timingFadeRange, step: 1.0 / 30, id: "comparison-fade-to-full")
             timingSlider("B hold", value: $settings.fullHold, range: 0...30, step: 0.1, id: "comparison-final-hold")
-            timingSlider("Fade to A", value: $settings.fadeBack, range: (1.0 / 30)...2, step: 1.0 / 30, id: "comparison-fade-back")
+            timingSlider("Fade to A", value: $settings.fadeBack, range: ComparisonPreferences.timingFadeRange, step: 1.0 / 30, id: "comparison-fade-back")
             HStack {
                 Text("Silent video · New item only")
                     .font(.caption).foregroundStyle(GalleryTheme.secondary)
@@ -2047,6 +2110,7 @@ private struct FadeComparisonScreen: View {
             Text(label).frame(width: 92, alignment: .leading)
             Slider(value: value, in: range, step: step)
                 .accessibilityLabel(label)
+                .accessibilityValue("\(value.wrappedValue.formatted(.number.precision(.fractionLength(2)))) s")
                 .accessibilityIdentifier(id)
             Text("\(value.wrappedValue.formatted(.number.precision(.fractionLength(2)))) s")
                 .monospacedDigit().frame(minWidth: 46, alignment: .trailing)
@@ -2078,17 +2142,17 @@ private struct FadeComparisonScreen: View {
 
     private func toggleComparison() {
         guard !busy, previewStart == nil, ready else { return }
-        held = false
+        heldOpacity = nil
         accessibleOverlay.toggle()
     }
 
     private func togglePreview() {
-        held = false; accessibleOverlay = false
+        heldOpacity = nil; accessibleOverlay = false
         previewStart = previewStart == nil ? .now : nil
     }
 
     private func stopPreview() {
-        held = false; accessibleOverlay = false; previewStart = nil
+        heldOpacity = nil; accessibleOverlay = false; previewStart = nil
     }
 
     private func beginExport() {
@@ -2166,16 +2230,18 @@ private struct FadeComparisonCanvas: UIViewRepresentable {
     let b: UIImage
     let opacity: Double
     let animated: Bool
+    let holdActive: Bool
     let enableHold: Bool
     let reset: UUID
-    let onHold: (Bool) -> Void
+    let onHold: (Double?) -> Void
 
     func makeUIView(context: Context) -> FadeComparisonScrollView { FadeComparisonScrollView(frame: .zero) }
 
     func updateUIView(_ view: FadeComparisonScrollView, context: Context) {
         view.onHold = onHold
         view.configure(a: a, b: b, canvasSize: PhotoComparisonExporter.canvasSize(for: a),
-                       opacity: CGFloat(opacity), animated: animated, enableHold: enableHold, reset: reset)
+                       opacity: CGFloat(opacity), animated: animated, holdActive: holdActive,
+                       enableHold: enableHold, reset: reset)
     }
 
     static func dismantleUIView(_ view: FadeComparisonScrollView, coordinator: ()) {
@@ -2192,13 +2258,16 @@ private final class FadeComparisonScrollView: UIScrollView, UIScrollViewDelegate
     private var aspect: CGFloat = 1
     private var fittedViewport = CGSize.zero
     private var presentedOpacity: CGFloat = 0
-    private var held = false
-    var onHold: ((Bool) -> Void)?
+    private var presentedHoldActive = false
+    private var scrub = ComparisonScrubState()
+    private var didLogBlend = false
+    var onHold: ((Double?) -> Void)?
 
     private lazy var holdRecognizer: UILongPressGestureRecognizer = {
         let recognizer = UILongPressGestureRecognizer(target: self, action: #selector(holdChanged(_:)))
-        recognizer.minimumPressDuration = 0
-        recognizer.allowableMovement = 8
+        recognizer.minimumPressDuration = 0.12
+        recognizer.allowableMovement = 12
+        recognizer.numberOfTouchesRequired = 1
         recognizer.cancelsTouchesInView = false
         recognizer.delegate = self
         return recognizer
@@ -2228,7 +2297,7 @@ private final class FadeComparisonScrollView: UIScrollView, UIScrollViewDelegate
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
     func configure(a: UIImage, b: UIImage, canvasSize: CGSize, opacity: CGFloat,
-                   animated: Bool, enableHold: Bool, reset: UUID) {
+                   animated: Bool, holdActive: Bool, enableHold: Bool, reset: UUID) {
         let newPair = aLayer.image !== a || bLayer.image !== b
         if newPair {
             aLayer.image = a; bLayer.image = b
@@ -2236,6 +2305,7 @@ private final class FadeComparisonScrollView: UIScrollView, UIScrollViewDelegate
             fittedViewport = .zero
         }
         if newPair || resetToken != reset {
+            scrub.cancel()
             resetToken = reset
             setZoomScale(1, animated: false)
             fittedViewport = .zero
@@ -2247,12 +2317,15 @@ private final class FadeComparisonScrollView: UIScrollView, UIScrollViewDelegate
             let callback = onHold
             onHold = nil
             holdRecognizer.isEnabled = enableHold
-            if !enableHold { held = false }
+            if !enableHold { scrub.cancel() }
             onHold = callback
         }
+        let animateTransition = ComparisonScrubState.shouldAnimateTransition(
+            animationsAllowed: animated, wasHolding: presentedHoldActive, isHolding: holdActive)
+        presentedHoldActive = holdActive
         guard abs(presentedOpacity - opacity) > 0.0001 else { return }
         presentedOpacity = opacity
-        if animated {
+        if animateTransition {
             UIView.animate(withDuration: 0.13, delay: 0,
                            options: [.beginFromCurrentState, .allowUserInteraction, .curveEaseOut]) {
                 self.bLayer.alpha = opacity
@@ -2293,28 +2366,61 @@ private final class FadeComparisonScrollView: UIScrollView, UIScrollViewDelegate
 
     func viewForZooming(in scrollView: UIScrollView) -> UIView? { canvas }
     func scrollViewDidZoom(_ scrollView: UIScrollView) { centerCanvas() }
-    func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) { setHeld(false) }
-    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { setHeld(false) }
+    func scrollViewWillBeginZooming(_ scrollView: UIScrollView, with view: UIView?) { cancelScrub() }
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { cancelScrub() }
 
     @objc private func holdChanged(_ gesture: UILongPressGestureRecognizer) {
+        let pinch = pinchGestureRecognizer?.state
+        guard pinch != .began && pinch != .changed else { cancelScrub(); return }
+        // A viewport (rather than scroll content) coordinate is stable while zoomed.
+        let x = Double(gesture.location(in: self).x - bounds.minX)
+        let previous = scrub.opacity
         switch gesture.state {
         case .began:
-            if pinchGestureRecognizer?.state != .began && pinchGestureRecognizer?.state != .changed {
-                setHeld(true)
+            didLogBlend = false
+            scrub.begin(x: x, viewportWidth: Double(bounds.width))
+            if scrub.opacity != nil { recordFixtureScrub("begin") }
+        case .changed:
+            scrub.move(x: x)
+            if let value = scrub.opacity, value > 0.05 && value < 0.95 && !didLogBlend {
+                didLogBlend = true
+                recordFixtureScrub("blend")
             }
         case .ended, .cancelled, .failed:
-            setHeld(false)
+            scrub.cancel()
+            if previous != nil { recordFixtureScrub("end") }
         default:
             break
         }
+        if scrub.opacity != previous { onHold?(scrub.opacity) }
     }
 
-    private func setHeld(_ value: Bool) {
-        if held != value { held = value; onHold?(value) }
+    private func cancelScrub() {
+        let wasActive = scrub.opacity != nil
+        scrub.cancel()
+        if wasActive {
+            recordFixtureScrub("end")
+            onHold?(nil)
+        }
+    }
+
+    private func recordFixtureScrub(_ phase: String) {
+#if DEBUG
+        // At most three fixed milestones in a disposable UI test. No production
+        // image data, coordinates, identifiers, per-frame logs or disk churn.
+        if ProcessInfo.processInfo.environment["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] == "1" {
+            GalleryDiagnostics.record("comparison.scrub." + phase)
+        }
+#endif
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
                            shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        true
+        // A stationary hold claims its subsequent horizontal movement; an
+        // immediate drag can still pan a zoomed image. Pinch may interrupt
+        // either gesture and its delegate resets the preview to A.
+        let holdAndPan = (gestureRecognizer === holdRecognizer && otherGestureRecognizer === panGestureRecognizer) ||
+                         (otherGestureRecognizer === holdRecognizer && gestureRecognizer === panGestureRecognizer)
+        return !holdAndPan
     }
 }

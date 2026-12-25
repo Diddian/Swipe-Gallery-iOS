@@ -128,13 +128,20 @@ extension View {
     }
 }
 
+/// Shared dimensions for the ordinary navigation and comparison entry pills.
+enum GalleryDockMetrics {
+    static let itemHeight: CGFloat = 50
+    static let navigationPadding: CGFloat = 3
+    static let actionPadding: CGFloat = 4
+}
+
 /// The chrome is one material. Buttons are content, never separate glass tiles.
 struct GalleryControlGroup<Content: View>: View {
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         HStack(spacing: 0, content: content)
-            .padding(3)
+            .padding(GalleryDockMetrics.navigationPadding)
             .galleryGlass(in: Capsule())
     }
 }
@@ -154,8 +161,7 @@ struct ReviewDock<Content: View>: View {
 
     var body: some View {
         content()
-            .padding(.horizontal, 4)
-            .padding(.vertical, 4)
+            .padding(GalleryDockMetrics.actionPadding)
             .galleryGlass(in: Capsule())
             .frame(maxWidth: 420)
             .padding(.horizontal, 16)
@@ -172,29 +178,151 @@ struct ReviewDockRow<Content: View>: View {
     }
 }
 
-struct GalleryNavigationItem: View {
-    let title: LocalizedStringKey
-    let symbol: String
-    let identifier: String
-    let selected: Bool
-    let action: () -> Void
+/// One contextual navigation row, with the live route as its only selection
+/// owner. Preview geometry, touch lifecycle and lens motion stay local.
+struct GalleryRouteDock: View {
+    let selected: Int
+    let onSelect: (Int) -> Void
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @State private var rowSize: CGSize = .zero
+    @GestureState private var touch: DragGesture.Value? = nil
+    @State private var originSize: CGSize?
+    @State private var didMove = false
+    @State private var invalidated = false
+
+    private var geometry: GalleryNavigationMotion {
+        GalleryNavigationMotion(size: rowSize, count: 2)
+    }
+    private var sample: GalleryNavigationMotion.Sample? {
+        guard isEnabled, !invalidated, scenePhase == .active, let touch else { return nil }
+        return geometry.sample(start: touch.startLocation, location: touch.location)
+    }
+    private var preview: Int { sample?.candidate ?? selected }
+    private var lensAnimation: Animation? { reduceMotion ? nil : .spring(duration: 0.28, bounce: 0.18) }
 
     var body: some View {
-        Button(action: action) {
+        HStack(spacing: 0) {
+            item("Review", symbol: "rectangle.stack.fill", identifier: "Back to review", index: 0)
+            item("Gallery", symbol: "square.grid.2x2.fill", identifier: "open-grid", index: 1)
+        }
+        .background {
+            GeometryReader { measured in
+                let visibleGeometry = GalleryNavigationMotion(size: measured.size, count: 2)
+                let pressed = sample != nil
+                let center = reduceMotion
+                    ? visibleGeometry.center(for: preview)
+                    : sample?.center ?? visibleGeometry.center(for: selected)
+                GalleryNavigationLens(lifted: pressed && !reduceMotion)
+                    .frame(width: max(0, visibleGeometry.slotWidth - 2), height: max(0, measured.size.height - 2))
+                    .scaleEffect(x: pressed && !reduceMotion ? 1.04 : 1,
+                                 y: pressed && !reduceMotion ? 1.12 : 1)
+                    .position(x: center, y: measured.size.height / 2)
+                    .offset(y: pressed && !reduceMotion ? -2 : 0)
+                    .animation(lensAnimation, value: pressed)
+                    .animation(lensAnimation, value: selected)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .contentShape(Rectangle())
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { updated in
+            if let originSize, originSize != updated { invalidated = true }
+            rowSize = updated
+        }
+        // Capture at touch-down. Standard Buttons still support VoiceOver,
+        // keyboard and pointer activation independently from the drag gesture.
+        .highPriorityGesture(navigationTouch, including: isEnabled && !voiceOver ? .all : .subviews)
+        .onChange(of: touch != nil) { _, active in
+            if !active { cancelTouchIfNeeded() }
+        }
+        .onChange(of: isEnabled) { _, enabled in
+            if !enabled && originSize != nil { invalidated = true }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active && originSize != nil { invalidated = true }
+        }
+        .onDisappear { cancelTouchIfNeeded() }
+        .padding(GalleryDockMetrics.navigationPadding)
+        .galleryGlass(in: Capsule(), interactive: !reduceMotion)
+    }
+
+    private func item(_ title: LocalizedStringKey, symbol: String, identifier: String, index: Int) -> some View {
+        Button { select(index) } label: {
             VStack(spacing: 3) {
                 Image(systemName: symbol).font(.body.weight(.semibold))
                     .accessibilityHidden(true)
-                Text(title).font(.caption.weight(selected ? .semibold : .medium))
+                Text(title).font(.caption.weight(preview == index ? .semibold : .medium))
                     .lineLimit(1).minimumScaleFactor(0.75)
             }
-            .foregroundStyle(selected ? GalleryTheme.ink : GalleryTheme.secondary)
-            .frame(minWidth: 56, idealWidth: 72, maxWidth: .infinity, minHeight: 50)
-            .background(selected ? GalleryTheme.ink.opacity(0.14) : Color.clear, in: Capsule())
-            .contentShape(Capsule())
+            .foregroundStyle(preview == index ? Color(uiColor: .systemBlue) : GalleryTheme.secondary)
+            .frame(minWidth: 56, idealWidth: 72, maxWidth: .infinity, minHeight: GalleryDockMetrics.itemHeight)
+            .contentShape(Rectangle())
         }
         .buttonStyle(GalleryPressStyle())
         .accessibilityIdentifier(identifier)
-        .accessibilityAddTraits(selected ? .isSelected : [])
+        // The highlight may preview a destination; accessibility selection
+        // changes only when the real route actually changes.
+        .accessibilityAddTraits(selected == index ? .isSelected : [])
+    }
+
+    private var navigationTouch: some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .local)
+            .updating($touch) { value, state, transaction in
+                transaction.animation = nil
+                state = value
+            }
+            .onChanged { value in
+                guard isEnabled, scenePhase == .active else { invalidated = true; return }
+                if originSize == nil { originSize = rowSize }
+                if !didMove, GalleryNavigationMotion.moved(from: value.startLocation, to: value.location) {
+                    didMove = true
+                    recordFixtureDrag(.begin)
+                }
+            }
+            .onEnded { value in
+                let moved = GalleryNavigationMotion.moved(from: value.startLocation, to: value.location)
+                let sameGeometry = originSize == rowSize || (originSize == nil && !moved)
+                let destination = isEnabled && !invalidated && scenePhase == .active && sameGeometry
+                    ? geometry.release(start: value.startLocation, location: value.location) : nil
+                if didMove {
+                    recordFixtureDrag(destination == nil ? .cancel : .commit)
+                }
+                clearTouch()
+                if let destination { select(destination) }
+            }
+    }
+
+    private enum FixtureDragEvent: String {
+        case begin = "navigation.drag.begin"
+        case commit = "navigation.drag.commit"
+        case cancel = "navigation.drag.cancel"
+    }
+
+    private func recordFixtureDrag(_ event: FixtureDragEvent) {
+        #if DEBUG && targetEnvironment(simulator)
+        guard ProcessInfo.processInfo.environment["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] == "1" else { return }
+        GalleryDiagnostics.record(event.rawValue)
+        #endif
+    }
+
+    private func select(_ index: Int) {
+        guard isEnabled, scenePhase == .active, index != selected else { return }
+        UISelectionFeedbackGenerator().selectionChanged()
+        onSelect(index)
+    }
+
+    private func clearTouch() {
+        originSize = nil
+        didMove = false
+        invalidated = false
+    }
+
+    private func cancelTouchIfNeeded() {
+        if didMove { recordFixtureDrag(.cancel) }
+        clearTouch()
     }
 }
 
@@ -271,13 +399,14 @@ struct ReviewDockButton: View {
             }
         }
         .padding(.horizontal, 3)
-        .frame(minWidth: 44, maxWidth: .infinity, minHeight: 50)
+        .frame(minWidth: 44, maxWidth: .infinity, minHeight: GalleryDockMetrics.itemHeight)
         .foregroundStyle(style.tint)
     }
 }
 
 struct GallerySettingsView: View {
     @Binding var showSwipeGuide: Bool
+    @AppStorage(ComparisonPreferences.skipConfirmationKey) private var skipFadeConfirmation = false
     var openSampleBurst: () -> Void
     @Environment(\.dismiss) private var dismiss
 
@@ -290,6 +419,14 @@ struct GallerySettingsView: View {
                     Text("Review")
                 } footer: {
                     Text("Show the practice guide when a photo is available. You can skip it anytime.")
+                }
+                Section {
+                    Toggle("Open comparison after selecting two photos", isOn: $skipFadeConfirmation)
+                        .accessibilityIdentifier("gallery-settings-comparison-skip-confirmation")
+                } header: {
+                    Text("Comparison")
+                } footer: {
+                    Text("Skip the Compare A and B step. Does not change your review queue.")
                 }
                 Section {
                     NavigationLink {

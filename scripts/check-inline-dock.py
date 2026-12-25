@@ -8,14 +8,20 @@ app, card, best, rotate, crop, dock = map(read, ["SwipeGalleryApp", "ReviewCard"
 kept_start = 'GalleryCompletionAction(title: keptResumeID == nil ? "Review kept" : "Continue kept review"'
 kept_cta = app.partition(kept_start)[2].partition('accessibilityIdentifier("review-kept")')[0]
 navigation = app.partition("private var navigationDock:")[2].partition("private var showingBestShot:")[0]
+navigation_component = dock.partition("struct GalleryRouteDock:")[2].partition("struct GalleryCompletionAction:")[0]
 coach = app.partition("if coachActive {")[2].partition("if case .bestShot")[0]
 review_dock = dock.partition("struct ReviewDock<")[2].partition("struct ReviewDockRow<")[0]
 checks = {
     "navigation group has explicit container and route-specific child IDs":
         '.accessibilityElement(children: .contain)\n        .accessibilityIdentifier("gallery-navigation-dock")' in navigation
-        and 'identifier: "open-grid"' in navigation and 'identifier: "Back to review"' in navigation
+        and 'GalleryRouteDock(selected: route == .review ? 0 : 1)' in navigation
+        and navigation_component.count('identifier: "open-grid", index: 1') == 1
+        and navigation_component.count('identifier: "Back to review", index: 0') == 1
+        and '.accessibilityIdentifier(identifier)' in navigation_component
+        and '.accessibilityAddTraits(selected == index ? .isSelected : [])' in navigation_component
         and app.count('.accessibilityIdentifier("open-grid")') == 1
-        and 'else if showsNavigation' in app and 'else if showsActions' in app,
+        and 'if !fadePicking && !showsActions && showsNavigation' in app and 'else if showsNavigation && route != .grid' in app
+        and 'else if showsActions' in app,
     "coach group does not replace its actionable Skip identifier":
         '.accessibilityElement(children: .contain)\n                .accessibilityIdentifier("review-coach")' in coach
         and '.accessibilityIdentifier("skip-swipe-coach")' in coach,
@@ -42,7 +48,7 @@ checks = {
     "photo crop framing control no longer overlays photo": "CropControl" not in crop and 'identifier: "crop-ratio"' in app and "cropActions(for: asset)" in app,
     "inline compare and explicit queue review": "ReviewDock {" in best and "NavigationStack" not in best and ".confirmationDialog" not in best and "review = selection.decision" in best and "commit(decision)" in best,
     "sample does not read or commit real assets": "guard case .library(let assets) = source" in best and "sampleFinished = true\n            return" in best,
-    "44+ point dock and quiet rail": "minWidth: 44, maxWidth: .infinity, minHeight: 50" in dock and "ReviewDock {" in app and "width: 44, height: 44" in card,
+    "44+ point dock and quiet rail": "static let itemHeight: CGFloat = 50" in dock and "minWidth: 44, maxWidth: .infinity, minHeight: GalleryDockMetrics.itemHeight" in dock and "ReviewDock {" in app and "width: 44, height: 44" in card,
     "store queue confirmation and prior gesture route preserved": ".confirmQueueDeletion($deletionIntent)" in app and "ReviewStageGesture(" in card and "reviewEnd:" in card,
 }
 for name, passed in checks.items():

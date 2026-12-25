@@ -155,3 +155,71 @@ struct ComparisonTimeline: Sendable {
         return from + (to - from) * eased
     }
 }
+
+
+/// Local user preferences, independent of Photos and any review ledger.
+enum ComparisonPreferences {
+    static let timingKey = "comparisonVideoTiming.v1"
+    static let skipConfirmationKey = "comparisonSkipPairConfirmation"
+    // The interactive editor deliberately caps fade sliders at 2 seconds;
+    // the underlying export model remains independently bounded at 30.
+    static let timingFadeRange: ClosedRange<Double> = (1.0 / 30.0)...2
+
+    private static func normalizedForControls(_ settings: ComparisonTimeline.Settings) -> ComparisonTimeline.Settings {
+        var value = settings.normalized
+        value.fadeToBlend = min(timingFadeRange.upperBound, value.fadeToBlend)
+        value.fadeToFull = min(timingFadeRange.upperBound, value.fadeToFull)
+        value.fadeBack = min(timingFadeRange.upperBound, value.fadeBack)
+        return value
+    }
+
+    static func loadTiming(from defaults: UserDefaults = .standard) -> ComparisonTimeline.Settings {
+        guard let data = defaults.data(forKey: timingKey),
+              let settings = try? JSONDecoder().decode(ComparisonTimeline.Settings.self, from: data)
+        else { return .init() }
+        return normalizedForControls(settings)
+    }
+
+    static func saveTiming(_ settings: ComparisonTimeline.Settings, to defaults: UserDefaults = .standard) {
+        guard let data = try? JSONEncoder().encode(normalizedForControls(settings)) else { return }
+        defaults.set(data, forKey: timingKey)
+    }
+}
+
+/// A deliberate hold starts at B; travel in either horizontal direction from
+/// that point reduces opacity, and returning toward the origin restores B.
+/// At least one reachable edge reaches A even on narrow viewports or edge taps.
+/// Releasing/cancelling always returns to A.
+struct ComparisonScrubState: Equatable, Sendable {
+    private var startX: Double?
+    private var travel: Double = 1
+    private var width: Double = 1
+    private(set) var opacity: Double?
+
+    /// Preserve the original quick fade on entry/release, while live
+    /// horizontal changes and deterministic playback follow samples directly.
+    static func shouldAnimateTransition(animationsAllowed: Bool, wasHolding: Bool, isHolding: Bool) -> Bool {
+        animationsAllowed && !(wasHolding && isHolding)
+    }
+
+    mutating func begin(x: Double, viewportWidth: Double) {
+        guard x.isFinite, viewportWidth.isFinite, viewportWidth > 0 else { cancel(); return }
+        width = viewportWidth
+        let origin = min(width, max(0, x))
+        startX = origin
+        let farthestEdge = max(origin, width - origin)
+        travel = min(max(80, width * 0.45), farthestEdge)
+        opacity = 1
+    }
+
+    mutating func move(x: Double) {
+        guard let startX, x.isFinite else { return }
+        let position = min(width, max(0, x))
+        opacity = min(1, max(0, 1 - abs(position - startX) / travel))
+    }
+
+    mutating func cancel() {
+        startX = nil
+        opacity = nil
+    }
+}

@@ -2,6 +2,7 @@ import AVKit
 import Combine
 import Photos
 import SwiftUI
+import UniformTypeIdentifiers
 
 enum GalleryTheme {
     // Black gallery stock, warm paper type and high-contrast film-review controls.
@@ -76,7 +77,11 @@ struct ReviewCard: View {
     @State private var scrubTime: Double?
     @State private var seekQueue = ReviewVideoSeekQueue()
     @State private var loadingFailed = false
-    @State private var details: [String] = []
+    @State private var details: [MediaMetadataField] = []
+    @State private var detailsFingerprint: String?
+    @State private var embeddedDetails: MediaMetadataReport?
+    @State private var metadataFingerprint: String?
+    @State private var metadataCopyReceipt = false
     @State private var reload = 0
 
     #if DEBUG && targetEnvironment(simulator)
@@ -111,10 +116,31 @@ struct ReviewCard: View {
         VStack(spacing: 4) {
             stage
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(alignment: .bottom) {
+                    if panel == .none {
+                        toolRail
+                            .padding(.bottom, 8)
+                    } else if panel == .rating {
+                        rating
+                            .padding(12)
+                            .galleryPlate(in: RoundedRectangle(cornerRadius: 16), fill: GalleryTheme.surface)
+                            .padding(8)
+                            .transition(panelTransition)
+                    } else {
+                        GeometryReader { area in
+                            VStack(spacing: 0) {
+                                Spacer(minLength: 0)
+                                metadata
+                                    .frame(height: max(1, area.size.height * 0.82))
+                                    .padding(8)
+                            }
+                        }
+                        .transition(panelTransition)
+                    }
+                }
+            // The one fixed video transport remains outside the media stage;
+            // panel/rail state never changes the canvas's proposed size.
             if asset.mediaType == .video { videoTransportSlot }
-            if panel == .rating { rating.transition(panelTransition) }
-            if panel == .details { metadata.transition(panelTransition) }
-            toolRail
         }
         #if DEBUG && targetEnvironment(simulator)
         .overlay(alignment: .topLeading) {
@@ -134,6 +160,22 @@ struct ReviewCard: View {
         }
         #endif
         .task(id: reload) { await load() }
+        .task(id: panel == .details ? asset.fingerprint : nil) {
+            guard panel == .details else { return }
+            let fingerprint = asset.fingerprint
+            if detailsFingerprint != fingerprint {
+                details = asset.metadataSummary
+                detailsFingerprint = fingerprint
+            }
+            guard metadataFingerprint != fingerprint else { return }
+            metadataCopyReceipt = false
+            embeddedDetails = nil
+            let result = await PhotosMedia.localMetadata(asset)
+            guard !Task.isCancelled, panel == .details, asset.fingerprint == fingerprint else { return }
+            embeddedDetails = result
+            metadataFingerprint = fingerprint
+        }
+        .onChange(of: panel) { _, _ in metadataCopyReceipt = false }
         .onAppear { onPresentationAppeared(presentationToken, hasVisibleMedia) }
         .onChange(of: hasVisibleMedia, initial: true) { _, visible in
             onPresentationChanged(presentationToken, visible)
@@ -142,7 +184,14 @@ struct ReviewCard: View {
                 browseArrived = true
             }
         }
-        .onChange(of: asset.fingerprint) { _, _ in resetZoom() }
+        .onChange(of: asset.fingerprint) { _, _ in
+            resetZoom()
+            details = []
+            detailsFingerprint = nil
+            embeddedDetails = nil
+            metadataFingerprint = nil
+            metadataCopyReceipt = false
+        }
         .task(id: transformPreviewDemand) {
             await synchronizeTransformPreparation(transformPreviewDemand)
         }
@@ -183,8 +232,8 @@ struct ReviewCard: View {
                     .offset(x: editing ? 0 : nudge + (hasVisibleMedia ? arrivalOffset : 0))
                     .accessibilityHidden(true)
                 gestureSurface(geometry.size)
-                    .allowsHitTesting(!editing)
-                    .accessibilityHidden(editing)
+                    .allowsHitTesting(!editing && panel == .none)
+                    .accessibilityHidden(editing || panel != .none)
                 if let cropEdit, let cropGeometry, photo != nil {
                     CropEditor(asset: asset, session: cropEdit.session, prepared: cropEdit.prepared,
                                photoSize: photo?.size, geometry: cropGeometry)
@@ -262,7 +311,7 @@ struct ReviewCard: View {
     }
 
     private func gestureSurface(_ viewport: CGSize) -> some View {
-        let surface = ReviewStageGesture(disabled: disabled || editing, zoomed: zoom.isZoomed, decisionAvailable: canDecideMedia, tap: { location in
+        let surface = ReviewStageGesture(disabled: disabled || editing || panel != .none, zoomed: zoom.isZoomed, decisionAvailable: canDecideMedia, tap: { location in
             if let direction = ReviewBrowseDirection.at(x: location.x, width: viewport.width) { navigate(direction) }
         }, hold: presentGrid, pinch: { factor, location in
             guard hasVisibleMedia else { return }
@@ -333,7 +382,7 @@ struct ReviewCard: View {
     }
 
     private func presentGrid() {
-        guard !disabled, !editing else { return }
+        guard !disabled, !editing, panel == .none else { return }
         player?.pause()
         showGrid()
     }
@@ -710,23 +759,118 @@ struct ReviewCard: View {
                 .accessibilityValue(stars == 0 ? "Unrated" : "\(stars) out of 5")
                 .accessibilityIdentifier("rating")
         }
-        .padding(.horizontal, 16)
+        .padding(.horizontal, 4)
         .disabled(disabled)
+        .accessibilityIdentifier("rating-panel")
+    }
+
+    private var metadataRows: [MediaMetadataField] {
+        let embedded = metadataFingerprint == asset.fingerprint ? embeddedDetails?.fields ?? [] : []
+        // Put actual descriptive tags before the technical dump. Display
+        // neither inferred AI provenance nor generated descriptions.
+        func descriptive(_ field: MediaMetadataField) -> Bool {
+            let key = field.title.lowercased()
+            return ["description", "comment", "caption", "prompt", "parameters", "title", "keyword"].contains { key.contains($0) }
+        }
+        let summary = detailsFingerprint == asset.fingerprint ? details : []
+        return summary + embedded.filter(descriptive) + embedded.filter { !descriptive($0) }
     }
 
     private var metadata: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            ForEach(Array(details.enumerated()), id: \.offset) { index, value in
-                Text(value)
-                    .font(index == 0 ? .subheadline.weight(.semibold) : .footnote)
-                    .foregroundStyle(index == 0 ? GalleryTheme.ink : GalleryTheme.secondary)
-                    .lineLimit(index == 0 ? 2 : 1)
-                    .textSelection(.enabled)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Text("Information").font(.headline)
+                Spacer(minLength: 4)
+                Button {
+                    copyMetadata(metadataRows.map { $0.title + ": " + $0.value }.joined(separator: "\n"))
+                } label: {
+                    Label("Copy all", systemImage: "doc.on.doc")
+                        .font(.footnote.weight(.medium))
+                        .frame(minHeight: 44)
+                }
+                .buttonStyle(.plain)
+                .disabled(metadataRows.isEmpty)
+                .accessibilityIdentifier("media-details-copy-all")
+                Button {
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: GalleryMotion.quickFadeSeconds)) { panel = .none }
+                } label: {
+                    Image(systemName: "xmark")
+                        .frame(width: 44, height: 44)
+                        .galleryGlass(in: Circle(), interactive: true)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Close information")
+                .accessibilityIdentifier("media-details-close")
+            }
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 12) {
+                    ForEach(Array(metadataRows.enumerated()), id: \.offset) { index, field in
+                        HStack(alignment: .top, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(verbatim: field.title)
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(GalleryTheme.secondary)
+                                // Render bounded text; a very large embedded
+                                // value still copies in full on explicit tap.
+                                let preview = String(field.value.prefix(16_384))
+                                Text(verbatim: preview)
+                                    .font(.footnote)
+                                    .foregroundStyle(GalleryTheme.ink)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .accessibilityIdentifier("media-metadata-value-\(index)")
+                                if preview != field.value {
+                                    Text("Long field · Copy full text")
+                                        .font(.caption)
+                                        .foregroundStyle(GalleryTheme.secondary)
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            Button {
+                                copyMetadata(field.value)
+                            } label: {
+                                Image(systemName: "doc.on.doc")
+                                    .frame(width: 44, height: 44)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Copy " + field.title)
+                            .accessibilityIdentifier("media-metadata-copy-\(index)")
+                        }
+                    }
+                    if metadataFingerprint != asset.fingerprint {
+                        ProgressView("Reading local metadata…")
+                            .font(.footnote)
+                            .accessibilityIdentifier("media-details-loading")
+                    } else {
+                        Text(verbatim: embeddedDetails?.note ?? "Local metadata loaded.")
+                            .font(.footnote)
+                            .foregroundStyle(GalleryTheme.secondary)
+                            .accessibilityIdentifier("media-details-source-status")
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .accessibilityIdentifier("media-details")
+            if metadataCopyReceipt {
+                Label("Copied", systemImage: "checkmark")
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(GalleryTheme.keep)
+                    .accessibilityIdentifier("media-details-copy-status")
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 16)
-        .accessibilityIdentifier("media-details")
+        .padding(12)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        .galleryPlate(in: RoundedRectangle(cornerRadius: 18), fill: GalleryTheme.surface)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("media-details-panel")
+    }
+
+    private func copyMetadata(_ text: String) {
+        guard !text.isEmpty else { return }
+        // Copy only on explicit tap, local pasteboard, no diagnostic payload.
+        UIPasteboard.general.setItems([[UTType.utf8PlainText.identifier: text]], options: [.localOnly: true])
+        metadataCopyReceipt = true
     }
 
     private var panelTransition: AnyTransition {
@@ -734,7 +878,6 @@ struct ReviewCard: View {
     }
 
     private func load() async {
-        details = asset.details
         #if DEBUG && targetEnvironment(simulator)
         if simulatorHoldsBlankVideo { return }
         if simulatorHoldsVideo {

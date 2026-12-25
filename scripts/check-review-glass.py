@@ -5,17 +5,23 @@ import sys
 root = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).absolute().parent.parent
 read = lambda file: (root / "SwipeGallery" / (file + ".swift")).read_text()
 glass, dock, app, card = map(read, ["GalleryGlass", "GalleryExperienceViews", "SwipeGalleryApp", "ReviewCard"])
+nav = dock.partition("struct GalleryRouteDock:")[2].partition("struct GalleryCompletionAction:")[0]
+lens = glass.partition("struct GalleryNavigationLens:")[2]
 checks = {
-    "one eligible iOS 26 effect owner": glass.count(".glassEffect(") == 1 and "if #available(iOS 26" in glass,
+    "one eligible iOS 26 effect owner": glass.count(".glassEffect(") == 1 and "if #available(iOS 26" in glass
+        and ".glassEffect(" not in lens and "GalleryNavigationLens(lifted:" in nav
+        and nav.count(".galleryGlass(in: Capsule(), interactive: !reduceMotion)") == 1
+        and "LinearGradient" in lens and "Color.primary.opacity(lifted ?" in lens,
     "one capsule surface per toolbar and no per-button plates": ".galleryGlass(in: Capsule())" in dock
         and ".galleryGlass" not in dock.split("struct ReviewDockButton", 1)[1]
         and "shape.strokeBorder" in glass,
     "one stable footer surface outside mode crossfade": "ReviewDock {\n            ZStack" in app
         and "ReviewDockRow {" in read("ReviewMediaEditor"),
     "contextual controls use one row and consistent geometry":
-        "HStack(spacing: 0, content: content)" in dock and "minWidth: 44, maxWidth: .infinity, minHeight: 50" in dock,
+        "HStack(spacing: 0, content: content)" in dock and "static let itemHeight: CGFloat = 50" in dock and "minWidth: 44, maxWidth: .infinity, minHeight: GalleryDockMetrics.itemHeight" in dock,
     "contrast and reduced transparency use solid fallback": "accessibilityReduceTransparency" in glass and "contrast != .increased" in glass and "fill: GalleryTheme.surface" in glass,
-    "no motion with Reduce Motion": "interactive(interactive && !reduceMotion)" in glass and "reduceMotion ? .identity : .opacity" in app,
+    "no motion with Reduce Motion": "interactive(interactive && !reduceMotion)" in glass and "reduceMotion ? .identity : .opacity" in app
+        and "lensAnimation: Animation? { reduceMotion ? nil :" in nav and "pressed && !reduceMotion" in nav,
     "stage has no glass": ".glassEffect(" not in card,
 
 }

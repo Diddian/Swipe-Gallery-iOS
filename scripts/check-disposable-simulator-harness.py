@@ -1,6 +1,7 @@
 """Static and mocked orchestration checks; never call a real simulator or build."""
 import json
 import os
+import re
 from pathlib import Path
 import subprocess
 import sys
@@ -139,10 +140,38 @@ class HarnessContracts(unittest.TestCase):
         self.assertIn('This fixture must never run on a real device', test)
         self.assertIn('XCTAssertEqual(final.height, initial.height, accuracy: 1)', test)
         store = (ROOT / "SwipeGallery/GalleryStore.swift").read_text()
-        self.assertEqual(store.count('fixture["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] == "1"'), 2)
-        for token in ("preflight-rejected", "interrupt-before-dispatch"):
-            self.assertTrue(store.split(token, 1)[0].rsplit("#if", 1)[1].lstrip()
-                            .startswith("DEBUG && targetEnvironment(simulator)"))
+        # Exact source has two independently guarded receipt seams per owner,
+        # not just the two still-crop seams from the original fixture.
+        guard = 'fixture["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] == "1"'
+        self.assertEqual(store.count(guard), 4, "No extra fixture guards may appear outside the named owners")
+        for owner, key, persist, interrupt in (
+            ("func saveCrop(", "SWIPE_GALLERY_TEST_STILL_CROP_RECEIPT",
+             "try persistPhotoCropReceipts(pending)", "return false"),
+            ("func saveTransformCopy(", "SWIPE_GALLERY_TEST_TRANSFORM_RECEIPT",
+             "try persistTransformCopyReceipts(pending)", "throw ReviewMediaRenderError.copyReceiptPending"),
+        ):
+            self.assertEqual(store.count(owner), 1)
+            scope = re.split(r"\n    (?:(?:private|fileprivate|static|class|mutating|nonisolated)\s+)*(?:func|var|let)\s+",
+                             store.split(owner, 1)[1], maxsplit=1)[0]
+            self.assertEqual(scope.count(guard), 2)
+            matches = []
+            for token, action in (("preflight-rejected", "throw CocoaError(.fileWriteUnknown)"),
+                                  ("interrupt-before-dispatch", interrupt)):
+                pattern = (r"#if DEBUG && targetEnvironment\(simulator\)\s+"
+                           r"(?:let fixture = ProcessInfo\.processInfo\.environment\s+)?"
+                           + r"if " + re.escape(guard) + r",\s+"
+                           + re.escape(f'fixture["{key}"] == "{token}"') + r"\s*\{"
+                           + r"(?P<body>.*?)\}\s*#endif")
+                found = list(re.finditer(pattern, scope, flags=re.DOTALL))
+                self.assertEqual(len(found), 1, f"{owner} {token}: exact DEBUG simulator+disposable guard required")
+                self.assertIn(action, found[0].group("body"))
+                matches.append(found[0])
+            self.assertEqual(scope.count(persist), 1)
+            reservation = scope.index(persist)
+            dispatch = scope.index("performChanges")
+            self.assertLess(matches[0].end(), reservation, f"{owner}: preflight must precede durable reservation")
+            self.assertLess(reservation, matches[1].start(), f"{owner}: interruption must follow durable reservation")
+            self.assertLess(matches[1].end(), dispatch, f"{owner}: interruption must precede Photos dispatch")
         self.assertIn("fixture_test StillCropReceipt testStillCropReceiptSurvivesRelaunchWithoutPhotosWrite",
                       RUNNER.read_text())
 

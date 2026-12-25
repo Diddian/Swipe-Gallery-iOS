@@ -22,7 +22,7 @@ checks = {
     "freeform follows rotation in displayed coordinates": "x: 1 - frame.maxY, y: frame.minX, width: frame.height, height: frame.width" in model,
     "same player, full oriented source guide, no recomposition on each drag": "VideoFreeformCropGuide(" in stage and "edit.uncroppedPresentation.videoGeometry" in stage and "frameMode == .freeform ? uncroppedPresentation : self" in model and "let previewEdit = edit.previewPresentation" in render and "appliedVideoTransform == previewEdit" in render,
     "guide has four 44pt accessible corners and stable drag origin": "Corner.allCases" in card and "width: 44, height: 44" in card and "VideoCropDragTarget" in card and "coordinateSpace: .global" in card and "if origin == nil { origin = selection }" in card and ".accessibilityAdjustableAction" in card,
-    "review swipe disabled during edit and actual export uses exact selection": ".allowsHitTesting(!editing)" in stage and "startCopy(asset, preparation, selection)" in editor,
+    "review swipe disabled during edit or overlay and actual export uses exact selection": ".allowsHitTesting(!editing && panel == .none)" in stage and "startCopy(asset, preparation, selection)" in editor,
     "stale gesture and dock writes reject different editor or receipt-blocked source": app.count("canChangeVideoCrop(session: previewSession, asset: asset)") == 3 and "transformRequest?.sessionID == request.sessionID" in app and "selection: transformBinding(for: request)" in app and "!transformCopyBlocked(for: asset)" in app,
     "full reset may clear mode-only changes, Cancel still closes without saving": "selection == ReviewMediaTransform()" in editor and "selection = ReviewMediaTransform()" in editor and 'identifier: "cancel-media-copy", action: close' in editor,
 }

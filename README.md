@@ -5,8 +5,8 @@ Swipe Gallery is a native iOS 17+ app for reviewing photos and videos in Apple P
 ## Review a photo or video
 
 - Swipe left or tap **Delete** to queue the item. Swipe right or tap **Keep** to mark it reviewed while leaving the original in Photos.
-- Tap **Return** to undo the most recent reviewable decision. The **Favourite** control opens the local rating panel, where you can choose a 0–5 star rating. The information control shows available metadata.
-- Tap near either edge of the media to browse previous or next without making a decision. Hold the media to return to the gallery grid. Pinch to zoom on photos and videos; drag while zoomed, then reset zoom to resume review gestures. VoiceOver also provides named browse and zoom actions.
+- Tap **Return** to undo the most recent reviewable decision. The **Favourite** control opens the local rating panel, where you can choose a 0–5 star rating. The information control slides up over the same media stage, with available local Photos and embedded metadata, including stored descriptions and generation prompts when present. Copy a field or the whole report explicitly; no cloud download is triggered.
+- Tap near either edge of the media to browse previous or next without making a decision. Hold the media for about 300 ms to return to the gallery grid without lifting your finger. Pinch to zoom on photos and videos; drag while zoomed, then reset zoom to resume review gestures. VoiceOver also provides named browse and zoom actions.
 - Videos autoplay muted with a native player, a compact play/pause button, a seekable timeline and a mute control on the far right.
 - The four review actions (Delete, Return, Favourite, Keep) stay in the same bottom dock. Editing changes the dock controls without opening a separate crop screen. Navigation and interactive controls use native Liquid Glass on iOS 26, with system material on earlier versions.
 
@@ -31,7 +31,7 @@ For compatible rotate-only video copies, the app can change orientation metadata
 
 ## Compare two photos
 
-In Gallery, tap the blend icon, select photo A and then photo B, and tap **Compare A and B**. Hold the full photo stage to reveal B and release to return to A; the explicit A/B control provides the same result without a hold. Choose the timing controls to tune the silent loop preview and export. Export creates a new MP4 in Photos; the original photos and review history are unchanged.
+In Gallery, tap the blend icon, select photo A and then photo B, and tap **Compare A and B**. In Settings → Comparison, optionally open comparison immediately after the second photo. Hold the full photo stage to reveal B, drag horizontally in either direction to reduce its overlay opacity, and release to return to A. The explicit A/B control provides an accessible alternative. The diagonal arrows hide or restore the stage controls without changing the media. Choose the inline timing sliders to tune the silent loop preview and export; the values are remembered until Reset. Export creates a new MP4 in Photos; the original photos and review history are unchanged.
 
 ## Best Shot and practice
 

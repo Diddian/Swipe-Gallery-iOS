@@ -4,8 +4,12 @@ import XCTest
 /// No device test, no live Photos, no deletes, no original transformations.
 final class PhotoComparisonFlowTests: XCTestCase {
     private func requireFixture() throws {
+        #if targetEnvironment(simulator)
         try XCTSkipUnless(ProcessInfo.processInfo.environment["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] == "1",
                          "Run only in the explicitly seeded disposable simulator")
+        #else
+        throw XCTSkip("This fixture must never run on a real device")
+        #endif
     }
 
     @MainActor
@@ -59,6 +63,10 @@ final class PhotoComparisonFlowTests: XCTestCase {
         XCTAssertEqual(app.buttons.matching(identifier: "open-grid").count, 1)
         XCTAssertTrue(app.buttons["open-grid"].isSelected)
         XCTAssertEqual(app.buttons.matching(identifier: "Back to review").count, 1)
+        // Keep the inherited explicit-confirmation contract independent of test ordering.
+        setComparisonAutoStart(app, enabled: false)
+        let normalDockHeight = app.buttons["Back to review"].frame.height
+        XCTAssertGreaterThanOrEqual(normalDockHeight, 44)
         let cells = app.descendants(matching: .any).matching(identifier: "grid-item")
         let photos = cells.matching(NSPredicate(format: "label BEGINSWITH 'Photo,'"))
         let first = photos.element(boundBy: 0), second = photos.element(boundBy: 1), third = photos.element(boundBy: 2)
@@ -69,6 +77,8 @@ final class PhotoComparisonFlowTests: XCTestCase {
         let start = app.buttons["start-fade-comparison"]
         XCTAssertTrue(start.waitForExistence(timeout: 5))
         XCTAssertFalse(start.isEnabled, "Zero choices cannot compare")
+        XCTAssertEqual(start.frame.height, normalDockHeight, accuracy: 2,
+                       "Compare uses the same native action height as the existing gallery dock")
         // The disposable fixture includes a video newer than the stills.
         // Never silently omit the negative selection test if the gallery route is broken.
         let video = cells.matching(NSPredicate(format: "label BEGINSWITH 'Video,'")).firstMatch
@@ -97,16 +107,19 @@ final class PhotoComparisonFlowTests: XCTestCase {
         XCTAssertTrue(app.buttons["comparison-toggle"].waitForExistence(timeout: 10))
         // Run #23 exposed a 14x14 glyph-only Close AX target despite a 44pt visual circle.
         // Verify all three actual header controls are independently hittable full touch targets.
-        let headerIDs = ["comparison-close", "comparison-reset-zoom", "comparison-stage-swap"]
+        let headerIDs = ["comparison-close", "comparison-reset-zoom", "comparison-stage-swap", "comparison-toggle-hud"]
         let headerButtons = headerIDs.map { app.buttons[$0] }
         for (id, button) in zip(headerIDs, headerButtons) {
             XCTAssertTrue(button.waitForExistence(timeout: 5) && button.isEnabled && button.isHittable, "Header target unavailable: \(id)")
             XCTAssertGreaterThanOrEqual(button.frame.width, 44, "Header target is too narrow: \(id)")
             XCTAssertGreaterThanOrEqual(button.frame.height, 44, "Header target is too short: \(id)")
         }
-        XCTAssertFalse(headerButtons[0].frame.intersects(headerButtons[1].frame))
-        XCTAssertFalse(headerButtons[0].frame.intersects(headerButtons[2].frame))
-        XCTAssertFalse(headerButtons[1].frame.intersects(headerButtons[2].frame))
+        for i in headerButtons.indices {
+            for j in headerButtons.indices where j > i {
+                XCTAssertFalse(headerButtons[i].frame.intersects(headerButtons[j].frame),
+                               "Header hit targets must not overlap")
+            }
+        }
         XCTAssertFalse(app.buttons["delete"].exists, "Comparison has no destructive review actions")
         XCTAssertFalse(app.buttons["bulk-keep"].exists)
         XCTAssertFalse(app.buttons["transform-media-copy"].exists)
@@ -200,6 +213,10 @@ final class PhotoComparisonFlowTests: XCTestCase {
         XCTAssertTrue(export.waitForExistence(timeout: 5) && export.isEnabled)
         // Compare controls remain inline; no extra pop-up/sheet for slider controls.
         app.buttons["comparison-options"].tap()
+        // Export the established defaults even if another independently failed test
+        // left user-local timing preferences changed on this disposable simulator.
+        let reset = app.buttons["comparison-reset-timing"]
+        revealTiming(app, reset); reset.tap()
         for id in ["comparison-a-hold","comparison-fade-to-blend","comparison-blend-opacity","comparison-mid-hold","comparison-fade-to-full","comparison-final-hold","comparison-fade-back"] {
             XCTAssertTrue(app.sliders[id].waitForExistence(timeout: 5),"Missing phase slider: \(id)")
         }
@@ -225,5 +242,206 @@ final class PhotoComparisonFlowTests: XCTestCase {
         app.buttons["Back to review"].tap()
         XCTAssertTrue(app.buttons["queue"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.buttons["queue"].value as? String,queue)
+    }
+
+    // Follow-up acceptance uses the same real permission and gallery route, without
+    // duplicating the full inherited picker sequence in every independent case.
+    @MainActor
+    private func openFollowupGallery(_ app: XCUIApplication) -> String? {
+        let queue = app.buttons["queue"]
+        XCTAssertTrue(queue.waitForExistence(timeout: 10))
+        let count = queue.value as? String
+        let access = app.buttons["Allow Photos access"]
+        if access.waitForExistence(timeout: 5) {
+            access.tap()
+            let fullAccess = XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow Full Access"]
+            XCTAssertTrue(fullAccess.waitForExistence(timeout: 12))
+            fullAccess.tap()
+        }
+        XCTAssertTrue(app.descendants(matching: .any)["media"].firstMatch.waitForExistence(timeout: 20))
+        let coach = app.buttons["skip-swipe-coach"]
+        if coach.exists { coach.tap() }
+        let gallery = app.buttons["open-grid"]
+        XCTAssertTrue(gallery.waitForExistence(timeout: 10) && gallery.isEnabled && gallery.isHittable)
+        gallery.tap()
+        XCTAssertTrue(app.scrollViews["photo-grid"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["open-fade-comparison"].exists)
+        return count
+    }
+
+    @MainActor
+    private func setComparisonAutoStart(_ app: XCUIApplication, enabled: Bool, initial: Bool? = nil) {
+        let back = app.buttons["Back to review"]
+        if back.exists { back.tap() }
+        let settings = app.buttons["gallery-settings"]
+        XCTAssertTrue(settings.waitForExistence(timeout: 5) && settings.isHittable)
+        settings.tap()
+        let toggle = app.switches["gallery-settings-comparison-skip-confirmation"]
+        for _ in 0..<3 where !toggle.exists || !toggle.isHittable { app.swipeUp() }
+        XCTAssertTrue(toggle.waitForExistence(timeout: 5) && toggle.isHittable)
+        if let initial { requireValue(toggle, initial ? "1" : "0") }
+        let expected = enabled ? "1" : "0"
+        if toggle.value as? String != expected { toggle.tap() }
+        requireValue(toggle, expected)
+        app.buttons["Done"].tap()
+        XCTAssertTrue(settings.waitForExistence(timeout: 5))
+        app.buttons["open-grid"].tap()
+        XCTAssertTrue(app.scrollViews["photo-grid"].waitForExistence(timeout: 5))
+    }
+
+    @MainActor
+    private func openFollowupPair(_ app: XCUIApplication, auto: Bool) {
+        let cells = app.descendants(matching: .any).matching(identifier: "grid-item")
+        let photos = cells.matching(NSPredicate(format: "label BEGINSWITH 'Photo,'"))
+        let first = photos.element(boundBy: 0), second = photos.element(boundBy: 1)
+        XCTAssertTrue(second.waitForExistence(timeout: 10) && second.isHittable)
+        app.buttons["open-fade-comparison"].tap()
+        let stage = app.descendants(matching: .any)["hold-fade"].firstMatch
+        let video = cells.matching(NSPredicate(format: "label BEGINSWITH 'Video,'")).firstMatch
+        if !video.waitForExistence(timeout: 5) || !video.isHittable { app.scrollViews["photo-grid"].swipeDown() }
+        XCTAssertTrue(video.waitForExistence(timeout: 5) && video.isHittable && !video.isEnabled)
+        video.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+        XCTAssertFalse(stage.exists || video.isSelected)
+        first.tap()
+        requireValue(first, "Photo A")
+        XCTAssertFalse(stage.exists, "A single still must never open the stage")
+        second.tap()
+        if !auto {
+            let start = app.buttons["start-fade-comparison"]
+            XCTAssertTrue(start.waitForExistence(timeout: 5) && start.isEnabled)
+            XCTAssertFalse(stage.exists, "Manual mode waits for explicit Compare")
+            start.tap()
+        }
+        XCTAssertTrue(stage.waitForExistence(timeout: 15))
+        XCTAssertTrue(app.buttons["comparison-toggle"].waitForExistence(timeout: 10))
+        requireValue(stage, "A")
+    }
+
+    @MainActor
+    func testComparisonAutoStartHUDAndHoldDrag() throws {
+        try requireFixture(); continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] = "1"
+        app.launch()
+        let queue = openFollowupGallery(app)
+        setComparisonAutoStart(app, enabled: true, initial: false)
+        openFollowupPair(app, auto: true)
+        let stage = app.descendants(matching: .any)["hold-fade"].firstMatch
+        let frame = stage.frame
+        let hud = app.buttons["comparison-toggle-hud"]
+        XCTAssertTrue(hud.waitForExistence(timeout: 5) && hud.isHittable)
+        requireValue(hud, "Visible")
+        hud.tap(); requireValue(hud, "Hidden")
+        for id in ["comparison-close", "comparison-reset-zoom", "comparison-stage-swap",
+                   "comparison-toggle", "comparison-preview", "comparison-options", "comparison-export"] {
+            XCTAssertFalse(app.buttons[id].exists, "Hidden HUD must not leave interactive ghost controls: \(id)")
+        }
+        XCTAssertEqual(stage.frame, frame, "HUD is an overlay, not a canvas layout change")
+        // Actual native drag. The fixture-gated diagnostic begin/blend/end receipt
+        // verifies a mid-contact transition; this assertion is the release result.
+        let anchor = stage.coordinate(withNormalizedOffset: CGVector(dx: 0.50, dy: 0.50))
+        let middle = stage.coordinate(withNormalizedOffset: CGVector(dx: 0.28, dy: 0.50))
+        anchor.press(forDuration: 0.35, thenDragTo: middle)
+        requireValue(stage, "A")
+        XCTAssertEqual(stage.frame, frame)
+        hud.tap(); requireValue(hud, "Visible")
+        XCTAssertTrue(app.buttons["comparison-close"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["comparison-export"].exists)
+        XCTAssertEqual(stage.frame, frame)
+        closeComparison(app)
+        // Reopening Settings verifies the preference really persisted; then restore
+        // manual mode so the inherited explicit-confirmation tests remain strict.
+        setComparisonAutoStart(app, enabled: false, initial: true)
+        openFollowupPair(app, auto: false)
+        closeComparison(app)
+        app.buttons["Back to review"].tap()
+        XCTAssertEqual(app.buttons["queue"].value as? String, queue)
+    }
+
+    private var timingIDs: [String] {
+        ["comparison-a-hold", "comparison-fade-to-blend", "comparison-blend-opacity",
+         "comparison-mid-hold", "comparison-fade-to-full", "comparison-final-hold", "comparison-fade-back"]
+    }
+
+    @MainActor
+    private func revealTiming(_ app: XCUIApplication, _ target: XCUIElement) {
+        let scroll = app.scrollViews.containing(.slider, identifier: "comparison-a-hold").firstMatch
+        XCTAssertTrue(scroll.waitForExistence(timeout: 5))
+        for attempt in 0..<6 where !target.exists || !target.isHittable {
+            if target.exists {
+                if target.frame.midY < scroll.frame.midY { scroll.swipeDown() }
+                else { scroll.swipeUp() }
+            } else if attempt < 3 { scroll.swipeUp() }
+            else { scroll.swipeDown() }
+        }
+        XCTAssertTrue(target.waitForExistence(timeout: 5) && target.isHittable)
+    }
+
+    @MainActor
+    private func timingValues(_ app: XCUIApplication) throws -> [String] {
+        try timingIDs.map { id in
+            let slider = app.sliders[id]
+            revealTiming(app, slider)
+            return try XCTUnwrap(slider.value as? String)
+        }
+    }
+
+    @MainActor
+    func testComparisonTimingPersistsResetAndBusyHUDRemainsAvailable() throws {
+        try requireFixture(); continueAfterFailure = false
+        let app = XCUIApplication()
+        app.launchEnvironment["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] = "1"
+        app.launch()
+        let queue = openFollowupGallery(app)
+        setComparisonAutoStart(app, enabled: false)
+        openFollowupPair(app, auto: false)
+        app.buttons["comparison-options"].tap()
+        let reset = app.buttons["comparison-reset-timing"]
+        revealTiming(app, reset); reset.tap()
+        let defaults = ["0.90 s", "0.24 s", "50%", "6.00 s", "0.32 s", "1.00 s", "0.16 s"]
+        XCTAssertEqual(try timingValues(app), defaults)
+        for id in timingIDs {
+            let slider = app.sliders[id]
+            revealTiming(app, slider)
+            slider.adjust(toNormalizedSliderPosition: 0.8)
+        }
+        let changed = try timingValues(app)
+        for index in defaults.indices { XCTAssertNotEqual(changed[index], defaults[index], "Each timing control must actually change") }
+        closeComparison(app)
+        // New process, fresh comparison stage: the preferences are not session-only.
+        app.terminate(); app.launch()
+        _ = openFollowupGallery(app)
+        openFollowupPair(app, auto: false)
+        app.buttons["comparison-options"].tap()
+        XCTAssertEqual(try timingValues(app), changed, "All seven exact values must survive relaunch")
+        revealTiming(app, reset); reset.tap()
+        XCTAssertEqual(try timingValues(app), defaults, "Reset restores every default")
+        // A deliberately long synthetic export exposes the real cancel/progress UI.
+        for id in ["comparison-a-hold", "comparison-mid-hold", "comparison-final-hold"] {
+            let slider = app.sliders[id]
+            revealTiming(app, slider)
+            slider.adjust(toNormalizedSliderPosition: 1)
+        }
+        app.buttons["comparison-options"].tap()
+        app.buttons["comparison-export"].tap()
+        let cancel = app.buttons["comparison-cancel-export"]
+        XCTAssertTrue(cancel.waitForExistence(timeout: 8) && cancel.isHittable,
+                      "Busy export must supply a reachable cancellation action")
+        XCTAssertTrue(app.descendants(matching: .any)["comparison-export-progress"].exists)
+        let hud = app.buttons["comparison-toggle-hud"]
+        XCTAssertTrue(hud.exists)
+        requireValue(hud, "Visible")
+        XCTAssertFalse(hud.isEnabled, "Busy export cannot hide critical controls")
+        cancel.tap()
+        let status = app.descendants(matching: .any)["comparison-status"].firstMatch
+        let cancelled = NSPredicate(format: "exists == true AND label == %@", "Cancelled. Nothing was saved.")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: cancelled, object: status)],timeout:60), .completed)
+        XCTAssertTrue(app.buttons["comparison-export"].isEnabled)
+        app.buttons["comparison-options"].tap()
+        revealTiming(app, reset); reset.tap()
+        XCTAssertEqual(try timingValues(app), defaults)
+        closeComparison(app)
+        app.buttons["Back to review"].tap()
+        XCTAssertEqual(app.buttons["queue"].value as? String, queue)
     }
 }

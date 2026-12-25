@@ -45,12 +45,18 @@ struct DisposableGalleryMedia {
         for marker in 0..<7 where index & (1 << marker) != 0 {
             raster.fill(CGRect(x: marker * 11 + 12, y: 38, width: 6, height: 20))
         }
+        // One deterministic metadata-positive still, adjacent to a metadata-negative still.
+        // No real prompt, person, account, location or private data in this fixture.
+        var tiff: [String: Any] = [kCGImagePropertyTIFFDateTime as String: stamp]
+        if index == 71 {
+            tiff[kCGImagePropertyTIFFImageDescription as String] = "Swipe QA synthetic description: blue square, no personal data."
+        }
         let tags: [String: Any] = [
             kCGImagePropertyExifDictionary as String: [
                 kCGImagePropertyExifDateTimeOriginal as String: stamp,
                 kCGImagePropertyExifDateTimeDigitized as String: stamp
             ],
-            kCGImagePropertyTIFFDictionary as String: [kCGImagePropertyTIFFDateTime as String: stamp]
+            kCGImagePropertyTIFFDictionary as String: tiff
         ]
         guard let image = raster.makeImage(),
               let output = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil)
@@ -61,7 +67,11 @@ struct DisposableGalleryMedia {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [String: Any],
               let exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any],
-              exif[kCGImagePropertyExifDateTimeOriginal as String] as? String == stamp
+              exif[kCGImagePropertyExifDateTimeOriginal as String] as? String == stamp,
+              let verifiedTIFF = properties[kCGImagePropertyTIFFDictionary as String] as? [String: Any]
+        else { throw Failure.photo }
+        let description = verifiedTIFF[kCGImagePropertyTIFFImageDescription as String] as? String
+        guard index == 71 ? description == "Swipe QA synthetic description: blue square, no personal data." : description == nil
         else { throw Failure.photo }
     }
 

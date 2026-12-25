@@ -16,7 +16,7 @@ permissions:
 jobs:
   package:
     runs-on: macos-26
-    timeout-minutes: 35
+    timeout-minutes: 45
     env:
       DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
@@ -66,6 +66,13 @@ jobs:
         run: |
           xcrun swiftc SwipeGallery/ComparisonTimeline.swift scripts/test-comparison-timeline.swift -o "$RUNNER_TEMP/comparison-timeline-tests"
           "$RUNNER_TEMP/comparison-timeline-tests"
+          python3 scripts/check-comparison-experience.py .
+          python3 scripts/check-review-overlays-metadata.py .
+          python3 scripts/check-zoomed-gallery-hold.py
+          python3 scripts/check-local-media-metadata.py .
+          python3 scripts/check-disposable-simulator-harness.py
+          xcrun swiftc SwipeGallery/GalleryNavigationMotion.swift scripts/check-gallery-navigation-motion.swift -o "$RUNNER_TEMP/navigation-motion-check"
+          "$RUNNER_TEMP/navigation-motion-check"
       - name: Native comparison and existing sample regression
         if: github.ref == 'refs/heads/prototype/hold-to-fade-comparison'
         env:
@@ -113,13 +120,17 @@ jobs:
             -destination "platform=iOS Simulator,id=$phone,arch=arm64" \
             -derivedDataPath "$RUNNER_TEMP/ComparisonDerivedData" \
             -parallel-testing-enabled NO \
-            -test-timeouts-enabled YES -default-test-execution-time-allowance 120 \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 360 \
             -only-testing:SwipeGalleryUITests/PhotoComparisonExportTests/testDefaultComparisonDecodesEverySilentFrameAndReturnsExactlyToA \
             -only-testing:SwipeGalleryUITests/PhotoComparisonExportTests/testComparisonRespectsOrientedABoundsAndAspectFitsB \
             -only-testing:SwipeGalleryUITests/PhotoComparisonExportTests/testPrecancelledComparisonDoesNotReturnAnOutput \
             -only-testing:SwipeGalleryUITests/PhotoComparisonExportTests/testInFlightCancellationCleansTemporaryOutputAndCanRetry \
             -only-testing:SwipeGalleryUITests/PhotoComparisonFlowTests/testGalleryComparisonSelectionHoldAndCancelPreserveReview \
             -only-testing:SwipeGalleryUITests/PhotoComparisonFlowTests/testGalleryComparisonExportsOneSilentCopyAndReturnsToReview \
+            -only-testing:SwipeGalleryUITests/PhotoComparisonFlowTests/testComparisonAutoStartHUDAndHoldDrag \
+            -only-testing:SwipeGalleryUITests/PhotoComparisonFlowTests/testComparisonTimingPersistsResetAndBusyHUDRemainsAvailable \
+            -only-testing:SwipeGalleryUITests/GalleryFlowTests/testReviewHoldMetadataAndToolOverlaysPreserveStage \
+            -only-testing:SwipeGalleryUITests/GalleryFlowTests/testGalleryNavigationDragCommitCancelAndOrdinaryTap \
             -resultBundlePath "$result"
           comparison_exit=$?
           set -e
@@ -146,9 +157,9 @@ jobs:
           print(json.dumps({key:summary[key] for key in keys}|exits))
           assert all(code==0 for code in exits.values()), exits
           assert sample["totalTestCount"] == sample["passedTests"] == 1 and sample["failedTests"] == sample["skippedTests"] == 0
-          assert comparison["totalTestCount"] == comparison["passedTests"] == 6 and comparison["failedTests"] == comparison["skippedTests"] == 0
+          assert comparison["totalTestCount"] == comparison["passedTests"] == 10 and comparison["failedTests"] == comparison["skippedTests"] == 0
           assert sample.get("expectedFailures",0)==comparison.get("expectedFailures",0)==0
-          assert summary["totalTestCount"]==summary["passedTests"]==7
+          assert summary["totalTestCount"]==summary["passedTests"]==11
           PY
       - name: Preserve native comparison test diagnostics
         if: always() && github.ref == 'refs/heads/prototype/hold-to-fade-comparison'
@@ -166,30 +177,74 @@ jobs:
             xcrun xcresulttool get test-results summary --path "$sample" > "$RUNNER_TEMP/comparison-receipt/sample-summary.json" || true
             xcrun xcresulttool export attachments --path "$sample" --output-path "$RUNNER_TEMP/comparison-receipt/sample-attachments" || true
           fi
-          # Only fixed comparison-close events from this disposable simulator;
+          # Only fixed test interaction events from this disposable simulator;
           # never export the rest of the app log, Photos metadata or identifiers.
           if [[ -f "$RUNNER_TEMP/comparison-simulator-id" ]]; then
             mkdir -p "$RUNNER_TEMP/comparison-receipt"
-            python3 - "$RUNNER_TEMP/comparison-simulator-id" "$RUNNER_TEMP/comparison-receipt/comparison-close-events.txt" <<'PY'
-          import pathlib, re, sys, uuid
+            python3 - "$RUNNER_TEMP/comparison-simulator-id" "$RUNNER_TEMP/comparison-receipt" <<'PY'
+          import json, pathlib, re, sys, uuid
           device_id = str(uuid.UUID(pathlib.Path(sys.argv[1]).read_text().strip())).upper()
           root = pathlib.Path.home() / "Library/Developer/CoreSimulator/Devices" / device_id
-          allowed = {"comparison.close.action", "comparison.close.parent.request", "comparison.close.parent.finish", "comparison.close.stage.disappear"}
-          collected = []
+          receipt = pathlib.Path(sys.argv[2])
+          allowed = {"comparison.close.action", "comparison.close.parent.request", "comparison.close.parent.finish", "comparison.close.stage.disappear",
+                     "comparison.scrub.begin", "comparison.scrub.blend", "comparison.scrub.end",
+                     "review.gallery-hold.began", "navigation.drag.begin", "navigation.drag.commit", "navigation.drag.cancel"}
+          collected, sequences = [], []
           for path in sorted(root.glob("data/Containers/Data/Application/*/Library/Application Support/Swipe Gallery/diagnostics.txt")):
               try:
                   lines = path.read_text(errors="replace").splitlines()
               except OSError:
                   continue
+              events = []
               for line in lines:
                   stamp, sep, event = line.partition(" ")
                   if sep and event in allowed and re.fullmatch(r"[0-9T:Z+.-]+", stamp):
                       collected.append(f"{stamp} {event}")
-          output = "\n".join(sorted(collected)) or "No fixed comparison-close events found in disposable simulator."
-          pathlib.Path(sys.argv[2]).write_text(output + "\n")
+                      events.append(event)
+              sequences.append(events)
+          def ordered(required):
+              # Preserve each app container's source order despite second-resolution
+              # timestamps; never construct a false sequence across different apps.
+              for seq in sequences:
+                  i = 0
+                  for event in seq:
+                      if event == required[i]:
+                          i += 1
+                          if i == len(required):
+                              return True
+              return False
+          gates = {
+              "scrubActualBeginBlendEnd": ordered(["comparison.scrub.begin","comparison.scrub.blend","comparison.scrub.end"]),
+              "reviewHoldActualBegan": ordered(["review.gallery-hold.began"]),
+              "navigationDragActualCancelThenCommit": ordered(["navigation.drag.begin","navigation.drag.cancel","navigation.drag.begin","navigation.drag.commit"]),
+          }
+          output = "\n".join(sorted(collected)) or "No fixed interaction events found in disposable simulator."
+          (receipt/"comparison-close-events.txt").write_text(output + "\n")
+          (receipt/"interaction-receipt.json").write_text(json.dumps(gates,indent=2)+"\n")
           print(output)
+          print(json.dumps(gates))
           PY
           fi
+      - name: Require actual gesture and synthetic clipboard receipts
+        if: github.ref == 'refs/heads/prototype/hold-to-fade-comparison'
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 - "$RUNNER_TEMP/comparison-simulator-id" "$RUNNER_TEMP/comparison-receipt" <<'PY'
+          import json, pathlib, subprocess, sys, uuid
+          phone = str(uuid.UUID(pathlib.Path(sys.argv[1]).read_text().strip())).upper()
+          p = pathlib.Path(sys.argv[2])
+          gates = json.load(open(p/"interaction-receipt.json"))
+          assert set(gates) == {"scrubActualBeginBlendEnd","reviewHoldActualBegan","navigationDragActualCancelThenCommit"} and all(value is True for value in gates.values()), "Missing actual native interaction receipt"
+          expected = b"Swipe QA synthetic description: blue square, no personal data."
+          actual = subprocess.run(["xcrun","simctl","pbpaste",phone],capture_output=True,check=True).stdout
+          # Never display, persist or export arbitrary clipboard content.
+          assert actual == expected, "Synthetic metadata row copy did not match the exact fixture"
+          summary = json.load(open(p/"native-summary.json"))
+          summary["interactionReceipts"] = {**gates,"syntheticClipboardExact":True}
+          (p/"native-summary.json").write_text(json.dumps(summary,indent=2)+"\n")
+          print(json.dumps(summary["interactionReceipts"]))
+          PY
       - uses: actions/upload-artifact@v4
         if: always() && github.ref == 'refs/heads/prototype/hold-to-fade-comparison'
         with:
@@ -212,9 +267,9 @@ jobs:
               p=plistlib.loads(z.read("Payload/SwipeGallery.app/Info.plist"))
               assert p["CFBundleIdentifier"] == "com.diddian.swipegallery"
               assert p["CFBundleShortVersionString"] == "1.2"
-              assert p["CFBundleVersion"] == "46"
+              assert p["CFBundleVersion"] == "47"
               assert "Payload/SwipeGallery.app/SwipeGallery" in z.namelist()
-          receipt = {"sourceSHA":sys.argv[1],"bundleIdentifier":p["CFBundleIdentifier"],"version":p["CFBundleShortVersionString"],"build":p["CFBundleVersion"],"ipaBytes":ipa.stat().st_size,"ipaSHA256":hashlib.sha256(ipa.read_bytes()).hexdigest(),"signed":False,"nativeChecks":7}
+          receipt = {"sourceSHA":sys.argv[1],"bundleIdentifier":p["CFBundleIdentifier"],"version":p["CFBundleShortVersionString"],"build":p["CFBundleVersion"],"ipaBytes":ipa.stat().st_size,"ipaSHA256":hashlib.sha256(ipa.read_bytes()).hexdigest(),"signed":False,"nativeChecks":11}
           pathlib.Path("build-receipt.json").write_text(json.dumps(receipt,indent=2)+"\n")
           print(json.dumps(receipt))
           PY
@@ -249,20 +304,22 @@ jobs:
           import hashlib, json, pathlib, sys
           receipt=json.load(open("build-receipt.json"))
           summary=json.load(open("native-summary.json"))
-          assert receipt["sourceSHA"] == sys.argv[1] and receipt["bundleIdentifier"] == "com.diddian.swipegallery" and receipt["build"] == "46"
+          assert receipt["sourceSHA"] == sys.argv[1] and receipt["bundleIdentifier"] == "com.diddian.swipegallery" and receipt["build"] == "47"
           assert receipt["ipaSHA256"] == hashlib.sha256(pathlib.Path("Swipe-Gallery-iOS.ipa").read_bytes()).hexdigest()
-          assert summary["totalTestCount"] == 7 and summary["passedTests"] == 7 and summary["failedTests"] == 0 and summary["skippedTests"] == 0
+          assert summary["totalTestCount"] == 11 and summary["passedTests"] == 11 and summary["failedTests"] == 0 and summary["skippedTests"] == 0
           assert all(code==0 for code in summary["invocationExits"].values()) and len(summary["invocationExits"])==4
+          receipts = summary.get("interactionReceipts", {})
+          assert set(receipts) == {"scrubActualBeginBlendEnd","reviewHoldActualBegan","navigationDragActualCancelThenCommit","syntheticClipboardExact"} and all(value is True for value in receipts.values())
           PY
-          tag="swipe-gallery-46-${GITHUB_SHA:0:12}"
+          tag="swipe-gallery-47-${GITHUB_SHA:0:12}"
           # Never replace or delete an earlier downloadable artifact.
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release already exists; refusing to overwrite $tag"
             exit 1
           fi
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
-            --title "Swipe Gallery 1.2 (46) — comparison test" \
-            --notes "Unsigned SideStore test IPA; exact source $GITHUB_SHA; seven selected iPhone simulator cases passed. Physical device install not verified." \
+            --title "Swipe Gallery 1.2 (47) — comparison and review test" \
+            --notes "Unsigned SideStore test IPA; exact source $GITHUB_SHA; eleven selected iPhone simulator cases plus synthetic action receipts passed. Physical device install not verified." \
             Swipe-Gallery-iOS.ipa Swipe-Gallery-iOS.ipa.sha256 build-receipt.json native-summary.json
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,tagName,isPrerelease,assets
 

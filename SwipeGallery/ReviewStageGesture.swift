@@ -9,22 +9,32 @@ import UIKit
 /// Keeps every single-finger action from publishing once the touch sequence includes a pinch.
 struct ReviewTouchRun {
     private(set) var pinched = false
+    private(set) var galleryHoldClaimed = false
     private(set) var reviewReadyAtStart = false
 
     mutating func begin(activeContacts: Int, newContacts: Int, reviewReady: Bool = true) {
         if activeContacts == 0 {
             pinched = false
+            galleryHoldClaimed = false
             reviewReadyAtStart = reviewReady
         }
         if activeContacts + newContacts > 1 { pinched = true }
     }
 
     mutating func cancelReviewActions() { pinched = true }
-    func acceptsSingleFingerAction(zoomed: Bool) -> Bool { !pinched && !zoomed }
+    func acceptsSingleFingerAction(zoomed: Bool) -> Bool { !pinched && !galleryHoldClaimed && !zoomed }
 
     // A stationary hold returns to Gallery even while viewing a zoomed image.
     // The current press must still be a fresh, unambiguous single contact.
-    var acceptsGalleryHold: Bool { !pinched }
+    var acceptsGalleryHold: Bool { !pinched && !galleryHoldClaimed }
+
+    // Consume this contact run at recognition, not at lift. A held press
+    // must not subsequently publish a tap, drag or another navigation.
+    mutating func claimGalleryHold() -> Bool {
+        guard acceptsGalleryHold else { return false }
+        galleryHoldClaimed = true
+        return true
+    }
 }
 
 struct ReviewZoomViewport: Equatable {
@@ -147,13 +157,19 @@ struct ReviewStageGesture: UIViewRepresentable {
         }
 
         @objc func didHold(_ recognizer: UILongPressGestureRecognizer) {
-            guard recognizer.state == .ended, !parent.disabled,
-                  run.acceptsGalleryHold else { return }
+            guard recognizer.state == .began, !parent.disabled,
+                  recognizer.numberOfTouches == 1, run.claimGalleryHold() else { return }
+            parent.reviewDrag(.zero)
             parent.hold()
+            #if DEBUG && targetEnvironment(simulator)
+            if ProcessInfo.processInfo.environment["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] == "1" {
+                GalleryDiagnostics.record("review.gallery-hold.began")
+            }
+            #endif
         }
 
         @objc func didPinch(_ recognizer: UIPinchGestureRecognizer) {
-            guard !parent.disabled else { return }
+            guard !parent.disabled, !run.galleryHoldClaimed else { return }
             switch recognizer.state {
             case .began, .changed:
                 run.cancelReviewActions()
@@ -171,7 +187,7 @@ struct ReviewStageGesture: UIViewRepresentable {
                 panStartedZoomed = parent.zoomed
             }
             defer { priorPan = translation }
-            guard !parent.disabled, !run.pinched, recognizer.numberOfTouches <= 1 else {
+            guard !parent.disabled, !run.pinched, !run.galleryHoldClaimed, recognizer.numberOfTouches <= 1 else {
                 parent.reviewDrag(.zero)
                 return
             }
@@ -212,7 +228,7 @@ private extension ReviewStageGesture.Surface {
         let pinch = UIPinchGestureRecognizer(target: target, action: #selector(ReviewStageGesture.Coordinator.didPinch))
         let tap = UITapGestureRecognizer(target: target, action: #selector(ReviewStageGesture.Coordinator.didTap))
         let hold = UILongPressGestureRecognizer(target: target, action: #selector(ReviewStageGesture.Coordinator.didHold))
-        hold.minimumPressDuration = 0.42
+        hold.minimumPressDuration = 0.30
         hold.allowableMovement = 11
         let pan = UIPanGestureRecognizer(target: target, action: #selector(ReviewStageGesture.Coordinator.didPan))
         pan.maximumNumberOfTouches = 1
