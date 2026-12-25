@@ -159,6 +159,7 @@ struct ReviewDock<Content: View>: View {
             .galleryGlass(in: Capsule())
             .frame(maxWidth: 420)
             .padding(.horizontal, 16)
+            .accessibilityElement(children: .contain)
             .accessibilityIdentifier("review-dock")
     }
 }

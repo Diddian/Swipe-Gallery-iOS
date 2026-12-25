@@ -168,6 +168,7 @@ struct GalleryView: View {
         .frame(maxWidth: 240)
         .padding(.horizontal, 16)
         .disabled(store.working)
+        .accessibilityElement(children: .contain)
         .accessibilityIdentifier("gallery-navigation-dock")
     }
 
@@ -246,6 +247,7 @@ struct GalleryView: View {
                 .padding(.horizontal, 12)
                 .galleryPlate(in: RoundedRectangle(cornerRadius: 12), fill: GalleryTheme.surface)
                 .padding(.horizontal, 16)
+                .accessibilityElement(children: .contain)
                 .accessibilityIdentifier("review-coach")
             }
 

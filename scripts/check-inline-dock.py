@@ -7,7 +7,25 @@ read = lambda file: (root / "SwipeGallery" / (file + ".swift")).read_text()
 app, card, best, rotate, crop, dock = map(read, ["SwipeGalleryApp", "ReviewCard", "BestShotView", "ReviewMediaEditor", "CropEditor", "GalleryExperienceViews"])
 kept_start = 'GalleryCompletionAction(title: keptResumeID == nil ? "Review kept" : "Continue kept review"'
 kept_cta = app.partition(kept_start)[2].partition('accessibilityIdentifier("review-kept")')[0]
+navigation = app.partition("private var navigationDock:")[2].partition("private var showingBestShot:")[0]
+coach = app.partition("if coachActive {")[2].partition("if case .bestShot")[0]
+review_dock = dock.partition("struct ReviewDock<")[2].partition("struct ReviewDockRow<")[0]
 checks = {
+    "navigation group has explicit container and route-specific child IDs":
+        '.accessibilityElement(children: .contain)\n        .accessibilityIdentifier("gallery-navigation-dock")' in navigation
+        and 'identifier: "open-grid"' in navigation and 'identifier: "Back to review"' in navigation
+        and app.count('.accessibilityIdentifier("open-grid")') == 1
+        and 'else if showsNavigation' in app and 'else if showsActions' in app,
+    "coach group does not replace its actionable Skip identifier":
+        '.accessibilityElement(children: .contain)\n                .accessibilityIdentifier("review-coach")' in coach
+        and '.accessibilityIdentifier("skip-swipe-coach")' in coach,
+    "review dock is a semantic container, not the accessibility identity of its children":
+        '.accessibilityElement(children: .contain)\n            .accessibilityIdentifier("review-dock")' in review_dock
+        and all(f'identifier: "{x}"' in app for x in ["delete", "undo", "rate", "keep"])
+        and '.accessibilityIdentifier(identifier)' in dock,
+    "comparison canvas remains an isolated semantic leaf":
+        '.accessibilityElement(children: .ignore)\n                        .accessibilityLabel("Photo comparison")' in app
+        and '.accessibilityIdentifier("hold-fade")' in app,
     "single inline mode owner": "enum InlineMode" in app and "@State private var inlineMode: InlineMode?" in app and "private var transformRequest" in app and "inlineMode == nil" in app,
     "only history/queue remain on sheet": app.count(".sheet(") == 1 and ".sheet(item: $sheet)" in app,
     "no user-facing fullscreen entry": "open-full-screen" not in app + card and "toggleFullscreen" not in app,

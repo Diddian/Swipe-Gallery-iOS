@@ -13,12 +13,52 @@ final class PhotoComparisonFlowTests: XCTestCase {
         let queue = app.buttons["queue"]
         XCTAssertTrue(queue.waitForExistence(timeout: 10))
         let originalQueue = queue.value as? String
+        // XCTest may use a cloned disposable app identity after the runner's
+        // simctl grant. Exercise the actual in-app and system permission route
+        // if needed; never assume a grant to another bundle opened this library.
+        let access = app.buttons["Allow Photos access"]
+        if access.waitForExistence(timeout: 5) {
+            access.tap()
+            let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+            let fullAccess = springboard.buttons["Allow Full Access"]
+            XCTAssertTrue(fullAccess.waitForExistence(timeout: 12),
+                          "Disposable fixture requires explicit full Photos access")
+            fullAccess.tap()
+        }
+        let media = app.descendants(matching: .any)["media"].firstMatch
+        XCTAssertTrue(media.waitForExistence(timeout: 20), "Seeded native review media must load after authorization")
+        XCTAssertFalse(access.exists, "Photos access must actually be granted before opening the gallery")
         let coach = app.buttons["skip-swipe-coach"]
-        if coach.exists { coach.tap() }
-        app.buttons["open-grid"].tap()
+        let coachGroup = app.descendants(matching: .any)["review-coach"]
+        if coachGroup.exists || coach.exists {
+            XCTAssertTrue(coachGroup.exists, "The coach group remains accessible")
+            XCTAssertTrue(coach.waitForExistence(timeout: 5) && coach.isHittable,
+                          "The group must not overwrite the Skip identifier")
+            XCTAssertEqual(app.buttons.matching(identifier: "skip-swipe-coach").count, 1)
+            coach.tap()
+        }
+        let reviewDock = app.descendants(matching: .any)["review-dock"]
+        XCTAssertTrue(reviewDock.waitForExistence(timeout: 10))
+        for id in ["delete", "undo", "rate", "keep"] {
+            XCTAssertEqual(app.buttons.matching(identifier: id).count, 1,
+                           "Review dock must retain the unique child identifier: \(id)")
+        }
+        let gallery = app.buttons["open-grid"]
+        XCTAssertTrue(gallery.waitForExistence(timeout: 10) && gallery.isEnabled && gallery.isHittable,
+                      "Real header gallery entry must be ready after loading fixture media")
+        XCTAssertEqual(app.buttons.matching(identifier: "open-grid").count, 1)
+        gallery.tap()
         let open = app.buttons["open-fade-comparison"]
         XCTAssertTrue(open.waitForExistence(timeout: 10) && open.isEnabled)
         XCTAssertTrue(app.scrollViews["photo-grid"].exists, "Use the existing gallery")
+        // In the grid (without bulk selection), the floating navigation dock
+        // replaces the review action dock. The header gallery button is absent
+        // and the Gallery navigation button intentionally uses the same ID.
+        let navigation = app.descendants(matching: .any)["gallery-navigation-dock"]
+        XCTAssertTrue(navigation.waitForExistence(timeout: 10))
+        XCTAssertEqual(app.buttons.matching(identifier: "open-grid").count, 1)
+        XCTAssertTrue(app.buttons["open-grid"].isSelected)
+        XCTAssertEqual(app.buttons.matching(identifier: "Back to review").count, 1)
         let cells = app.descendants(matching: .any).matching(identifier: "grid-item")
         let photos = cells.matching(NSPredicate(format: "label BEGINSWITH 'Photo,'"))
         let first = photos.element(boundBy: 0), second = photos.element(boundBy: 1), third = photos.element(boundBy: 2)

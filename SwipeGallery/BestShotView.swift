@@ -73,7 +73,6 @@ struct BestShotView: View {
         }
         .background(GalleryTheme.canvas)
         .foregroundStyle(GalleryTheme.ink)
-        .accessibilityIdentifier("inline-best-shot")
         .task(id: previewAttempt) {
             guard case .library(let assets) = source else { return }
             let attempt = previewAttempt
