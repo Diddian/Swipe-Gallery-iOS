@@ -27,7 +27,7 @@ struct GalleryNavigationMotionRegression {
         expect(m.release(start: a, location: CGPoint(x: 212, y: 51)) == nil, "Cancel below")
         expect(m.release(start: CGPoint(x: -1, y: 25), location: b) == nil, "No gesture captured from outside")
         expect(m.release(start: a, location: CGPoint(x: CGFloat.nan, y: 25)) == nil, "Reject nonfinite")
-        expect(GalleryNavigationMotion(size: .zero, count: 2).release(start: a, location: b) == nil, "Unmeasured layout cannot navigate")
+        expect(GalleryNavigationMotion(size: CGSize(width: 0, height: 0), count: 2).release(start: a, location: b) == nil, "Unmeasured layout cannot navigate")
         expect(GalleryNavigationMotion(size: CGSize(width: 234, height: 50), count: 0).sample(start: a, location: b) == nil, "Empty layout safe")
         expect(!GalleryNavigationMotion.moved(from: a, to: CGPoint(x: 26.9, y: 25)), "Tap is not drag")
         expect(GalleryNavigationMotion.moved(from: a, to: CGPoint(x: 27, y: 25)), "Motion threshold")
