@@ -143,17 +143,24 @@ struct GalleryPressStyle: ButtonStyle {
 /// Shared selection and comparison controls for the live and sandbox sources.
 struct GalleryHeaderTextButton: View {
     let title: LocalizedStringKey
+    var passive = false
     let action: () -> Void
+    private var label: some View {
+        Text(title)
+            .font(.subheadline.weight(.semibold))
+            .padding(.horizontal, 18)
+            .frame(minHeight: 44)
+            .contentShape(Capsule())
+    }
     var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(.subheadline.weight(.semibold))
-                .padding(.horizontal, 18)
-                .frame(minHeight: 44)
-                .contentShape(Capsule())
+        if passive {
+            label.galleryGlass(in: Capsule(), interactive: false)
+                .allowsHitTesting(false).accessibilityHidden(true)
+        } else {
+            Button(action: action) { label }
+                .buttonStyle(GalleryPressStyle())
+                .galleryGlass(in: Capsule(), interactive: true)
         }
-        .buttonStyle(GalleryPressStyle())
-        .galleryGlass(in: Capsule(), interactive: true)
     }
 }
 
@@ -198,12 +205,22 @@ struct ReviewDock<Content: View>: View {
 struct GalleryReviewShell<Routes: View, Actions: View, Tools: View>: View {
     var showsActions = true
     var bottomSafeArea: CGFloat? = nil
+    var passive = false
     @ViewBuilder let routes: () -> Routes
     @ViewBuilder let actions: () -> Actions
     @ViewBuilder let tools: () -> Tools
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        if passive {
+            shell.allowsHitTesting(false).accessibilityHidden(true)
+        } else {
+            shell.accessibilityElement(children: .contain)
+                .accessibilityIdentifier("gallery-bottom-shell")
+        }
+    }
+
+    private var shell: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 0) {
                 routeGroup
@@ -225,8 +242,6 @@ struct GalleryReviewShell<Routes: View, Actions: View, Tools: View>: View {
         .padding(.bottom, GalleryDockMetrics.bottomPadding(safeArea: bottomSafeArea))
         .environment(\.galleryPhotoChrome, true)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: showsActions)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("gallery-bottom-shell")
     }
 
     private var routeGroup: some View {
@@ -330,6 +345,7 @@ struct GalleryReviewDateTitle: View {
 struct GalleryRouteDock: View {
     let selected: Int
     var compact = false
+    var passive = false
     var onReselect: ((Int) -> Void)? = nil
     let onSelect: (Int) -> Void
     @Environment(\.isEnabled) private var isEnabled
@@ -388,7 +404,7 @@ struct GalleryRouteDock: View {
         }
         // Capture at touch-down. Standard Buttons still support VoiceOver,
         // keyboard and pointer activation independently from the drag gesture.
-        .highPriorityGesture(navigationTouch, including: isEnabled && !voiceOver ? .all : .subviews)
+        .highPriorityGesture(navigationTouch, including: isEnabled && !passive && !voiceOver ? .all : .subviews)
         .onChange(of: touch != nil) { _, active in
             if !active { cancelTouchIfNeeded() }
         }
@@ -400,31 +416,36 @@ struct GalleryRouteDock: View {
         }
         .onDisappear { cancelTouchIfNeeded() }
         .padding(GalleryDockMetrics.navigationPadding)
-        .galleryGlass(in: Capsule(), interactive: !reduceMotion)
+        .galleryGlass(in: Capsule(), interactive: !passive && !reduceMotion)
     }
 
-    private func item(_ title: LocalizedStringKey, symbol: String, identifier: String, index: Int) -> some View {
-        Button { select(index) } label: {
-            VStack(spacing: 3) {
-                Image(systemName: symbol).font(.body.weight(.semibold))
-                    .accessibilityHidden(true)
-                Text(title).font(.caption.weight(preview == index ? .semibold : .medium))
-                    .lineLimit(1).minimumScaleFactor(0.75)
-            }
-            .foregroundStyle(photoChrome
-                ? (preview == index ? Color.white : Color.white.opacity(0.92))
-                : (preview == index ? Color(uiColor: .systemBlue) : GalleryTheme.secondary))
-            .frame(minWidth: compact ? GalleryDockMetrics.compactRouteItemWidth : 56,
-                   idealWidth: compact ? GalleryDockMetrics.compactRouteItemWidth : 72,
-                   maxWidth: compact ? GalleryDockMetrics.compactRouteItemWidth : .infinity,
-                   minHeight: compact ? GalleryDockMetrics.bottomItemHeight : GalleryDockMetrics.itemHeight)
-            .contentShape(Rectangle())
+    @ViewBuilder private func item(_ title: LocalizedStringKey, symbol: String, identifier: String, index: Int) -> some View {
+        if passive {
+            itemLabel(title, symbol: symbol, index: index)
+                .allowsHitTesting(false).accessibilityHidden(true)
+        } else {
+            Button { select(index) } label: { itemLabel(title, symbol: symbol, index: index) }
+                .buttonStyle(GalleryPressStyle())
+                .accessibilityIdentifier(identifier)
+                .accessibilityAddTraits(selected == index ? .isSelected : [])
         }
-        .buttonStyle(GalleryPressStyle())
-        .accessibilityIdentifier(identifier)
-        // The highlight may preview a destination; accessibility selection
-        // changes only when the real route actually changes.
-        .accessibilityAddTraits(selected == index ? .isSelected : [])
+    }
+
+    private func itemLabel(_ title: LocalizedStringKey, symbol: String, index: Int) -> some View {
+        VStack(spacing: 3) {
+            Image(systemName: symbol).font(.body.weight(.semibold))
+                .accessibilityHidden(true)
+            Text(title).font(.caption.weight(preview == index ? .semibold : .medium))
+                .lineLimit(1).minimumScaleFactor(0.75)
+        }
+        .foregroundStyle(photoChrome
+            ? (preview == index ? Color.white : Color.white.opacity(0.92))
+            : (preview == index ? Color(uiColor: .systemBlue) : GalleryTheme.secondary))
+        .frame(minWidth: compact ? GalleryDockMetrics.compactRouteItemWidth : 56,
+               idealWidth: compact ? GalleryDockMetrics.compactRouteItemWidth : 72,
+               maxWidth: compact ? GalleryDockMetrics.compactRouteItemWidth : .infinity,
+               minHeight: compact ? GalleryDockMetrics.bottomItemHeight : GalleryDockMetrics.itemHeight)
+        .contentShape(Rectangle())
     }
 
     private var navigationTouch: some Gesture {
@@ -468,7 +489,7 @@ struct GalleryRouteDock: View {
     }
 
     private func select(_ index: Int, direct: Bool = true) {
-        guard isEnabled, scenePhase == .active else { return }
+        guard isEnabled, !passive, scenePhase == .active else { return }
         if index == selected {
             // A stationary tap/accessibility action can scroll or exit an
             // inspected item; sliding within the current route never does.
@@ -538,10 +559,27 @@ struct GalleryToolsMenu: View {
     var identifier = "gallery-tools"
     var accessibilityTitle: LocalizedStringKey = "Tools"
     var queueCount: String? = nil
+    var passive = false
 
     private var availableItems: [GalleryActionItem] { items.filter { !$0.placeholder } }
 
     var body: some View {
+        if passive {
+            triggerLabel.galleryGlass(in: Circle(), interactive: false)
+                .allowsHitTesting(false).accessibilityHidden(true)
+        } else {
+            activeMenu
+        }
+    }
+    private var triggerLabel: some View {
+        Image(systemName: "ellipsis")
+            .font(.system(size: 20, weight: .semibold))
+            .foregroundStyle(GalleryTheme.ink)
+            .frame(width: GalleryDockMetrics.bottomAnchorDiameter, height: GalleryDockMetrics.bottomAnchorDiameter)
+            .contentShape(Circle())
+            .accessibilityHidden(true)
+    }
+    private var activeMenu: some View {
         Menu {
             ForEach(availableItems, id: \.identifier) { item in
                 Button(role: item.identifier == "delete" ? .destructive : nil) {
@@ -577,12 +615,7 @@ struct GalleryToolsMenu: View {
                 }
             }
         } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 20, weight: .semibold))
-                .foregroundStyle(GalleryTheme.ink)
-                .frame(width: GalleryDockMetrics.bottomAnchorDiameter, height: GalleryDockMetrics.bottomAnchorDiameter)
-                .contentShape(Circle())
-                .accessibilityHidden(true)
+            triggerLabel
         }
         .buttonStyle(.plain)
         .menuIndicator(.hidden)

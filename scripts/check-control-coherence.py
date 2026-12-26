@@ -18,7 +18,7 @@ checks = {
         'GalleryRouteDock(selected: libraryUnderlay || route == .grid || route == .card ? 1 : 0, compact: true' in app
         and 'item("Review",' in nav and 'item("Library",' in nav
         and 'identifier: "Back to review", index: 0' in nav and 'identifier: "open-grid", index: 1' in nav
-        and nav.count('GalleryNavigationLens(lifted:') == 1 and nav.count('.galleryGlass(in: Capsule(), interactive: !reduceMotion)') == 1
+        and nav.count('GalleryNavigationLens(lifted:') == 1 and nav.count('.galleryGlass(in: Capsule(), interactive: !passive && !reduceMotion)') == 1
         and 'accessibilityIdentifier("gallery-navigation-dock")' in app and 'GalleryReviewShell(showsActions:' in app
         and 'if route == .grid && fadePicking' in app and 'else if route == .grid && selection != nil' in app and 'surfaceChrome(libraryUnderlay: route != .grid, bottomSafeArea: 0)' in app and 'else if usesSurfaceChrome && route != .grid && displayedAsset == nil' in app and 'surfaceChrome(bottomSafeArea: insets.bottom + 5)' in app and '.allowsHitTesting(route == .grid)' in app and '.accessibilityHidden(route != .grid)' in app,
     "one selected shape and 44pt+ targets":

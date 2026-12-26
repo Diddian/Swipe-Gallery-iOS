@@ -243,7 +243,21 @@ enum GalleryBulkIntent: String {
 struct GalleryLibraryFilterMenu: View {
     let selected: GalleryLibraryFilter
     let select: (GalleryLibraryFilter) -> Void
+    var passive = false
     var body: some View {
+        if passive {
+            filterLabel.galleryGlass(in: Circle(), interactive: false)
+                .allowsHitTesting(false).accessibilityHidden(true)
+        } else {
+            activeMenu
+        }
+    }
+    private var filterLabel: some View {
+        Image(systemName: "line.3.horizontal.decrease")
+            .font(.body.weight(.medium)).frame(width: 44, height: 44)
+            .contentShape(Circle())
+    }
+    private var activeMenu: some View {
         Menu {
             ForEach(GalleryLibraryFilter.allCases) { filter in
                 Button { select(filter) } label: {
@@ -251,9 +265,7 @@ struct GalleryLibraryFilterMenu: View {
                 }.accessibilityIdentifier("gallery-filter-\(filter.rawValue)")
             }
         } label: {
-            Image(systemName: "line.3.horizontal.decrease")
-                .font(.body.weight(.medium)).frame(width: 44, height: 44)
-                .contentShape(Circle())
+            filterLabel
         }
         .buttonStyle(.plain)
         .menuIndicator(.hidden)
@@ -608,7 +620,7 @@ struct GalleryView: View {
     private var usesSurfaceChrome: Bool { !showingBestShot && !headerEditing && batch == nil }
 
     private func navigationDock(libraryUnderlay: Bool = false) -> some View {
-        GalleryRouteDock(selected: libraryUnderlay || route == .grid || route == .card ? 1 : 0, compact: true,
+        let dock = GalleryRouteDock(selected: libraryUnderlay || route == .grid || route == .card ? 1 : 0, compact: true, passive: libraryUnderlay,
                          onReselect: { destination in
                              guard !store.working, !headerEditing, !mediaCopyJob.isActive else { return }
                              if destination == 1 {
@@ -624,8 +636,10 @@ struct GalleryView: View {
             } else if route != .grid, store.canRead { openGrid() }
         }
         .disabled(store.working || mediaCopyJob.isActive || !store.canRead)
-        .accessibilityElement(children: .contain)
-        .accessibilityIdentifier("gallery-navigation-dock")
+        return Group {
+            if libraryUnderlay { dock.accessibilityHidden(true).allowsHitTesting(false) }
+            else { dock.accessibilityElement(children: .contain).accessibilityIdentifier("gallery-navigation-dock") }
+        }
     }
 
     private func surfaceChrome(for asset: PHAsset? = nil, mediaTools: [GalleryActionItem] = [], libraryUnderlay: Bool = false, bottomSafeArea: CGFloat? = nil) -> some View {
@@ -636,12 +650,12 @@ struct GalleryView: View {
             + review.filter { $0.identifier == "rate" }
             + mediaTools.filter { $0.identifier != "open-grid" }
             + core.filter { $0.identifier != "queue" }
-        return GalleryReviewShell(showsActions: returnItem != nil, bottomSafeArea: bottomSafeArea) {
+        return GalleryReviewShell(showsActions: returnItem != nil, bottomSafeArea: bottomSafeArea, passive: libraryUnderlay) {
             navigationDock(libraryUnderlay: libraryUnderlay)
         } actions: {
             if let returnItem { GalleryReturnButton(item: returnItem) }
         } tools: {
-            GalleryToolsMenu(items: menu, context: "surface-\(route)-\(asset?.fingerprint ?? "none")-\(panel)-\(store.working)", accessibilityTitle: "Actions")
+            GalleryToolsMenu(items: menu, context: "surface-\(route)-\(asset?.fingerprint ?? "none")-\(panel)-\(store.working)", accessibilityTitle: "Actions", passive: libraryUnderlay)
                 .disabled(store.working || headerEditing || mediaCopyJob.isActive)
         }
     }
@@ -1488,7 +1502,10 @@ PhotoGrid(library: layeredLibrarySource, decisions: store.ledger.decisions, sele
     }
 
     @ViewBuilder private var gridHeaderControls: some View {
-        if fadePicking {
+        if route != .grid {
+            GalleryLibraryFilterMenu(selected: libraryFilter, select: selectLibraryFilter, passive: true)
+            GalleryHeaderTextButton(title: "Select", passive: true, action: {})
+        } else if fadePicking {
             headerTextButton("Cancel", action: cancelFade)
         } else if selection == nil {
             GalleryLibraryFilterMenu(selected: libraryFilter, select: selectLibraryFilter)

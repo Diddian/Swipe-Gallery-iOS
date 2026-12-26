@@ -916,7 +916,10 @@ struct DemoGalleryView: View {
             }.opacity(selecting ? 1 : libraryHeaderOpacity)
                 .accessibilityHidden(!selecting && libraryHeaderOpacity <= 0.05).allowsHitTesting(false)
             Spacer(minLength: 4)
-            if fade != nil {
+            if !grid {
+                GalleryLibraryFilterMenu(selected: libraryFilter, select: selectLibraryFilter, passive: true)
+                GalleryHeaderTextButton(title: "Select", passive: true, action: {})
+            } else if fade != nil {
                 GalleryHeaderTextButton(title: "Cancel") { fade = nil; selectionPreview.invalidate() }
             } else if selection != nil {
                 GalleryLibraryFilterMenu(selected: libraryFilter, select: selectLibraryFilter)
@@ -1008,17 +1011,17 @@ struct DemoGalleryView: View {
             + review.filter { $0.identifier == "rate" }
             + mediaTools.filter { $0.identifier != "open-grid" }
             + headerItems.filter { $0.identifier != "queue" }
-        return GalleryReviewShell(showsActions: returnItem != nil, bottomSafeArea: bottomSafeArea) {
+        return GalleryReviewShell(showsActions: returnItem != nil, bottomSafeArea: bottomSafeArea, passive: libraryUnderlay) {
             navigation(libraryUnderlay: libraryUnderlay)
         } actions: {
             if let returnItem { GalleryReturnButton(item: returnItem) }
         } tools: {
             GalleryToolsMenu(items: menu,
-                             context: "demo-surface-\(grid)-\(item?.fingerprint ?? "none")-\(panel)", accessibilityTitle: "Actions")
+                             context: "demo-surface-\(grid)-\(item?.fingerprint ?? "none")-\(panel)", accessibilityTitle: "Actions", passive: libraryUnderlay)
         }
     }
     private func navigation(libraryUnderlay: Bool = false) -> some View {
-        GalleryRouteDock(selected: libraryUnderlay || grid || inspecting ? 1 : 0, compact: true, onReselect: { destination in
+        let dock = GalleryRouteDock(selected: libraryUnderlay || grid || inspecting ? 1 : 0, compact: true, passive: libraryUnderlay, onReselect: { destination in
             if destination == 1 { if grid { jumpLibraryToLatest() } else if inspecting { requestDemoLibrary() } }
         }) { destination in
             if destination == 0 {
@@ -1026,7 +1029,11 @@ struct DemoGalleryView: View {
                 selectedID = eligible.first(where: { $0.id == reviewResumeID })?.id ?? eligible.first?.id
                 grid = false; inspecting = false; keptOnly = false; selection = nil; fade = nil
             } else { requestDemoLibrary() }
-        }.accessibilityElement(children: .contain).accessibilityIdentifier("gallery-navigation-dock")
+        }
+        return Group {
+            if libraryUnderlay { dock.accessibilityHidden(true).allowsHitTesting(false) }
+            else { dock.accessibilityElement(children: .contain).accessibilityIdentifier("gallery-navigation-dock") }
+        }
     }
 
     private func guidePlacement(_ placement: DemoGuide.Placement) -> Alignment {

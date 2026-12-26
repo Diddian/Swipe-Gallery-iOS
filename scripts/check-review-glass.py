@@ -13,7 +13,7 @@ tools = dock.partition("struct GalleryToolsMenu")[2].partition("struct GallerySl
 checks = {
     "one eligible iOS 26 effect owner": glass.count(".glassEffect(") == 1 and "if #available(iOS 26" in glass
         and ".glassEffect(" not in lens and "GalleryNavigationLens(lifted:" in nav
-        and nav.count(".galleryGlass(in: Capsule(), interactive: !reduceMotion)") == 1
+        and nav.count(".galleryGlass(in: Capsule(), interactive: !passive && !reduceMotion)") == 1
         and "LinearGradient" in lens and "Color.primary.opacity(lifted ?" in lens,
     "one capsule surface per toolbar and no per-button plates": ".galleryGlass(in: Capsule(), interactive: true)" in dock
         and ".galleryGlass" not in dock.partition("struct GallerySlidingActions:")[2].partition("struct GalleryCompletionAction:")[0]

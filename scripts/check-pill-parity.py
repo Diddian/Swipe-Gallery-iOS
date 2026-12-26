@@ -15,7 +15,7 @@ checks={
  'momentary lens only on actual touch, same geometry': 'if let sample {' in actions and 'GalleryNavigationLens(lifted: !reduceMotion)' in actions and '.spring(duration: 0.28, bounce: 0.18)' in nav and '.spring(duration: 0.28, bounce: 0.18)' in actions and 'current.release(origin: origin' in actions and 'if let destination {' in actions and actions.count('activate(destination, fromSlide: true)') == 1,
  'queue confirmation preserved': 'confirmQueueDeletion' in ui and 'confirmationDialog("Delete reviewed items?"' in ui and 'promptToDeleteReviewedItems' in app,
  'edit/bulk/crop and comparison retain shared action owner': all(x in app for x in ('GallerySlidingActions(items: reviewItems','GallerySlidingActions(items: bulkItems','GallerySlidingActions(items: cropItems','comparison-action-dock')),
- 'ordinary Review and Library use shared shell rather than legacy action row': 'GalleryReviewShell(showsActions: returnItem != nil, bottomSafeArea: bottomSafeArea)' in app and 'GalleryReturnButton(item: returnItem)' in app and 'GalleryToolsMenu(items: menu' in app and 'reviewChrome: usesSurfaceChrome ?' in app,
+ 'ordinary Review and Library use shared shell rather than legacy action row': 'GalleryReviewShell(showsActions: returnItem != nil, bottomSafeArea: bottomSafeArea, passive: libraryUnderlay)' in app and 'GalleryReturnButton(item: returnItem)' in app and 'GalleryToolsMenu(items: menu' in app and 'reviewChrome: usesSurfaceChrome ?' in app,
 }
 for k,v in checks.items():print(('PASS' if v else 'FAIL')+' '+k)
 print(f'{sum(checks.values())}/{len(checks)}');raise SystemExit(not all(checks.values()))

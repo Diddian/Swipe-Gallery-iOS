@@ -12,9 +12,22 @@ shell=glass.split('struct GalleryReviewShell',1)[1].split('struct GalleryReturnB
 crop=ui.split('private func openSyntheticStillAndCrop',1)[1].split('private func countCropHistory',1)[0]
 helper=ui.split('func toolsItem(',1)[1].split('final class GalleryFlowTests',1)[0]
 navigation=ui.split('func testGalleryNavigationDragCommitCancelAndOrdinaryTap()',1)[1].split('func testEditBackCancelsSameAssetAndPreservesCopySafety()',1)[0]
+demo=(root/'SwipeGallery/DemoGallery.swift').read_text()
+routes=glass.split('struct GalleryRouteDock:',1)[1].split('struct GalleryActionItem',1)[0]
+filtermenu=app.split('struct GalleryLibraryFilterMenu:',1)[1].split('final class GalleryLibraryHeaderMotion',1)[0]
 checks={
+ 'run32 persistent underlay is visual only, foreground has sole actual Menu and route Buttons':
+    all(x in menu for x in ['if passive {','triggerLabel.galleryGlass(in: Circle(), interactive: false)','else {','activeMenu','private var activeMenu: some View','Menu {'])
+    and 'if passive {' in shell and 'shell.allowsHitTesting(false).accessibilityHidden(true)' in shell
+    and 'if passive {' in routes and 'itemLabel(title, symbol: symbol, index: index)' in routes
+    and 'guard isEnabled, !passive, scenePhase == .active' in routes
+    and 'if passive {' in filtermenu and 'filterLabel.galleryGlass(in: Circle(), interactive: false)' in filtermenu
+    and all('passive: libraryUnderlay' in s and 'passive: true' in s and 'if libraryUnderlay { dock.accessibilityHidden(true).allowsHitTesting(false) }' in s for s in (app,demo))
+    and 'libraryLayer(topInset: insets.top)' in app and 'demoLibraryLayer(topInset: insets.top)' in demo
+    and 'if ordinaryReviewLayer' in app and 'if ordinaryReviewLayer' in demo
+    and 'XCTAssertEqual(app.buttons.matching(identifier: "gallery-tools").count, 1' in helper,
  'physical tool groups retain real AX child identifiers in editor and native ordinary menu': '.accessibilityElement(children: .contain)\n        .accessibilityIdentifier("review-tool-rail")' in tools and '.accessibilityElement(children: .contain)' in shell and '.accessibilityIdentifier(item.identifier)' in menu and '.accessibilityIdentifier(identifier)' in menu and 'ForEach(availableItems, id: \\.identifier)' in menu,
- 'ordinary Crop uses one actual native menu row after unique ≥44pt trigger and enabled hittable row': 'tapTool(app, "crop")' in crop and 'crop-frame' in crop and all(s in helper for s in ['app.buttons["gallery-tools"]','trigger.isEnabled && trigger.isHittable','trigger.frame.width, 44','trigger.frame.height, 44','XCTAssertFalse(app.buttons[id].exists','trigger.tap()','app.buttons.matching(identifier: id).count, 1','matched.count, 1','item.isEnabled && item.isHittable','item.frame.width, 44','item.frame.height, 44','item.tap()']),
+ 'ordinary Crop uses one actual native menu row after unique ≥44pt app trigger and enabled native 42pt row': 'tapTool(app, "crop")' in crop and 'crop-frame' in crop and all(s in helper for s in ['app.buttons["gallery-tools"]','trigger.isEnabled && trigger.isHittable','app.buttons.matching(identifier: "gallery-tools").count, 1','trigger.frame.width, 44','trigger.frame.height, 44','XCTAssertFalse(app.buttons[id].exists','trigger.tap()','app.buttons.matching(identifier: id).count, 1','matched.count, 1','item.isEnabled && item.isHittable','item.frame.width, 44','item.frame.height, 42','item.tap()']),
  'fixed fixture identity, viewport and queue required (not a lazy ordinal)': all(s in navigation for s in ['oldestMatches.count, 1','oldestDate.formatted','oldestStill.frame.maxY, dock.frame.minY + 1','oldestStill.frame.minY, grid.frame.minY - 1','currentSyntheticMedia(in: app).first, "SwipeQA-000.jpg"','Same fixture remains anchored in Gallery','app.buttons["gallery-tools"].value as? String, queue','grid.swipeDown()','latestVideo.waitForExistence','gallery.tap()']) and 'element(boundBy: 71)' not in navigation,
 }
 for title, passed in checks.items():print(('PASS ' if passed else 'FAIL ')+title)

@@ -15,7 +15,7 @@ surface = app.partition("private func surfaceChrome(")[2].partition("private var
 ordinary = dock.partition("struct GalleryReviewShell<")[2].partition("struct GalleryReviewDateTitle")[0]
 checks = {
     "navigation group has explicit container and route-specific child IDs":
-        '.accessibilityElement(children: .contain)\n        .accessibilityIdentifier("gallery-navigation-dock")' in navigation
+        '.accessibilityElement(children: .contain).accessibilityIdentifier("gallery-navigation-dock")' in navigation
         and 'GalleryRouteDock(selected: libraryUnderlay || route == .grid || route == .card ? 1 : 0, compact: true,' in navigation
         and 'item("Library", symbol: "square.grid.2x2.fill", identifier: "open-grid", index: 1)' in navigation_component
         and 'item("Gallery", symbol: "square.grid.2x2.fill", identifier: "open-grid", index: 1)' in navigation_component
@@ -53,7 +53,7 @@ checks = {
         'if route != .kept' not in app[app.find("private func reviewItems(for"):app.find("private func cropItems")]
         and all(f'identifier: "{x}"' in app for x in ["delete", "undo", "rate", "keep"])
         and 'review.first { $0.identifier == "undo" && $0.enabled }' in surface
-        and 'GalleryReviewShell(showsActions: returnItem != nil, bottomSafeArea: bottomSafeArea)' in surface
+        and 'GalleryReviewShell(showsActions: returnItem != nil, bottomSafeArea: bottomSafeArea, passive: libraryUnderlay)' in surface
         and 'if let returnItem { GalleryReturnButton(item: returnItem) }' in surface
         and 'review.filter { $0.identifier == "rate" }' in surface
         and 'identifier == "delete"' not in surface and 'identifier == "keep"' not in surface
