@@ -83,6 +83,32 @@ struct ReviewZoomRegression {
         check(!touches.reviewReadyAtStart, "poster arriving during the touch does not retrospectively authorize it")
         touches.begin(activeContacts: 0, newContacts: 1, reviewReady: true)
         check(touches.reviewReadyAtStart, "a new touch after poster arrival is review-ready")
+        var dismiss = ReviewLibraryDismissSession()
+        let fitHeight: CGFloat = 800
+        check(dismiss.classify(CGSize(width: 4, height: 8), eligible: true) == .undecided, "short brush does not claim Library")
+        check(dismiss.classify(CGSize(width: 7, height: 18), eligible: true) == .downward, "deliberate down locks Library")
+        if case .changed(let translation, let progress) = dismiss.changed(CGSize(width: 90, height: 100), height: fitHeight) {
+            check(translation == CGSize(width: 45, height: 100) && progress > 0 && progress < 1, "window travel follows finger with restrained sideways motion")
+        } else { check(false, "owned downward drag publishes progress") }
+        check(dismiss.classify(CGSize(width: 150, height: 20), eligible: true) == .downward, "direction lock cannot turn into a queued decision")
+        check(!dismiss.shouldCommit(CGSize(width: 150, height: 20), prediction: CGSize(width: 200, height: 25), height: fitHeight), "diagonal reversal cancels")
+        check(!dismiss.shouldCommit(CGSize(width: 1, height: 30), prediction: CGSize(width: 5, height: 220), height: fitHeight), "small high velocity brush never commits")
+        check(dismiss.shouldCommit(CGSize(width: 8, height: 145), prediction: CGSize(width: 6, height: 145), height: fitHeight), "deliberate downward distance commits")
+        check(dismiss.shouldCommit(CGSize(width: 5, height: 45), prediction: CGSize(width: 10, height: 175), height: fitHeight), "deliberate paced downward flick commits")
+        check(!dismiss.shouldCommit(CGSize(width: 5, height: 45), prediction: CGSize(width: 10, height: 25), height: fitHeight), "reversed downward flick cancels")
+        if case .changed(let reversed, let progress) = dismiss.changed(CGSize(width: 1, height: -8), height: fitHeight) {
+            check(reversed == .zero && progress == 0, "pulling back restores zero preview")
+        } else { check(false, "reversal remains cancellable under the same owner") }
+        check(dismiss.cancel() && !dismiss.cancel(), "cancellation publishes at most once")
+        var horizontal = ReviewLibraryDismissSession()
+        check(horizontal.classify(CGSize(width: -22, height: 3), eligible: true) == .horizontal, "horizontal review retains its axis")
+        check(horizontal.classify(CGSize(width: -2, height: 200), eligible: true) == .horizontal, "horizontal gesture cannot become Library")
+        var unavailable = ReviewLibraryDismissSession()
+        check(unavailable.classify(CGSize(width: 2, height: 50), eligible: false) == .blocked, "unready or ineligible presentation cannot begin dismissal")
+        check(unavailable.classify(CGSize(width: 2, height: 220), eligible: true) == .blocked, "late readiness cannot revive the gesture")
+        var upward = ReviewLibraryDismissSession()
+        check(upward.classify(CGSize(width: 1, height: -30), eligible: true) == .blocked, "upward swipes never navigate down")
+        check(upward.classify(CGSize(width: 1, height: 150), eligible: true) == .blocked, "up-then-down same run remains blocked")
         var pinch = ReviewPinchSession()
         pinch.begin(eligible: true)
         check(pinch.factor(0.55) == 0.55, "fit-origin pinch has only a zoom factor")

@@ -59,6 +59,13 @@ struct ReviewCard: View {
     let rate: (Int) -> Void
     var demoGuide: (() -> Void)? = nil
     var demoGesture: ((DemoGuide.Event) -> Void)? = nil
+    var demoMediaState: ((DemoGuide.MediaState) -> Void)? = nil
+    // The parent supplies route/decision chrome; this card still owns actual
+    // zoom and crop tool callbacks. No closure reflection or shadow state.
+    var reviewChrome: (([GalleryActionItem]) -> AnyView)? = nil
+    // The route owner renders one underlying Library and handles the exact
+    // asset identity; this card only publishes the current touch lifetime.
+    var dismissToLibrary: ((ReviewLibraryDismissEvent) -> Void)? = nil
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
@@ -108,7 +115,10 @@ struct ReviewCard: View {
 
     private var editing: Bool { cropEdit != nil || photoCropWaitingToReload || transformEdit != nil }
     private var hasVisibleMedia: Bool { photo != nil || player != nil || loadingPreview != nil }
-    private var canDecideMedia: Bool { !disabled && !editing && (practiceOnly || hasVisibleMedia) }
+    private var canDecideMedia: Bool {
+        !disabled && !editing && panel == .none && scenePhase == .active
+            && !zoom.isZoomed && (practiceOnly || hasVisibleMedia)
+    }
     private var arrivalOffset: CGFloat {
         browseArrived ? 0 : GalleryMotion.arrivalOffset(for: browseDirection, reduceMotion: reduceMotion)
     }
@@ -119,35 +129,70 @@ struct ReviewCard: View {
                                      attempt: previewAttempt, foreground: scenePhase != .background)
     }
 
+    var reviewChromeVisibility: Double = 1
+    var scrubPreviewOnly = false
+    @State private var fullyLoadedReload: Int?
+    @State private var floatingChromeHeight: CGFloat = 0
+
+    private var decoratedStage: some View {
+        stage
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay(alignment: .bottom) {
+                if panel == .none {
+                    if reviewChrome == nil || editing { toolRail.padding(.bottom, 8) }
+                } else if panel == .rating {
+                    rating.padding(12)
+                        .galleryPlate(in: RoundedRectangle(cornerRadius: 16), fill: GalleryTheme.surface)
+                        .padding(8).transition(panelTransition)
+                } else {
+                    GeometryReader { area in
+                        VStack(spacing: 0) {
+                            Spacer(minLength: 0)
+                            metadata.frame(height: max(1, metadataExpanded ? area.size.height * 0.82 : min(178, area.size.height * 0.38))).padding(8)
+                        }
+                    }.transition(panelTransition)
+                }
+            }
+    }
+
     var body: some View {
-        VStack(spacing: 4) {
-            stage
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .overlay(alignment: .bottom) {
-                    if panel == .none {
-                        toolRail
-                            .padding(.bottom, 8)
-                    } else if panel == .rating {
-                        rating
-                            .padding(12)
-                            .galleryPlate(in: RoundedRectangle(cornerRadius: 16), fill: GalleryTheme.surface)
-                            .padding(8)
-                            .transition(panelTransition)
-                    } else {
+        Group {
+            if let reviewChrome, !editing {
+                // Only media ignores safe areas. Floating native controls keep
+                // their own safe area and never subtract from media geometry.
+                ZStack(alignment: .bottom) {
+                    stage.ignoresSafeArea()
+                    if panel == .rating {
+                        VStack {
+                            Spacer(minLength: 0)
+                            rating.padding(12).galleryPlate(in: RoundedRectangle(cornerRadius: 16), fill: GalleryTheme.surface)
+                                .padding(8).padding(.bottom, floatingChromeHeight)
+                        }.transition(panelTransition)
+                    } else if panel == .details {
                         GeometryReader { area in
                             VStack(spacing: 0) {
                                 Spacer(minLength: 0)
-                                metadata
-                                    .frame(height: max(1, metadataExpanded ? area.size.height * 0.82 : min(178, area.size.height * 0.38)))
-                                    .padding(8)
-                            }
-                        }
-                        .transition(panelTransition)
+                                let available = max(1, area.size.height - floatingChromeHeight)
+                                metadata.frame(height: max(1, metadataExpanded ? available * 0.82 : min(178, available * 0.38))).padding(8)
+                            }.padding(.bottom, floatingChromeHeight)
+                        }.transition(panelTransition)
                     }
+                    VStack(spacing: 4) {
+                        if asset.mediaType == .video { videoTransportSlot }
+                        reviewChrome(toolItems)
+                    }.onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                        if abs(floatingChromeHeight-height) > 0.5 { floatingChromeHeight = height }
+                    }
+                    .opacity(reviewChromeVisibility)
+                    .allowsHitTesting(reviewChromeVisibility > 0.98)
+                    .accessibilityHidden(reviewChromeVisibility <= 0.02)
                 }
-            // The one fixed video transport remains outside the media stage;
-            // panel/rail state never changes the canvas's proposed size.
-            if asset.mediaType == .video { videoTransportSlot }
+            } else {
+                VStack(spacing: 4) {
+                    decoratedStage
+                    if asset.mediaType == .video { videoTransportSlot }
+                }
+            }
         }
         #if DEBUG && targetEnvironment(simulator)
         .overlay(alignment: .topLeading) {
@@ -166,7 +211,7 @@ struct ReviewCard: View {
             }
         }
         #endif
-        .task(id: reload) { await load() }
+        .task(id: "\(reload)-\(scrubPreviewOnly)") { await load() }
         .task(id: panel == .details ? asset.fingerprint : nil) {
             guard panel == .details else { return }
             let fingerprint = asset.fingerprint
@@ -194,6 +239,9 @@ struct ReviewCard: View {
             metadataExpanded = false
         }
         .onAppear { onPresentationAppeared(presentationToken, hasVisibleMedia) }
+        .onChange(of: DemoGuide.MediaState(zoomed: zoom.isZoomed, ready: hasVisibleMedia), initial: true) { _, state in
+            demoMediaState?(state)
+        }
         .onChange(of: hasVisibleMedia, initial: true) { _, visible in
             onPresentationChanged(presentationToken, visible)
             guard visible, !browseArrived else { return }
@@ -331,7 +379,12 @@ struct ReviewCard: View {
     private func gestureSurface(_ viewport: CGSize) -> some View {
         let surface = ReviewStageGesture(disabled: disabled || editing || panel != .none || scenePhase != .active,
             zoomed: zoom.isZoomed, decisionAvailable: canDecideMedia, contextID: asset.fingerprint,
-            metadataAvailable: hasVisibleMedia && !practiceOnly, tap: { location in
+            metadataAvailable: hasVisibleMedia && !practiceOnly,
+            libraryDismissAvailable: canDecideMedia && hasVisibleMedia && !practiceOnly && galleryNavigationAllowed && dismissToLibrary != nil,
+            libraryDismiss: { event in
+                if case .committed = event { player?.pause() }
+                dismissToLibrary?(event)
+            }, tap: { location in
             if let direction = ReviewBrowseDirection.at(x: location.x, width: viewport.width) { navigate(direction) }
         }, hold: openCompactInformation, pinch: { factor, location in
             guard hasVisibleMedia else { return }
@@ -590,9 +643,6 @@ struct ReviewCard: View {
         if zoom.isZoomed { result.append(.init(symbol: "arrow.down.right.and.arrow.up.left", title: "Reset zoom", identifier: "reset-review-zoom", iconOnly: true, action: resetZoom)) }
         if let crop { result.append(.init(symbol: "crop", title: "Crop", identifier: "crop", enabled: !(asset.mediaType == .video && transformCopyBlocked), iconOnly: true, action: crop)) }
         if let transformCopy { result.append(.init(symbol: "rotate.right", title: "Rotate", identifier: "transform-media-copy", enabled: !transformCopyBlocked, iconOnly: true, action: transformCopy)) }
-        if !editing {
-            result.append(.init(symbol: "square.grid.2x2", title: "Open gallery grid", identifier: "open-grid", enabled: galleryNavigationAllowed, iconOnly: true, action: presentGrid))
-        }
         return result
     }
 
@@ -699,7 +749,7 @@ struct ReviewCard: View {
     }
 
     private func updatePlayback(_ player: AVPlayer) {
-        if playing && scenePhase == .active && scrubTime == nil && !seekQueue.isSeeking { player.play() }
+        if playing && scenePhase == .active && scrubTime == nil && !seekQueue.isSeeking && !scrubPreviewOnly { player.play() }
         else { player.pause() }
     }
 
@@ -941,6 +991,18 @@ struct ReviewCard: View {
     }
 
     private func load() async {
+        if scrubPreviewOnly {
+            player?.pause()
+            guard photo == nil, player == nil, loadingPreview == nil else { return }
+            let frame = await asset.image(edge: 560, download: false, fast: true)
+            guard !Task.isCancelled else { return }
+            loadingPreview = frame
+            return
+        }
+        if fullyLoadedReload == reload, hasVisibleMedia {
+            if let player { updatePlayback(player) }
+            return
+        }
         #if DEBUG && targetEnvironment(simulator)
         if simulatorHoldsBlankVideo { return }
         if simulatorHoldsVideo {
@@ -965,13 +1027,14 @@ struct ReviewCard: View {
             let video = AVPlayer(playerItem: item)
             video.isMuted = muted
             player = video
+            fullyLoadedReload = reload
             loadingPreview = nil
             updatePlayback(video)
         } else {
             let image = await asset.image(edge: 2048, download: true)
             guard !Task.isCancelled else { return }
             photo = image
-            if image != nil { loadingPreview = nil }
+            if image != nil { loadingPreview = nil; fullyLoadedReload = reload }
             loadingFailed = image == nil
         }
     }
@@ -990,7 +1053,7 @@ struct AssetThumbnail: View {
         }
         .background(GalleryTheme.surface)
         .clipped()
-        .task(id: asset.fingerprint) {
+        .task(id: "\(asset.fingerprint)-\(download)") {
             let result = await PhotosMedia.image(asset, edge: edge, download: download)
             if !Task.isCancelled { image = result }
         }

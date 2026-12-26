@@ -1,21 +1,196 @@
 import XCTest
 
+// Native Menu rows may omit custom identifiers in UIKit's presentation. Resolve the
+// exact semantic label only in that case; never dispatch an underlying invisible control.
+@MainActor
+extension XCTestCase {
+    func toolsItem(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+        let trigger = app.buttons["gallery-tools"]
+        XCTAssertTrue(trigger.waitForExistence(timeout: 8) && trigger.isEnabled && trigger.isHittable)
+        XCTAssertGreaterThanOrEqual(trigger.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(trigger.frame.height, 44)
+        XCTAssertFalse(app.buttons[id].exists, "Secondary action must not appear in closed Tools")
+        trigger.tap()
+        return openToolRow(app, id)
+    }
+    func openToolRow(_ app: XCUIApplication, _ id: String) -> XCUIElement {
+        let labels: [String: [String]] = [
+            "queue": ["Deletion queue"], "gallery-history": ["Review history"],
+            "gallery-settings": ["Settings", "Exit Demo"], "metadata": ["Show information", "Hide information"],
+            "crop": ["Crop"], "transform-media-copy": ["Rotate"], "rate": ["Rating"],
+            "open-best-shot": ["Best Shot"], "demo-guide": ["Toggle gesture guide"],
+            "reset-review-zoom": ["Reset zoom"], "open-fade-comparison": ["Blend photos"],
+            "bulk-crop": ["Crop", "Crop Selected"], "bulk-rate": ["Rate Selected"], "bulk-keep": ["Keep", "Keep Selected"],
+            "bulk-rotate": ["Rotate Selected", "Rotate"], "bulk-exit": ["Exit selection"], "library-bulk-crop": ["Bulk Crop"],
+            "library-bulk-rotate": ["Bulk Rotate"], "library-bulk-rate": ["Bulk Rating"],
+            "delete": ["Delete", "Queue for deletion"], "keep": ["Keep", "Next"]
+        ]
+        let exact = app.buttons[id]
+        if exact.waitForExistence(timeout: 2) {
+            XCTAssertEqual(app.buttons.matching(identifier: id).count, 1, "One native identifier for \(id)")
+            return exact
+        }
+        let titles = labels[id] ?? []
+        let predicate = NSCompoundPredicate(orPredicateWithSubpredicates: titles.map {
+            NSPredicate(format: "label == %@ OR label BEGINSWITH %@", $0, $0 + " · ")
+        })
+        let matched = app.buttons.matching(predicate)
+        XCTAssertTrue(matched.firstMatch.waitForExistence(timeout: 5), "Native Tools item unavailable: \(id)")
+        XCTAssertEqual(matched.count, 1, "One semantic menu action: \(id)")
+        return matched.firstMatch
+    }
+    func dismissTools(_ app: XCUIApplication, row: XCUIElement) {
+        app.coordinate(withNormalizedOffset: .init(dx: 0.12, dy: 0.045)).tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: row)], timeout: 5), .completed, "Outside tap dismisses the actual native menu")
+    }
+    func inspectTool(_ app: XCUIApplication, _ id: String, enabled: Bool = true) {
+        let item = toolsItem(app, id)
+        XCTAssertEqual(item.isEnabled, enabled, "Native menu capability must match source state: \(id)")
+        dismissTools(app, row: item)
+    }
+    func openInformation(_ app: XCUIApplication) {
+        let media = app.descendants(matching: .any)["media"].firstMatch
+        XCTAssertTrue(media.waitForExistence(timeout: 8) && media.isHittable)
+        media.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.5)).press(forDuration: 0.65)
+        XCTAssertTrue(app.buttons["media-details-more"].waitForExistence(timeout: 5), "Actual held media opens compact information")
+    }
+    func swipeDecision(_ app: XCUIApplication, keep: Bool) {
+        let media = app.descendants(matching: .any)["media"].firstMatch
+        XCTAssertTrue(media.waitForExistence(timeout: 8) && media.isHittable)
+        if keep { media.swipeRight() } else { media.swipeLeft() }
+    }
+    func assertNoReviewMenuDuplicates(_ app: XCUIApplication) {
+        let queue = toolsItem(app, "queue")
+        let absent = ["metadata", "delete", "keep", "open-fade-comparison"]
+        for id in absent { XCTAssertFalse(app.buttons[id].exists, "Removed Review-only duplicate action: \(id)") }
+        // Fallback semantics where UIKit omits custom identifiers. Do not query
+        // global media custom actions beyond visible native menu Buttons.
+        for label in ["Show information", "Hide information", "Queue for deletion", "Keep", "Blend photos", "Delete"] {
+            XCTAssertFalse(app.buttons.matching(NSPredicate(format: "label == %@", label)).firstMatch.exists, "No duplicate visible Review menu row: \(label)")
+        }
+        dismissTools(app, row: queue)
+    }
+    func assertReviewHeader(_ app: XCUIApplication) -> (String, CGRect) {
+        let title = app.staticTexts["review-title"], date = app.staticTexts["review-date"], position = app.staticTexts["review-position"]
+        XCTAssertTrue(title.waitForExistence(timeout: 5) && date.waitForExistence(timeout: 5) && position.waitForExistence(timeout: 5))
+        XCTAssertEqual(title.label, "Review")
+        XCTAssertFalse(date.label.isEmpty)
+        let parts = position.label.split(separator: " ")
+        let current = parts.first.flatMap { Int($0.filter(\.isNumber)) }, total = parts.last.flatMap { Int($0.filter(\.isNumber)) }
+        XCTAssertEqual(parts.count, 3); XCTAssertEqual(parts.dropFirst().first.map(String.init), "of")
+        XCTAssertGreaterThan(current ?? 0, 0); XCTAssertGreaterThanOrEqual(total ?? 0, current ?? Int.max)
+        XCTAssertEqual(title.frame.minX, date.frame.minX, accuracy: 3, "Review adopts Library's left title/date alignment")
+        XCTAssertEqual(title.frame.midY, position.frame.midY, accuracy: 3)
+        XCTAssertEqual(title.frame.height, position.frame.height, accuracy: 4, "Counter and title share actual large type geometry")
+        XCTAssertFalse(title.frame.intersects(position.frame), "Large count must not collide with title")
+        XCTAssertTrue(app.frame.contains(title.frame) && app.frame.contains(position.frame))
+        return (position.label, title.frame)
+    }
+    func assertFloatingReview(_ app: XCUIApplication, expectsRemaining: Bool) {
+        let stage = app.descendants(matching: .any)["review-canvas"].firstMatch
+        let title = app.staticTexts["review-title"], remaining = app.staticTexts["review-remaining"]
+        let routes = app.descendants(matching: .any)["gallery-navigation-dock"]
+        let tools = app.buttons["gallery-tools"]
+        XCTAssertTrue(stage.waitForExistence(timeout: 5) && title.exists && routes.exists && tools.exists)
+        XCTAssertEqual(stage.frame.minX, app.frame.minX, accuracy: 3)
+        XCTAssertGreaterThanOrEqual(stage.frame.width, app.frame.width - 3)
+        XCTAssertGreaterThanOrEqual(stage.frame.height, app.frame.height * 0.88)
+        XCTAssertTrue(stage.frame.intersects(title.frame), "Actual stage extends under floating header")
+        XCTAssertTrue(stage.frame.intersects(routes.frame) && stage.frame.intersects(tools.frame), "Actual photo/video stage extends under both floating controls")
+        XCTAssertEqual(routes.frame.minX - app.frame.minX, 20, accuracy: 4)
+        XCTAssertEqual(app.frame.maxX - tools.frame.maxX, 20, accuracy: 4)
+        XCTAssertEqual(tools.frame.width, 61, accuracy: 2)
+        XCTAssertEqual(tools.frame.height, 61, accuracy: 2)
+        XCTAssertEqual(routes.frame.height, tools.frame.height, accuracy: 2)
+        XCTAssertFalse(routes.frame.intersects(tools.frame))
+        XCTAssertTrue(app.frame.contains(routes.frame) && app.frame.contains(tools.frame))
+        if expectsRemaining {
+            XCTAssertTrue(remaining.waitForExistence(timeout: 5))
+            XCTAssertTrue(remaining.label.hasSuffix(" remaining"))
+            let digits = remaining.label.filter(\.isNumber)
+            let remainingCount = Int(digits)
+            XCTAssertNotNil(remainingCount, "Remaining comes from a real count, not a placeholder")
+            let counter = app.staticTexts["review-position"]
+            let total = counter.label.split(separator: " ").last.flatMap { Int($0.filter(\.isNumber)) }
+            XCTAssertLessThanOrEqual(remainingCount ?? Int.max, total ?? -1, "Remaining cannot exceed actual canonical total")
+            XCTAssertLessThan(counter.frame.minY, remaining.frame.minY)
+            XCTAssertFalse(counter.frame.intersects(remaining.frame))
+        } else {
+            XCTAssertFalse(remaining.exists, "Inspected library media has no fabricated outstanding review count")
+        }
+    }
+    func dismissReviewByDownwardGesture(_ app: XCUIApplication) {
+        let media = app.descendants(matching: .any)["media"].firstMatch
+        XCTAssertTrue(media.waitForExistence(timeout: 5) && media.isHittable)
+        media.coordinate(withNormalizedOffset: .init(dx: 0.50, dy: 0.32)).press(forDuration: 0.08,
+            thenDragTo: media.coordinate(withNormalizedOffset: .init(dx: 0.50, dy: 0.72)))
+    }
+    func libraryContextRow(_ app: XCUIApplication, _ identifier: String, _ labels: [String]) -> XCUIElement {
+        let exact = app.buttons[identifier]
+        if exact.waitForExistence(timeout: 2) { return exact }
+        let predicate = NSCompoundPredicate(orPredicateWithSubpredicates: labels.map { NSPredicate(format: "label == %@", $0) })
+        let match = app.buttons.matching(predicate)
+        XCTAssertTrue(match.firstMatch.waitForExistence(timeout: 5), "Native Library context item unavailable: \(identifier)")
+        XCTAssertEqual(match.count, 1)
+        return match.firstMatch
+    }
+    func tapBulkTool(_ app: XCUIApplication, _ id: String) {
+        let dock = app.descendants(matching: .any)["library-selection-dock"].firstMatch
+        XCTAssertTrue(dock.waitForExistence(timeout: 5))
+        let direct = dock.buttons[id]
+        if direct.exists {
+            XCTAssertTrue(direct.isEnabled && direct.isHittable)
+            XCTAssertGreaterThanOrEqual(direct.frame.width, 44)
+            XCTAssertGreaterThanOrEqual(direct.frame.height, 44)
+            direct.tap()
+        } else {
+            tapTool(app, id)
+        }
+    }
+    func assertBulkDock(_ app: XCUIApplication, primaryID: String, count: String) {
+        let dock = app.descendants(matching: .any)["library-selection-dock"].firstMatch
+        XCTAssertTrue(dock.waitForExistence(timeout: 5))
+        let primary = dock.buttons[primaryID], countButton = dock.buttons["show-selected"], menu = dock.buttons["gallery-tools"]
+        let cancel = app.buttons["cancel-library-selection"]
+        XCTAssertTrue(primary.exists && countButton.exists && menu.exists && cancel.exists)
+        XCTAssertEqual(countButton.value as? String, count)
+        XCTAssertEqual(app.staticTexts["gallery-selection-count"].label, "Library")
+        XCTAssertEqual(primary.frame.width, 61, accuracy: 3)
+        XCTAssertEqual(primary.frame.height, menu.frame.height, accuracy: 2)
+        XCTAssertEqual(primary.frame.height, countButton.frame.height, accuracy: 2)
+        XCTAssertEqual(primary.frame.minX - app.frame.minX, 20, accuracy: 4)
+        XCTAssertEqual(app.frame.maxX - menu.frame.maxX, 20, accuracy: 4)
+        XCTAssertLessThan(primary.frame.maxX, countButton.frame.minX)
+        XCTAssertLessThan(countButton.frame.maxX, menu.frame.minX)
+        XCTAssertGreaterThan(cancel.frame.minX, app.frame.midX)
+        XCTAssertLessThan(cancel.frame.maxY, primary.frame.minY)
+        XCTAssertTrue(menu.isEnabled && menu.isHittable, "Exit remains available even when selection is empty")
+    }
+    func tapTool(_ app: XCUIApplication, _ id: String) {
+        let item = toolsItem(app, id)
+        XCTAssertTrue(item.isEnabled && item.isHittable, "Native Tools action must be enabled: \(id)")
+        XCTAssertGreaterThanOrEqual(item.frame.width, 44)
+        XCTAssertGreaterThanOrEqual(item.frame.height, 44)
+        item.tap()
+    }
+}
+
 final class GalleryFlowTests: XCTestCase {
     @MainActor
     func testSampleBurstWorksWithoutGrantingPhotosAndLeavesQueueUnchanged() {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launch()
-        let queue = app.buttons["queue"]
+        let queue = app.buttons["gallery-tools"]
         XCTAssertTrue(queue.waitForExistence(timeout: 5))
         let count = queue.value as? String
         let demo = app.buttons["gallery-settings-demo"]
         XCTAssertFalse(demo.exists, "The review screen must not advertise practice tools")
-        app.buttons["Review history"].tap()
+        tapTool(app, "gallery-history")
         XCTAssertTrue(app.navigationBars["Review history"].waitForExistence(timeout: 5))
         XCTAssertFalse(demo.exists, "History must not advertise practice tools")
         app.buttons["Done"].tap()
-        app.buttons["gallery-settings"].tap()
+        tapTool(app, "gallery-settings")
         XCTAssertTrue(app.navigationBars["Settings"].waitForExistence(timeout: 5))
         let maintainer = app.descendants(matching: .any)["gallery-settings-maintainer"]
         let source = app.descendants(matching: .any)["gallery-settings-source"]
@@ -25,33 +200,39 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertEqual(maintainer.value as? String, "@Diddian")
         XCTAssertTrue(source.waitForExistence(timeout: 5))
         XCTAssertEqual(source.label, "Source on GitHub")
-        XCTAssertFalse(demo.exists, "Demo is under Advanced")
-        let advanced = app.buttons["gallery-settings-advanced"]
-        if !advanced.isHittable { app.swipeDown() }
-        XCTAssertTrue(advanced.waitForExistence(timeout: 5))
-        advanced.tap()
-        XCTAssertTrue(demo.waitForExistence(timeout: 5))
+        if !demo.isHittable { app.swipeDown() }
+        XCTAssertTrue(demo.waitForExistence(timeout: 5) && demo.isHittable, "Demo is on the main Settings page")
+        XCTAssertFalse(app.buttons["gallery-settings-advanced"].exists)
         XCTAssertFalse(app.buttons["try-best-shot-sample"].exists)
         XCTAssertFalse(app.buttons["try-photo-sample"].exists)
         demo.tap()
         let stage = app.descendants(matching: .any)["review-canvas"]
         XCTAssertTrue(stage.waitForExistence(timeout: 12), "Demo opens the actual review stage without Photos permission")
-        XCTAssertTrue(app.buttons["demo-guide"].waitForExistence(timeout: 5))
-        XCTAssertTrue(app.buttons["delete"].exists && app.buttons["keep"].exists && app.buttons["rate"].exists)
+        XCTAssertTrue(app.buttons["gallery-tools"].waitForExistence(timeout: 5))
+        XCTAssertFalse(app.buttons["delete"].exists || app.buttons["keep"].exists || app.buttons["rate"].exists || app.buttons["undo"].exists, "Fresh demo has no visible decisions or phantom Return")
+        assertNoReviewMenuDuplicates(app)
         let hint = app.staticTexts["demo-gesture-hint"]
+        XCTAssertTrue(hint.waitForExistence(timeout: 5), "Guide waits for actual media readiness")
         XCTAssertEqual(hint.label, "Swipe left to queue deletion")
+        let queueCue = app.descendants(matching: .any)["demo-queue-cue"].firstMatch
+        let keepCue = app.descendants(matching: .any)["demo-keep-cue"].firstMatch
+        XCTAssertTrue(queueCue.exists && keepCue.exists)
+        XCTAssertEqual(hint.frame.midY, stage.frame.midY, accuracy: 80, "Tutorial is centered on actual media")
         let media = app.descendants(matching: .any)["media"].firstMatch
         XCTAssertTrue(media.waitForExistence(timeout: 5))
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "100%"), object: media)], timeout: 5), .completed)
         media.swipeLeft()
         XCTAssertTrue(hint.waitForExistence(timeout: 5))
         XCTAssertEqual(hint.label, "Swipe right to keep", "Actual committed swipe advances the guide")
+        XCTAssertFalse(queueCue.exists, "Completed queue cue retires immediately")
+        XCTAssertTrue(keepCue.exists, "Unattempted keep cue remains")
         XCTAssertEqual(queue.value as? String, "1")
-        app.buttons["demo-guide"].tap()
+        tapTool(app, "demo-guide")
         XCTAssertFalse(hint.exists)
-        app.buttons["demo-guide"].tap()
+        tapTool(app, "demo-guide")
         XCTAssertEqual(hint.label, "Swipe left to queue deletion", "Guide can replay without touching real decisions")
-        app.buttons["queue"].tap()
+        XCTAssertTrue(queueCue.exists && keepCue.exists, "Replay restores guidance, not decisions")
+        tapTool(app, "queue")
         let deleteDemo = app.buttons["demo-delete-queue"]
         XCTAssertTrue(deleteDemo.waitForExistence(timeout: 5))
         deleteDemo.tap()
@@ -69,12 +250,136 @@ final class GalleryFlowTests: XCTestCase {
         app.buttons["open-grid"].tap()
         let grid = app.scrollViews["photo-grid"]
         XCTAssertTrue(grid.waitForExistence(timeout: 5))
+        let wide = grid.descendants(matching: .any).matching(identifier: "grid-item")
+            .matching(NSPredicate(format: "label == %@", "Photo, Wide landscape")).firstMatch
+        XCTAssertTrue(wide.waitForExistence(timeout: 5) && wide.isHittable)
+        // A normal photo tap and the native hold are distinct. A tap opens the
+        // actual asset, and reselecting Library restores its anchored viewport.
+        wide.tap()
+        XCTAssertTrue(stage.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts["demo-current-name"].label, "Demo · Wide landscape")
+        app.buttons["open-grid"].tap()
+        XCTAssertTrue(grid.waitForExistence(timeout: 5) && wide.isHittable)
+        wide.press(forDuration: 0.65)
+        let blendContext = libraryContextRow(app, "library-context-blend", ["Blend", "Blend photos"])
+        let queueContext = libraryContextRow(app, "library-context-queue", ["Queue for deletion"])
+        XCTAssertTrue(blendContext.isHittable && queueContext.exists)
+        XCTAssertFalse(app.buttons["library-context-open"].exists || app.buttons["library-context-keep"].exists)
+        XCTAssertFalse(app.buttons["Open photo"].exists || app.buttons["Keep"].exists)
+        retainScreenshot(app, as: "Native Library long-press context preview and actions")
+        app.coordinate(withNormalizedOffset: .init(dx: 0.03, dy: 0.035)).tap()
+        XCTAssertFalse(blendContext.exists)
+        XCTAssertTrue(grid.exists && wide.isHittable)
+        XCTAssertEqual(queue.value as? String, "0", "Dismiss native context menu is nonmutating")
+        wide.press(forDuration: 0.65)
+        libraryContextRow(app, "library-context-information", ["Information"]).tap()
+        let metadataName = app.staticTexts["media-details-filename"]
+        XCTAssertTrue(app.buttons["media-details-more"].waitForExistence(timeout: 5))
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Wide landscape.jpg"), object: metadataName)], timeout: 5), .completed)
+        XCTAssertEqual(queue.value as? String, "0", "Context information opens exactly that asset without decision")
+        XCTAssertEqual(app.staticTexts["media-details-dimensions"].label, "960 × 540 px")
+        app.buttons["media-details-close"].tap()
+        app.buttons["open-grid"].tap()
+        XCTAssertTrue(grid.waitForExistence(timeout: 5) && wide.isHittable)
+        wide.press(forDuration: 0.65)
+        libraryContextRow(app, "library-context-rating", ["Rating"]).tap()
+        libraryContextRow(app, "library-context-rating-4", ["4 stars"]).tap()
+        XCTAssertTrue(grid.waitForExistence(timeout: 5))
+        let filter = app.buttons["gallery-filter"]
+        filter.tap()
+        let ratedFilter = app.buttons["gallery-filter-rated"]
+        (ratedFilter.waitForExistence(timeout: 2) ? ratedFilter : app.buttons["Rated"]).tap()
+        XCTAssertEqual(filter.value as? String, "Rated")
+        XCTAssertTrue(wide.waitForExistence(timeout: 5) && wide.isHittable, "Native context rating adds that exact sample to the rated projection")
+        XCTAssertEqual(queue.value as? String, "0")
+        filter.tap()
+        let allFilter = app.buttons["gallery-filter-all"]
+        (allFilter.waitForExistence(timeout: 2) ? allFilter : app.buttons["All Items"]).tap()
+        XCTAssertTrue(wide.waitForExistence(timeout: 5) && wide.isHittable)
+        wide.press(forDuration: 0.65)
+        libraryContextRow(app, "library-context-queue", ["Queue for deletion", "Queue", "Delete"]).tap()
+        XCTAssertEqual(queue.value as? String, "1")
+        tapTool(app, "queue")
+        XCTAssertTrue(app.staticTexts["Wide landscape"].waitForExistence(timeout: 5))
+        let contextReturns = app.buttons.matching(NSPredicate(format: "label == %@", "Return"))
+        XCTAssertEqual(contextReturns.count, 1)
+        contextReturns.firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Nothing queued"].waitForExistence(timeout: 5))
+        app.buttons["Done"].tap()
+        XCTAssertEqual(queue.value as? String, "0")
+        // Real selected-only rotation: cancellation retains the sample and selection;
+        // explicit confirmation changes precisely the selected synthetic pixels.
+        tapTool(app, "library-bulk-rotate")
+        XCTAssertTrue(app.buttons["cancel-library-selection"].waitForExistence(timeout: 5))
+        XCTAssertTrue(wide.isHittable)
+        wide.tap()
+        XCTAssertTrue(wide.isSelected)
+        assertBulkDock(app, primaryID: "bulk-rotate", count: "1 selected")
+        tapBulkTool(app, "bulk-rotate")
+        let rotateConfirm = app.buttons["Rotate 1 demo samples"]
+        XCTAssertTrue(rotateConfirm.waitForExistence(timeout: 5))
+        app.buttons["Cancel"].tap()
+        XCTAssertTrue(wide.isSelected && app.buttons["cancel-library-selection"].exists)
+        tapBulkTool(app, "bulk-rotate")
+        XCTAssertTrue(rotateConfirm.waitForExistence(timeout: 5))
+        rotateConfirm.tap()
+        let rotateReceipt = app.alerts["Demo"]
+        XCTAssertTrue(rotateReceipt.waitForExistence(timeout: 12))
+        XCTAssertTrue(rotateReceipt.staticTexts["1 of 1 demo samples rotated. Your Photos library is unchanged."].exists)
+        rotateReceipt.buttons["OK"].tap()
+        XCTAssertTrue(app.buttons["Select"].waitForExistence(timeout: 5))
+        XCTAssertEqual(queue.value as? String, "0")
+        wide.tap()
+        openInformation(app)
+        XCTAssertEqual(app.staticTexts["media-details-filename"].label, "Wide landscape.jpg")
+        XCTAssertEqual(app.staticTexts["media-details-dimensions"].label, "540 × 960 px", "Exactly the selected sample really rotated")
+        app.buttons["media-details-close"].tap()
+        app.buttons["open-grid"].tap()
+        let untouched = grid.descendants(matching: .any).matching(identifier: "grid-item")
+            .matching(NSPredicate(format: "label == %@", "Photo, Tall portrait")).firstMatch
+        XCTAssertTrue(untouched.waitForExistence(timeout: 5) && untouched.isHittable)
+        untouched.tap()
+        openInformation(app)
+        XCTAssertEqual(app.staticTexts["media-details-filename"].label, "Tall portrait.jpg")
+        XCTAssertEqual(app.staticTexts["media-details-dimensions"].label, "680 × 900 px", "Unselected sample pixels remain unchanged")
+        app.buttons["media-details-close"].tap()
+        app.buttons["open-grid"].tap()
+        XCTAssertTrue(grid.waitForExistence(timeout: 5))
+        XCTAssertFalse(XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow Full Access"].exists)
+        XCTAssertEqual(queue.value as? String, "0")
+        app.buttons["Select"].tap()
+        let portrait = grid.descendants(matching: .any).matching(identifier: "grid-item")
+            .matching(NSPredicate(format: "label == %@", "Photo, Tall portrait")).firstMatch
+        XCTAssertTrue(portrait.waitForExistence(timeout: 5) && portrait.isHittable)
+        portrait.tap()
+        let showSelected = app.buttons["show-selected"]
+        XCTAssertTrue(showSelected.waitForExistence(timeout: 5) && showSelected.isEnabled)
+        XCTAssertEqual(showSelected.value as? String, "1 selected")
+        showSelected.tap()
+        XCTAssertEqual(grid.descendants(matching: .any).matching(identifier: "grid-item").count, 1)
+        XCTAssertTrue(portrait.exists && portrait.isSelected)
+        XCTAssertEqual(grid.value as? String, "1 columns")
+        XCTAssertEqual(portrait.frame.width, grid.frame.width, accuracy: 3)
+        assertBulkDock(app, primaryID: "bulk-delete", count: "1 selected")
+        let bulkDelete = app.buttons["bulk-delete"]
+        XCTAssertTrue(bulkDelete.exists && bulkDelete.isEnabled && bulkDelete.isHittable)
+        bulkDelete.tap()
+        XCTAssertTrue(app.buttons["Select"].waitForExistence(timeout: 5))
+        XCTAssertEqual(queue.value as? String, "1", "Real red batch action queues the exact selected demo asset")
+        tapTool(app, "queue")
+        XCTAssertTrue(app.staticTexts["Tall portrait"].waitForExistence(timeout: 5))
+        let returns = app.buttons.matching(NSPredicate(format: "label == %@", "Return"))
+        XCTAssertEqual(returns.count, 1)
+        returns.firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Nothing queued"].waitForExistence(timeout: 5))
+        app.buttons["Done"].tap()
+        XCTAssertEqual(queue.value as? String, "0", "Return restores the one actual selected demo asset without Photos")
         let shot = grid.descendants(matching: .any).matching(identifier: "grid-item").matching(NSPredicate(format: "label == %@", "Photo, Burst 1")).firstMatch
         for _ in 0..<4 where !shot.isHittable { grid.swipeUp() }
         XCTAssertTrue(shot.waitForExistence(timeout: 5) && shot.isHittable)
         shot.tap()
         XCTAssertTrue(stage.waitForExistence(timeout: 5))
-        app.buttons["open-best-shot"].tap()
+        tapTool(app, "open-best-shot")
         XCTAssertTrue(app.descendants(matching: .any)["best-shot-stage"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["best-shot-load-missing"].exists, "Demo never requests a PhotoKit preview")
         XCTAssertFalse(app.progressIndicators["best-shot-preview-progress"].exists)
@@ -104,7 +409,7 @@ final class GalleryFlowTests: XCTestCase {
         confirm.tap()
         XCTAssertTrue(stage.waitForExistence(timeout: 5), "Actual sample decisions return to the same review")
         XCTAssertEqual(queue.value as? String, "2", "Only the demo queue gains two samples")
-        app.buttons["gallery-settings"].tap()
+        tapTool(app, "gallery-settings")
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(
             predicate: NSPredicate(format: "exists == false"), object: stage)], timeout: 8), .completed)
         XCTAssertTrue(queue.waitForExistence(timeout: 5))
@@ -122,39 +427,51 @@ final class GalleryFlowTests: XCTestCase {
         app.launchEnvironment["SWIPE_GALLERY_TEST_DEMO_ISOLATION"] = "1"
         app.launch()
         let count = openReviewForComparisonFollowup(app)
-        let queue = app.buttons["queue"]
+        let queue = app.buttons["gallery-tools"]
         let liveStage = app.descendants(matching: .any)["review-canvas"]
         XCTAssertTrue(liveStage.waitForExistence(timeout: 5))
-        app.buttons["metadata"].tap()
+        openInformation(app)
         let filename = app.staticTexts["media-details-filename"]
         let date = app.staticTexts["media-details-created"]
         XCTAssertTrue(filename.waitForExistence(timeout: 5) && date.exists)
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != %@ AND label != %@", "Photo", "Video"), object: filename)], timeout: 5), .completed)
         let identity = [filename.label, date.label]
         app.buttons["media-details-close"].tap()
-        app.buttons["gallery-settings"].tap()
-        app.buttons["gallery-settings-advanced"].tap()
+        tapTool(app, "gallery-settings")
+        XCTAssertFalse(app.buttons["gallery-settings-advanced"].exists)
         app.buttons["gallery-settings-demo"].tap()
         let demoView = app.descendants(matching: .any)["demo-gallery"].firstMatch
         XCTAssertTrue(demoView.waitForExistence(timeout: 12))
         let card = app.descendants(matching: .any)["media"].firstMatch
         XCTAssertTrue(card.waitForExistence(timeout: 12))
+        assertFloatingReview(app, expectsRemaining: true)
+
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "100%"), object: card)], timeout: 5), .completed)
         XCTAssertEqual(queue.value as? String, "0")
+        let activeCarousel = app.descendants(matching: .any)["review-carousel"].firstMatch
+        let discarded = activeCarousel.buttons.matching(identifier: "review-carousel-item")
+            .matching(NSPredicate(format: "label == %@", "Photo, Evening landscape")).firstMatch
+        XCTAssertTrue(discarded.waitForExistence(timeout: 5) && discarded.isSelected)
         card.swipeLeft()
         XCTAssertEqual(queue.value as? String, "1")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: discarded)], timeout: 5), .completed, "Active Review removes the queued thumbnail from its actual route window")
         card.swipeRight()
         XCTAssertEqual(queue.value as? String, "1")
+        XCTAssertFalse(app.descendants(matching: .any)["demo-queue-cue"].exists)
+        XCTAssertFalse(app.descendants(matching: .any)["demo-keep-cue"].exists, "Both one-time swipe hints retire")
+        let zoomHint = app.staticTexts["demo-gesture-hint"]
+        XCTAssertTrue(zoomHint.waitForExistence(timeout: 5))
+        XCTAssertEqual(zoomHint.label, "Pinch to zoom the media")
         app.buttons["undo"].tap()
         XCTAssertEqual(queue.value as? String, "1")
         // Normal review cannot browse backwards into the already queued first photo.
         card.coordinate(withNormalizedOffset: .init(dx: 0.1, dy: 0.5)).tap()
-        XCTAssertEqual(app.staticTexts["demo-review-title"].label, "Review")
-        app.buttons["metadata"].tap()
+        XCTAssertEqual(app.staticTexts["demo-current-name"].label, "Demo · Landscape before edit")
+        openInformation(app)
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Landscape before edit.jpg"), object: filename)], timeout: 5), .completed)
         app.buttons["media-details-close"].tap()
         card.coordinate(withNormalizedOffset: .init(dx: 0.9, dy: 0.5)).tap()
-        app.buttons["metadata"].tap()
+        openInformation(app)
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Landscape after edit.jpg"), object: filename)], timeout: 5), .completed)
         app.buttons["media-details-close"].tap()
         card.coordinate(withNormalizedOffset: .init(dx: 0.1, dy: 0.5)).tap()
@@ -178,33 +495,33 @@ final class GalleryFlowTests: XCTestCase {
 
         // Rotate the actual synthetic poster and verify the resulting local dimensions.
         let dimensions = app.staticTexts["media-details-dimensions"]
-        app.buttons["metadata"].tap()
+        openInformation(app)
         XCTAssertTrue(dimensions.waitForExistence(timeout: 5))
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Landscape before edit.jpg"), object: filename)], timeout: 5), .completed)
         XCTAssertEqual(dimensions.label, "900 × 680 px")
         app.buttons["media-details-close"].tap()
-        app.buttons["transform-media-copy"].tap()
-        app.buttons["metadata"].tap()
+        tapTool(app, "transform-media-copy")
+        openInformation(app)
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "680 × 900 px"), object: dimensions)], timeout: 8), .completed, "Demo Rotate changes its own actual poster")
         app.buttons["media-details-close"].tap()
 
         // Actual crop Cancel preserves dimensions; Save produces a changed local image.
-        let crop = app.buttons["crop"], cropFrame = app.descendants(matching: .any)["crop-frame"]
-        crop.tap()
+        let cropFrame = app.descendants(matching: .any)["crop-frame"]
+        tapTool(app, "crop")
         XCTAssertTrue(cropFrame.waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["open-grid"].exists)
         app.buttons["crop-template"].tap()
         app.buttons["cancel-crop"].tap()
-        XCTAssertTrue(crop.waitForExistence(timeout: 5))
-        app.buttons["metadata"].tap()
+        XCTAssertTrue(app.buttons["gallery-tools"].waitForExistence(timeout: 5))
+        openInformation(app)
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "680 × 900 px"), object: dimensions)], timeout: 5), .completed)
         app.buttons["media-details-close"].tap()
-        crop.tap()
+        tapTool(app, "crop")
         XCTAssertTrue(cropFrame.waitForExistence(timeout: 5))
         app.buttons["crop-template"].tap()
         app.buttons["save-crop"].tap()
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: cropFrame)], timeout: 8), .completed)
-        app.buttons["metadata"].tap()
+        openInformation(app)
         XCTAssertTrue(dimensions.waitForExistence(timeout: 5))
         XCTAssertNotEqual(dimensions.label, "680 × 900 px", "Actual local crop Save changes the rendered sample")
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Landscape before edit.jpg"), object: filename)], timeout: 5), .completed)
@@ -216,15 +533,46 @@ final class GalleryFlowTests: XCTestCase {
         // Same native rectangular selection owner as ordinary Gallery.
         app.buttons["Select"].tap()
         let tiles = grid.descendants(matching: .any).matching(identifier: "grid-item")
-        let first = tiles.element(boundBy: 0), sixth = tiles.element(boundBy: 5)
-        XCTAssertTrue(first.waitForExistence(timeout: 5) && first.isHittable && sixth.exists && sixth.isHittable)
+        let visible = tiles.allElementsBoundByIndex.filter { $0.isHittable && grid.frame.contains($0.frame) }
+        let sorted = visible.sorted { abs($0.frame.midY - $1.frame.midY) < 3 ? $0.frame.midX < $1.frame.midX : $0.frame.midY < $1.frame.midY }
+        let first = try XCTUnwrap(sorted.first)
+        let row1 = sorted.filter { abs($0.frame.midY - first.frame.midY) < 3 }
+        let secondY = try XCTUnwrap(sorted.first { $0.frame.midY > first.frame.midY + 3 }?.frame.midY)
+        let row2 = sorted.filter { abs($0.frame.midY - secondY) < 3 }
+        XCTAssertGreaterThanOrEqual(row1.count, 3); XCTAssertGreaterThanOrEqual(row2.count, 3)
+        let corner = row2[2]
         first.coordinate(withNormalizedOffset: .init(dx: 0.15, dy: 0.72)).press(forDuration: 0.05,
-            thenDragTo: sixth.coordinate(withNormalizedOffset: .init(dx: 0.85, dy: 0.35)))
-        for index in 0..<6 { XCTAssertTrue(tiles.element(boundBy: index).isSelected, "Demo rectangle includes off-trail corners") }
-        XCTAssertEqual(app.staticTexts["gallery-selection-count"].label, "6 selected")
-        app.buttons["Cancel"].tap()
+            thenDragTo: corner.coordinate(withNormalizedOffset: .init(dx: 0.85, dy: 0.35)))
+        for tile in Array(row1.prefix(3)) + Array(row2.prefix(3)) { XCTAssertTrue(tile.isSelected, "Demo rectangle includes off-trail corners") }
+        XCTAssertEqual(app.buttons["show-selected"].value as? String, "6 selected")
+        app.buttons["cancel-library-selection"].tap()
         XCTAssertTrue(app.buttons["Select"].waitForExistence(timeout: 5))
         XCTAssertEqual(queue.value as? String, "1", "Cancelling selection does not commit a decision")
+
+        app.buttons["Back to review"].tap()
+        XCTAssertFalse(app.staticTexts["demo-optional-slide-hint"].exists,
+                       "The ordinary Review no longer advertises a nonexistent traffic slide")
+        let demoName = app.staticTexts["demo-current-name"]
+        let beforeSlideName = demoName.label
+        tapTool(app, "rate")
+        XCTAssertTrue(app.sliders["rating"].waitForExistence(timeout: 5))
+        openInformation(app)
+        let panel = app.descendants(matching: .any)["media-details-panel"].firstMatch
+        let closeInfo = app.buttons["media-details-close"], moreInfo = app.buttons["media-details-more"]
+        XCTAssertTrue(panel.waitForExistence(timeout: 5) && moreInfo.isHittable && closeInfo.isHittable)
+        closeInfo.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.5)).press(forDuration: 0.12,
+            thenDragTo: moreInfo.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.5)))
+        XCTAssertTrue(app.scrollViews["media-details"].waitForExistence(timeout: 5), "Actual contextual action slide commits More only")
+        app.buttons["media-details-close"].tap()
+        XCTAssertFalse(panel.exists)
+        swipeDecision(app, keep: true)
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != %@", beforeSlideName), object: demoName)], timeout: 8), .completed, "Actual Keep swipe advances the sample")
+        XCTAssertEqual(queue.value as? String, "1")
+        XCTAssertTrue(app.buttons["undo"].waitForExistence(timeout: 5))
+        app.buttons["undo"].tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", beforeSlideName), object: demoName)], timeout: 5), .completed)
+        app.buttons["open-grid"].tap()
+        XCTAssertTrue(grid.waitForExistence(timeout: 5))
 
         // Gallery inspection can open already queued media; a decision returns to Gallery.
         let queuedPhoto = tiles.matching(NSPredicate(format: "label == %@", "Photo, Evening landscape")).firstMatch
@@ -232,10 +580,11 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertTrue(queuedPhoto.waitForExistence(timeout: 5) && queuedPhoto.isHittable)
         queuedPhoto.tap()
         XCTAssertTrue(card.waitForExistence(timeout: 5))
-        app.buttons["metadata"].tap()
+        XCTAssertTrue(discarded.waitForExistence(timeout: 5) && discarded.isSelected, "Library's carousel still exposes the same queued actual asset")
+        openInformation(app)
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "Evening landscape.jpg"), object: filename)], timeout: 5), .completed)
         app.buttons["media-details-close"].tap()
-        app.buttons["delete"].tap()
+        swipeDecision(app, keep: false)
         XCTAssertTrue(grid.waitForExistence(timeout: 5), "Gallery inspection returns to gallery after a decision")
         XCTAssertEqual(queue.value as? String, "1", "Re-queue does not duplicate items")
         // Generated local video is a real Review item with production transport.
@@ -254,7 +603,7 @@ final class GalleryFlowTests: XCTestCase {
         card.pinch(withScale: 2, velocity: 1)
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "value != %@", "100%"), object: card)], timeout: 5), .completed)
         XCTAssertFalse(grid.exists)
-        app.buttons["crop"].tap()
+        tapTool(app, "crop")
         let videoMode = app.buttons["video-crop-ratio-mode"]
         XCTAssertTrue(videoMode.waitForExistence(timeout: 10))
         waitUntilEnabled(videoMode)
@@ -264,16 +613,27 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertEqual(queue.value as? String, "1")
         app.buttons["open-grid"].tap()
         XCTAssertTrue(grid.waitForExistence(timeout: 5))
-        app.buttons["open-fade-comparison"].tap()
+        tapTool(app, "open-fade-comparison")
+        let pickerHint = app.staticTexts["demo-gesture-hint"]
+        XCTAssertTrue(pickerHint.waitForExistence(timeout: 5))
+        XCTAssertEqual(pickerHint.label, "Choose photo A")
         let photos = grid.descendants(matching: .any).matching(identifier: "grid-item")
         let a = photos.matching(NSPredicate(format: "label == %@", "Photo, Landscape before edit")).firstMatch
         let b = photos.matching(NSPredicate(format: "label == %@", "Photo, Landscape after edit")).firstMatch
         for _ in 0..<4 where !a.isHittable || !b.isHittable { grid.swipeDown() }
         XCTAssertTrue(a.waitForExistence(timeout: 5) && a.isHittable && b.waitForExistence(timeout: 5) && b.isHittable)
         a.tap(); XCTAssertEqual(a.value as? String, "Photo A")
+        XCTAssertEqual(pickerHint.label, "Choose photo B")
         b.tap(); XCTAssertEqual(b.value as? String, "Photo B")
+        XCTAssertEqual(pickerHint.label, "Tap Compare A and B")
         let compare = app.buttons["start-fade-comparison"]
         XCTAssertTrue(compare.waitForExistence(timeout: 5) && compare.isEnabled)
+        b.tap()
+        XCTAssertEqual(pickerHint.label, "Choose photo B")
+        XCTAssertFalse(compare.isEnabled, "Removing second pick disables explicit Compare")
+        b.tap(); XCTAssertEqual(b.value as? String, "Photo B")
+        XCTAssertEqual(pickerHint.label, "Tap Compare A and B")
+        XCTAssertTrue(compare.isEnabled)
         compare.tap()
         let comparison = app.descendants(matching: .any)["hold-fade"].firstMatch
         XCTAssertTrue(comparison.waitForExistence(timeout: 10))
@@ -290,15 +650,79 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertFalse(XCUIApplication(bundleIdentifier: "com.apple.springboard").buttons["Allow"].exists, "Demo comparison does not request Photos permission")
         app.buttons["comparison-close"].tap()
         XCTAssertTrue(grid.waitForExistence(timeout: 8))
-        app.buttons["gallery-settings"].tap()
+        // Finish the actual demo queue, then re-review kept media without
+        // undoing its historical journal decisions or wrapping endlessly.
+        app.buttons["Back to review"].tap()
+        let reviewKept = app.buttons["review-kept"]
+                let currentName = app.staticTexts["demo-current-name"]
+        for _ in 0..<9 where !reviewKept.exists {
+            XCTAssertTrue(currentName.exists)
+            let oldName = currentName.label
+            swipeDecision(app, keep: true)
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != %@", oldName), object: currentName)], timeout: 5), .completed)
+        }
+        XCTAssertTrue(reviewKept.waitForExistence(timeout: 5))
+        XCTAssertEqual(queue.value as? String, "1")
+        reviewKept.tap()
+        let progress = app.staticTexts["kept-review-progress"]
+        XCTAssertTrue(progress.waitForExistence(timeout: 5))
+        XCTAssertEqual(progress.label, "1 of 8")
+        let undo = app.buttons["undo"]
+        XCTAssertFalse(undo.exists, "First kept item has no previous position and no phantom Return")
+        let firstKeptName = currentName.label
+        let keptCarousel = app.descendants(matching: .any)["review-carousel"].firstMatch
+        let firstKeptThumbnail = keptCarousel.buttons.matching(identifier: "review-carousel-item").matching(NSPredicate(format: "selected == true")).firstMatch
+        XCTAssertTrue(firstKeptThumbnail.waitForExistence(timeout: 5))
+        let firstKeptLabel = firstKeptThumbnail.label
+        swipeDecision(app, keep: true)
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", "2 of 8"), object: progress)], timeout: 5), .completed)
+        XCTAssertTrue(keptCarousel.buttons.matching(identifier: "review-carousel-item")
+            .matching(NSPredicate(format: "label == %@ AND selected == false", firstKeptLabel)).firstMatch.exists,
+            "Keeping again advances but does not remove a retained thumbnail from the finite re-review")
+        XCTAssertTrue(undo.isEnabled)
+        let secondKeptName = currentName.label
+        XCTAssertNotEqual(secondKeptName, firstKeptName)
+        undo.tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", firstKeptName), object: currentName)], timeout: 5), .completed)
+        XCTAssertEqual(progress.label, "1 of 8", "Return moves to exact previous kept photo without changing history")
+        swipeDecision(app, keep: true)
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", secondKeptName), object: currentName)], timeout: 5), .completed)
+        app.buttons["open-grid"].tap()
+        XCTAssertTrue(grid.waitForExistence(timeout: 5))
+        app.buttons["Back to review"].tap()
+        XCTAssertTrue(reviewKept.waitForExistence(timeout: 5))
+        XCTAssertEqual(reviewKept.label, "Continue kept review")
+        reviewKept.tap()
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", secondKeptName), object: currentName)], timeout: 5), .completed)
+        XCTAssertEqual(progress.label, "2 of 8")
+        for _ in 0..<8 where progress.exists {
+            let oldName = currentName.label
+            swipeDecision(app, keep: true)
+            XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label != %@", oldName), object: currentName)], timeout: 5), .completed)
+        }
+        XCTAssertTrue(reviewKept.waitForExistence(timeout: 5), "Kept pass ends instead of wrapping")
+        XCTAssertEqual(queue.value as? String, "1", "Reviewing kept photos does not queue or undo a historical decision")
+        tapTool(app, "gallery-settings")
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: demoView)], timeout: 8), .completed)
         XCTAssertTrue(queue.waitForExistence(timeout: 5))
         XCTAssertEqual(queue.value as? String, count)
-        app.buttons["metadata"].tap()
+        openInformation(app)
         XCTAssertTrue(filename.waitForExistence(timeout: 5) && date.exists)
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", identity[0]), object: filename)], timeout: 5), .completed)
         XCTAssertEqual([filename.label, date.label], identity, "Exit restores the exact original live review item")
         app.buttons["media-details-close"].tap()
+        // Separately exercise genuine Review Return on this disposable Photos
+        // fixture *after* Demo's no-write proof has been captured on dismissal.
+        let liveUndo = app.buttons["undo"]
+        swipeDecision(app, keep: true); waitUntilEnabled(liveUndo)
+        let advancedIdentity = try currentSyntheticMedia(in: app)
+        XCTAssertNotEqual(advancedIdentity, identity, "Real Keep moves forward")
+        liveUndo.tap()
+        openInformation(app)
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "label == %@", identity[0]), object: filename)], timeout: 10), .completed)
+        XCTAssertEqual([filename.label, date.label], identity, "Real Review Return restores the exact previous decided source")
+        app.buttons["media-details-close"].tap()
+        XCTAssertEqual(queue.value as? String, count)
     }
 
     @MainActor
@@ -312,15 +736,14 @@ final class GalleryFlowTests: XCTestCase {
         guard media.waitForExistence(timeout: 5) else { throw XCTSkip("No seeded review photo or video") }
         let coach = app.buttons["skip-swipe-coach"]
         if coach.exists { coach.tap() }
-        let rotate = app.buttons["transform-media-copy"]
-        guard rotate.waitForExistence(timeout: 5) else { throw XCTSkip("No rotatable fixture") }
+        XCTAssertTrue(app.buttons["gallery-tools"].waitForExistence(timeout: 5))
         let canvas = app.descendants(matching: .any)["review-canvas"]
-        let queue = app.buttons["queue"]
-        let dockIDs = ["delete", "undo", "rate", "keep"]
+        let queue = app.buttons["gallery-tools"]
+        let dockIDs = ["open-grid", "gallery-tools"]
         let dockBefore = dockIDs.map { app.buttons[$0].frame }
         let canvasBefore = canvas.frame
         let queueBefore = queue.value as? String
-        rotate.tap()
+        tapTool(app, "transform-media-copy")
         XCTAssertEqual(canvas.value as? String, "90 degrees clockwise")
         XCTAssertEqual(canvas.frame, canvasBefore)
         XCTAssertEqual(dockIDs.map { app.buttons[$0].frame }, dockBefore)
@@ -335,7 +758,7 @@ final class GalleryFlowTests: XCTestCase {
         app.launch()
         let open = app.buttons["open-grid"]
         guard open.waitForExistence(timeout: 5), open.isEnabled else { throw XCTSkip("No seeded media") }
-        let queueCount = app.buttons["queue"].value as? String
+        let queueCount = app.buttons["gallery-tools"].value as? String
         open.tap()
         let tiles = app.descendants(matching: .any).matching(identifier: "grid-item")
         let first = tiles.element(boundBy: 0)
@@ -352,40 +775,44 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertTrue(first.isSelected)
         XCTAssertTrue(second.isSelected, "A crossed photo must be selected even on a fast drag")
         if hasThird { XCTAssertTrue(third.isSelected) }
-        XCTAssertTrue(app.staticTexts["gallery-selection-count"].label == (hasThird ? "3 selected" : "2 selected"))
+        XCTAssertTrue((app.buttons["show-selected"].value as? String) == (hasThird ? "3 selected" : "2 selected"))
         if ProcessInfo.processInfo.environment["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] == "1" {
-            let lastCell = tiles.element(boundBy: 5)
-            XCTAssertTrue(lastCell.waitForExistence(timeout: 5) && lastCell.isHittable)
+            let complete = tiles.allElementsBoundByIndex.filter { $0.isHittable && $0.frame.midY >= first.frame.midY - 3 }
+            let firstRow = complete.filter { abs($0.frame.midY-first.frame.midY) < 3 }.sorted { $0.frame.minX < $1.frame.minX }
+            let nextY = try XCTUnwrap(complete.map { $0.frame.midY }.filter { $0 > first.frame.midY + 3 }.min())
+            let nextRow = complete.filter { abs($0.frame.midY-nextY) < 3 }.sorted { $0.frame.minX < $1.frame.minX }
+            XCTAssertGreaterThanOrEqual(firstRow.count, 3); XCTAssertGreaterThanOrEqual(nextRow.count, 3)
+            let lastCell = nextRow[2]
+            XCTAssertTrue(lastCell.isHittable)
             let sweepStart = first.coordinate(withNormalizedOffset: CGVector(dx: 0.15, dy: 0.72))
             let sweepEnd = lastCell.coordinate(withNormalizedOffset: CGVector(dx: 0.85, dy: 0.35))
             sweepStart.press(forDuration: 0.05, thenDragTo: sweepEnd)
-            for index in 0..<6 {
-                XCTAssertTrue(tiles.element(boundBy: index).isSelected,
-                              "Rectangle must include off-trail corners as well as touched cells")
+            for tile in Array(firstRow.prefix(3)) + Array(nextRow.prefix(3)) {
+                XCTAssertTrue(tile.isSelected, "Rectangle must include off-trail corners as well as touched cells")
             }
-            XCTAssertTrue(app.staticTexts["gallery-selection-count"].label == "6 selected")
+            XCTAssertTrue((app.buttons["show-selected"].value as? String) == "6 selected")
         }
-        app.buttons["Cancel"].tap()
+        app.buttons["cancel-library-selection"].tap()
         XCTAssertTrue(app.buttons["Select"].exists)
         if ProcessInfo.processInfo.environment["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] == "1" {
             // A new selection session must not inherit cancelled ticks, and a
             // subsequent committed tap must never be removed by stale teardown.
             app.buttons["Select"].tap()
-            XCTAssertEqual(app.staticTexts["gallery-selection-count"].label, "0 selected")
+            XCTAssertEqual(app.buttons["show-selected"].value as? String, "0 selected")
             last.tap()
             XCTAssertTrue(last.isSelected)
             XCTAssertFalse(first.isSelected)
-            XCTAssertEqual(app.staticTexts["gallery-selection-count"].label, "1 selected")
-            XCTAssertTrue(app.buttons["bulk-keep"].isEnabled)
-            app.buttons["Cancel"].tap()
+            XCTAssertEqual(app.buttons["show-selected"].value as? String, "1 selected")
+            inspectTool(app, "bulk-keep")
+            app.buttons["cancel-library-selection"].tap()
             app.buttons["Back to review"].tap()
             XCTAssertTrue(open.waitForExistence(timeout: 5))
-            XCTAssertEqual(app.buttons["queue"].value as? String, queueCount)
+            XCTAssertEqual(app.buttons["gallery-tools"].value as? String, queueCount)
             open.tap()
             XCTAssertTrue(app.buttons["Select"].exists)
             app.buttons["Select"].tap()
-            XCTAssertEqual(app.staticTexts["gallery-selection-count"].label, "0 selected")
-            app.buttons["Cancel"].tap()
+            XCTAssertEqual(app.buttons["show-selected"].value as? String, "0 selected")
+            app.buttons["cancel-library-selection"].tap()
         }
     }
 
@@ -411,14 +838,14 @@ final class GalleryFlowTests: XCTestCase {
         let selected = tiles.matching(NSPredicate(format: "label == %@", tile.label)).firstMatch
         selected.tap()
         XCTAssertTrue(selected.isSelected)
-        XCTAssertTrue(app.staticTexts["1 selected"].exists)
+        XCTAssertTrue((app.buttons["show-selected"].value as? String) == "1 selected")
         let first = selected.frame
         let diagonal = CGVector(dx: min(45, first.width * 0.3), dy: -first.height * 1.65)
         origin.withOffset(CGVector(dx: first.midX, dy: first.midY)).press(
             forDuration: 0.03,
             thenDragTo: origin.withOffset(CGVector(dx: first.midX + diagonal.dx, dy: first.midY + diagonal.dy))
         )
-        XCTAssertTrue(app.staticTexts["1 selected"].exists, "Starting on a selected tile must not grow the rectangle")
+        XCTAssertTrue((app.buttons["show-selected"].value as? String) == "1 selected", "Starting on a selected tile must not grow the rectangle")
         let current = tiles.allElementsBoundByIndex.filter { $0.isHittable && grid.frame.contains($0.frame) }
         let currentLabels = Set(current.map(\.label))
         XCTAssertFalse(currentLabels.isSubset(of: initialLabels), "The selected-tile drag must reveal new rows")
@@ -428,7 +855,7 @@ final class GalleryFlowTests: XCTestCase {
             forDuration: 0.03,
             thenDragTo: origin.withOffset(CGVector(dx: start.midX, dy: start.midY - start.height * 1.5))
         )
-        XCTAssertTrue(app.staticTexts["1 selected"].exists, "A second flick from an unselected tile must also scroll")
+        XCTAssertTrue((app.buttons["show-selected"].value as? String) == "1 selected", "A second flick from an unselected tile must also scroll")
         let after = tiles.allElementsBoundByIndex.filter { $0.isHittable && grid.frame.contains($0.frame) }
         XCTAssertFalse(Set(after.map(\.label)).isSubset(of: currentLabels), "Back-to-back flicks must keep scrolling")
         let afterLabels = Set(after.map(\.label))
@@ -443,10 +870,10 @@ final class GalleryFlowTests: XCTestCase {
             forDuration: 0.03,
             thenDragTo: origin.withOffset(CGVector(dx: thumb.midX + right, dy: thumb.midY - up))
         )
-        XCTAssertTrue(app.staticTexts["1 selected"].exists, "A thumb-angle scroll must not add selection")
+        XCTAssertTrue((app.buttons["show-selected"].value as? String) == "1 selected", "A thumb-angle scroll must not add selection")
         let final = tiles.allElementsBoundByIndex.filter { $0.isHittable && grid.frame.contains($0.frame) }
         XCTAssertFalse(Set(final.map(\.label)).isSubset(of: afterLabels), "The thumb-angle drag must keep scrolling")
-        app.buttons["Cancel"].tap()
+        app.buttons["cancel-library-selection"].tap()
         XCTAssertTrue(app.buttons["Select"].exists)
     }
 
@@ -463,9 +890,7 @@ final class GalleryFlowTests: XCTestCase {
             .matching(NSPredicate(format: "label BEGINSWITH %@", "Photo,")).firstMatch
         XCTAssertTrue(photo.waitForExistence(timeout: 10))
         photo.tap()
-        let crop = app.buttons["crop"]
-        XCTAssertTrue(crop.waitForExistence(timeout: 10))
-        crop.tap()
+        tapTool(app, "crop")
         let preset = app.buttons["crop-template"], orientation = app.buttons["crop-orientation"]
         let mode = app.buttons["crop-ratio"], rotate = app.buttons["rotate-crop"]
         let frame = app.descendants(matching: .any)["crop-frame"]
@@ -497,12 +922,12 @@ final class GalleryFlowTests: XCTestCase {
         save.tap()
         let committed = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !frame.exists }, object: frame)
         XCTAssertEqual(XCTWaiter.wait(for: [committed], timeout: 20), .completed, "Non-destructive Photos adjustment must finish")
-        XCTAssertTrue(crop.waitForExistence(timeout: 5))
+        inspectTool(app, "crop")
         XCTAssertFalse(app.alerts.firstMatch.exists)
         retainScreenshot(app, as: "Photo Crop: returned inline after confirmed Save")
         let identity = try currentSyntheticMedia(in: app)
         let grid = app.scrollViews["photo-grid"]
-        let queueCount = app.buttons["queue"].value as? String
+        let queueCount = app.buttons["gallery-tools"].value as? String
         let photoMedia = app.descendants(matching: .any)["media"]
         XCTAssertTrue(photoMedia.waitForExistence(timeout: 10))
         let originalScale = try XCTUnwrap(photoMedia.value as? String)
@@ -524,7 +949,7 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertFalse(grid.exists, "Fresh inward pinch at fit stays in Review")
         XCTAssertEqual(photoMedia.value as? String, originalScale)
         XCTAssertEqual(try currentSyntheticMedia(in: app), identity)
-        XCTAssertEqual(app.buttons["queue"].value as? String, queueCount)
+        XCTAssertEqual(app.buttons["gallery-tools"].value as? String, queueCount)
         try openGalleryFromReviewTools(app)
         XCTAssertTrue(grid.waitForExistence(timeout: 5))
         retainScreenshot(app, as: "Gallery reached by explicit right-side tool")
@@ -533,7 +958,7 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertTrue(sameStill.waitForExistence(timeout: 5))
         sameStill.tap()
         XCTAssertEqual(try currentSyntheticMedia(in: app), identity, "Gallery preserves the photo anchor")
-        XCTAssertEqual(app.buttons["queue"].value as? String, queueCount)
+        XCTAssertEqual(app.buttons["gallery-tools"].value as? String, queueCount)
         XCTAssertEqual(photoMedia.value as? String, originalScale, "The new review card begins at its normal viewing scale")
     }
 
@@ -612,21 +1037,14 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertTrue(still.waitForExistence(timeout: 10))
         still.tap()
         let identity = try currentSyntheticMedia(in: app)
-        let crop = app.buttons["crop"]
-        XCTAssertTrue(crop.waitForExistence(timeout: 10) && crop.isHittable)
-        XCTAssertEqual(app.buttons.matching(identifier: "crop").count, 1, "Tool rail preserves the actual Crop button identifier")
-        XCTAssertGreaterThanOrEqual(crop.frame.width, 44)
-        XCTAssertGreaterThanOrEqual(crop.frame.height, 44)
-        crop.tap()
+        tapTool(app, "crop")
         XCTAssertTrue(app.descendants(matching: .any)["crop-frame"].waitForExistence(timeout: 10))
         return identity
     }
 
     @MainActor
     private func countCropHistory(in app: XCUIApplication) -> Int {
-        let history = app.buttons["Review history"]
-        XCTAssertTrue(history.waitForExistence(timeout: 10))
-        history.tap()
+        tapTool(app, "gallery-history")
         XCTAssertTrue(app.navigationBars["Review history"].waitForExistence(timeout: 5))
         let count = app.staticTexts.matching(NSPredicate(format: "label == %@", "Cropped")).count
         app.buttons["Done"].tap()
@@ -644,20 +1062,19 @@ final class GalleryFlowTests: XCTestCase {
         openSyntheticVideo(in: app)
         let blankRelease = app.buttons["qa-release-synthetic-poster"]
         XCTAssertTrue(blankRelease.waitForExistence(timeout: 10))
-        let blankQueueCount = app.buttons["queue"].value as? String
-        for id in ["delete", "keep", "rate"] {
-            XCTAssertFalse(app.buttons[id].isEnabled, "An unseen source must not be decided: \(id)")
-        }
+        let blankQueueCount = app.buttons["gallery-tools"].value as? String
+        XCTAssertFalse(app.buttons["delete"].exists || app.buttons["keep"].exists)
+        inspectTool(app, "rate", enabled: false)
         let blankMedia = app.descendants(matching: .any)["media"]
         blankMedia.swipeLeft()
         blankMedia.swipeRight()
         XCTAssertTrue(blankRelease.exists)
-        XCTAssertEqual(app.buttons["queue"].value as? String, blankQueueCount)
+        XCTAssertEqual(app.buttons["gallery-tools"].value as? String, blankQueueCount)
         retainScreenshot(app, as: "Blank video: review decisions unavailable")
         blankRelease.tap()
         let release = app.buttons["qa-release-synthetic-video"]
         XCTAssertTrue(release.waitForExistence(timeout: 10), "A fixture video thumbnail must actually be visible before measurement")
-        for id in ["delete", "keep", "rate"] { waitUntilEnabled(app.buttons[id]) }
+        inspectTool(app, "rate")
         let canvas = app.descendants(matching: .any)["review-canvas"]
         XCTAssertTrue(canvas.exists)
         let initial = canvas.frame
@@ -685,7 +1102,7 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertLessThan(slider.frame.midX, mute.frame.midX)
         XCTAssertGreaterThan(slider.frame.width, play.frame.width + mute.frame.width)
         retainScreenshot(app, as: "Synthetic video: native controls ready")
-        let queueCount = app.buttons["queue"].value as? String
+        let queueCount = app.buttons["gallery-tools"].value as? String
         let identity = try currentSyntheticMedia(in: app)
         media.press(forDuration: 0.6)
         let gallery = app.scrollViews["photo-grid"]
@@ -701,7 +1118,7 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertFalse(gallery.exists, "Fresh inward pinch from video fit stays in Review")
         XCTAssertEqual(media.value as? String, originalScale)
         XCTAssertEqual(try currentSyntheticMedia(in: app), identity)
-        XCTAssertEqual(app.buttons["queue"].value as? String, queueCount)
+        XCTAssertEqual(app.buttons["gallery-tools"].value as? String, queueCount)
         try openGalleryFromReviewTools(app)
         XCTAssertTrue(gallery.waitForExistence(timeout: 5))
         retainScreenshot(app, as: "Video Gallery reached by explicit right-side tool")
@@ -710,7 +1127,7 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertTrue(sameVideo.waitForExistence(timeout: 5))
         sameVideo.tap()
         XCTAssertEqual(try currentSyntheticMedia(in: app), identity)
-        XCTAssertEqual(app.buttons["queue"].value as? String, queueCount)
+        XCTAssertEqual(app.buttons["gallery-tools"].value as? String, queueCount)
     }
 
     @MainActor
@@ -721,10 +1138,10 @@ final class GalleryFlowTests: XCTestCase {
         app.launch()
         openSyntheticVideo(in: app)
         let identity = try currentSyntheticMedia(in: app)
-        let queueCount = app.buttons["queue"].value as? String
+        let queueCount = app.buttons["gallery-tools"].value as? String
         let canvas = app.descendants(matching: .any)["review-canvas"]
         let originalFrame = canvas.frame
-        app.buttons["crop"].tap()
+        tapTool(app, "crop")
         let template = app.buttons["video-copy-ratio"]
         let mode = app.buttons["video-crop-ratio-mode"]
         let rotate = app.buttons["rotate-media-copy"]
@@ -767,7 +1184,7 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertFalse(mode.exists)
         XCTAssertEqual(canvas.frame, originalFrame)
         XCTAssertEqual(try currentSyntheticMedia(in: app), identity)
-        XCTAssertEqual(app.buttons["queue"].value as? String, queueCount)
+        XCTAssertEqual(app.buttons["gallery-tools"].value as? String, queueCount)
     }
 
     @MainActor
@@ -780,14 +1197,12 @@ final class GalleryFlowTests: XCTestCase {
         app.launch()
         openSyntheticVideo(in: app)
         let identity = try currentSyntheticMedia(in: app)
-        let queueCount = app.buttons["queue"].value as? String
-        let rotate = app.buttons["transform-media-copy"]
-        waitUntilEnabled(rotate)
-        rotate.tap()
+        let queueCount = app.buttons["gallery-tools"].value as? String
+        tapTool(app, "transform-media-copy")
         let receipt = app.descendants(matching: .any)["media-transform-receipt"]
         XCTAssertTrue(receipt.waitForExistence(timeout: 20), "Durable fixture reserved before dispatch but did not call Photos")
-        XCTAssertFalse(rotate.isEnabled)
-        XCTAssertFalse(app.buttons["crop"].isEnabled)
+        inspectTool(app, "transform-media-copy", enabled: false)
+        inspectTool(app, "crop", enabled: false)
         XCTAssertFalse(app.descendants(matching: .any)["media-copy-saved"].exists)
         retainScreenshot(app, as: "Transform receipt held: copy cannot repeat")
         app.terminate()
@@ -798,13 +1213,13 @@ final class GalleryFlowTests: XCTestCase {
         openSyntheticVideo(in: relaunched)
         XCTAssertEqual(try currentSyntheticMedia(in: relaunched), identity)
         XCTAssertTrue(relaunched.descendants(matching: .any)["media-transform-receipt"].waitForExistence(timeout: 5))
-        XCTAssertFalse(relaunched.buttons["transform-media-copy"].isEnabled)
-        XCTAssertFalse(relaunched.buttons["crop"].isEnabled)
-        XCTAssertEqual(relaunched.buttons["queue"].value as? String, queueCount)
+        inspectTool(relaunched, "transform-media-copy", enabled: false)
+        inspectTool(relaunched, "crop", enabled: false)
+        XCTAssertEqual(relaunched.buttons["gallery-tools"].value as? String, queueCount)
         relaunched.buttons["media-transform-no-copy-found"].tap()
         XCTAssertFalse(relaunched.descendants(matching: .any)["media-transform-receipt"].exists)
         XCTAssertEqual(relaunched.descendants(matching: .any)["review-canvas"].value as? String, "Original orientation")
-        waitUntilEnabled(relaunched.buttons["transform-media-copy"])
+        inspectTool(relaunched, "transform-media-copy")
         XCTAssertFalse(relaunched.descendants(matching: .any)["media-copy-saved"].exists)
         relaunched.terminate()
 
@@ -813,8 +1228,8 @@ final class GalleryFlowTests: XCTestCase {
         openSyntheticVideo(in: again)
         XCTAssertEqual(try currentSyntheticMedia(in: again), identity)
         XCTAssertFalse(again.descendants(matching: .any)["media-transform-receipt"].exists)
-        waitUntilEnabled(again.buttons["transform-media-copy"])
-        XCTAssertEqual(again.buttons["queue"].value as? String, queueCount)
+        inspectTool(again, "transform-media-copy")
+        XCTAssertEqual(again.buttons["gallery-tools"].value as? String, queueCount)
         retainScreenshot(again, as: "Resolved receipt persists without re-submission")
     }
 
@@ -829,27 +1244,26 @@ final class GalleryFlowTests: XCTestCase {
         app.launch()
         openSyntheticVideo(in: app)
         let identity = try currentSyntheticMedia(in: app)
-        let queueCount = app.buttons["queue"].value as? String
-        let rotate = app.buttons["transform-media-copy"]
-        rotate.tap()
+        let queueCount = app.buttons["gallery-tools"].value as? String
+        tapTool(app, "transform-media-copy")
         let retry = app.buttons["media-rotation-retry"]
         XCTAssertTrue(retry.waitForExistence(timeout: 10), "Injected pre-import failure must offer exact rotation retry")
         retainScreenshot(app, as: "Failed first video rotation: source-owned retry")
 
-        app.buttons["Back to gallery"].tap()
+        app.buttons["open-grid"].tap()
         let grid = app.scrollViews["photo-grid"]
         let tiles = grid.descendants(matching: .any).matching(identifier: "grid-item")
         let photo = tiles.matching(NSPredicate(format: "label BEGINSWITH %@", "Photo,")).firstMatch
         XCTAssertTrue(photo.waitForExistence(timeout: 5))
         photo.tap()
         XCTAssertFalse(retry.exists, "Another asset must never offer the failed video's retry")
-        rotate.tap()
+        tapTool(app, "transform-media-copy")
         let stop = app.buttons["media-copy-stop"]
         XCTAssertTrue(stop.waitForExistence(timeout: 10), "Second asset is held, never imported")
         stop.tap()
         XCTAssertTrue(app.descendants(matching: .any)["media-copy-stopped"].waitForExistence(timeout: 5))
 
-        app.buttons["Back to gallery"].tap()
+        app.buttons["open-grid"].tap()
         let video = tiles.matching(NSPredicate(format: "label BEGINSWITH %@", "Video,")).firstMatch
         XCTAssertTrue(video.waitForExistence(timeout: 5))
         video.tap()
@@ -862,7 +1276,7 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertFalse(retry.exists, "Stopping clears only this source's retry")
         let canvas = app.descendants(matching: .any)["review-canvas"]
         XCTAssertEqual(canvas.value as? String, "Original orientation")
-        XCTAssertEqual(app.buttons["queue"].value as? String, queueCount)
+        XCTAssertEqual(app.buttons["gallery-tools"].value as? String, queueCount)
         XCTAssertFalse(app.descendants(matching: .any)["media-copy-saved"].exists)
         retainScreenshot(app, as: "Previously failed rotation: exact retry safely stopped")
     }
@@ -879,9 +1293,7 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertTrue(app.sliders["video-scrubber"].waitForExistence(timeout: 15))
         let canvas = app.descendants(matching: .any)["review-canvas"]
         XCTAssertEqual(canvas.value as? String, "Original orientation")
-        let rotate = app.buttons["transform-media-copy"]
-        XCTAssertTrue(rotate.waitForExistence(timeout: 5))
-        rotate.tap()
+        tapTool(app, "transform-media-copy")
         let stop = app.buttons["media-copy-stop"]
         XCTAssertTrue(stop.waitForExistence(timeout: 10), "A held preparation must allow Stop instead of handing off to Photos")
         XCTAssertGreaterThanOrEqual(stop.frame.height, 44)
@@ -894,14 +1306,12 @@ final class GalleryFlowTests: XCTestCase {
         retainScreenshot(app, as: "Synthetic video copy: safely stopped")
         // The same held-export fixture now exercises the crop editor, not just
         // standalone Rotate. It must keep the ratio and orientation on Stop.
-        let crop = app.buttons["crop"]
-        XCTAssertTrue(crop.exists)
-        crop.tap()
+        tapTool(app, "crop")
         let previewRetry = app.buttons["retry-video-crop-preview"]
         XCTAssertTrue(previewRetry.waitForExistence(timeout: 10), "The deterministic first preview failure must be recoverable in the same canvas")
         app.buttons["cancel-media-copy"].tap()
         XCTAssertFalse(previewRetry.exists, "Cancel cannot leave an error attached to the review card")
-        crop.tap()
+        tapTool(app, "crop")
         XCTAssertTrue(previewRetry.waitForExistence(timeout: 10), "Reopening the same asset must have its own preview epoch")
         previewRetry.tap()
         let ratio = app.buttons["video-copy-ratio"]
@@ -944,18 +1354,21 @@ final class GalleryFlowTests: XCTestCase {
         let skip = app.buttons["skip-swipe-coach"]
         if skip.waitForExistence(timeout: 3) { skip.tap() }
         let undo = app.buttons["undo"]
-        XCTAssertTrue(undo.waitForExistence(timeout: 10))
-        XCTAssertFalse(undo.isEnabled, "An empty reversible history has a disabled dock action")
+        XCTAssertTrue(app.buttons["gallery-tools"].waitForExistence(timeout: 10))
+        XCTAssertFalse(undo.exists, "An empty reversible history has no phantom Return")
         XCTAssertFalse(app.buttons["return-last-review"].exists)
-        app.buttons["keep"].tap()
+        let original = try currentSyntheticMedia(in: app)
+        swipeDecision(app, keep: true)
         waitUntilEnabled(undo)
+        XCTAssertNotEqual(try currentSyntheticMedia(in: app), original, "Keep advances to another exact synthetic source")
         XCTAssertEqual(undo.label, "Return last item")
         undo.tap()
-        let returned = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !undo.isEnabled }, object: undo)
+        let returned = XCTNSPredicateExpectation(predicate: NSPredicate { _, _ in !undo.exists }, object: undo)
         XCTAssertEqual(XCTWaiter.wait(for: [returned], timeout: 10), .completed,
-                       "Returning the only candidate must disable the dock again")
+                       "Returning the only candidate must remove Return again")
         XCTAssertFalse(app.alerts.firstMatch.exists)
-        app.buttons["Review history"].tap()
+        XCTAssertEqual(try currentSyntheticMedia(in: app), original, "Return after Keep selects exact original source, not first undecided item")
+        tapTool(app, "gallery-history")
         XCTAssertTrue(app.staticTexts["Returned to review"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["Moved to Recently Deleted"].exists,
                        "This synthetic local decision test must not ask Photos to delete anything")
@@ -968,10 +1381,10 @@ final class GalleryFlowTests: XCTestCase {
         continueAfterFailure = false
         let app = XCUIApplication()
         app.launch()
-        let queue = app.buttons["queue"]
+        let queue = app.buttons["gallery-tools"]
         XCTAssertTrue(queue.waitForExistence(timeout: 10))
         XCTAssertEqual(queue.value as? String, "1")
-        queue.tap()
+        tapTool(app, "queue")
         let warning = app.staticTexts["hidden-queue-items"]
         XCTAssertTrue(warning.waitForExistence(timeout: 5))
         XCTAssertTrue(warning.label.contains("queue entries are kept"))
@@ -990,11 +1403,11 @@ final class GalleryFlowTests: XCTestCase {
         app.launch()
         let skip = app.buttons["skip-swipe-coach"]
         if skip.exists { skip.tap() }
-        let queue = app.buttons["queue"]
+        let queue = app.buttons["gallery-tools"]
         XCTAssertTrue(queue.waitForExistence(timeout: 10))
         if skip.exists { skip.tap() }
         XCTAssertEqual(queue.value as? String, "1")
-        queue.tap()
+        tapTool(app, "queue")
         let prepare = app.buttons["prepare-unavailable-cleanup"]
         XCTAssertTrue(prepare.waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["hidden-queue-items"].exists)
@@ -1007,7 +1420,7 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Nothing queued"].waitForExistence(timeout: 5))
         app.buttons["Done"].tap()
         XCTAssertEqual(queue.value as? String, "0")
-        app.buttons["Review history"].tap()
+        tapTool(app, "gallery-history")
         XCTAssertTrue(app.staticTexts["No longer in the accessible library"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.staticTexts["Moved to Recently Deleted"].exists)
     }
@@ -1072,9 +1485,7 @@ final class GalleryFlowTests: XCTestCase {
     @MainActor
     private func currentSyntheticMedia(in app: XCUIApplication) throws -> [String] {
         let panel = app.descendants(matching: .any)["media-details-panel"].firstMatch
-        let info = app.buttons["metadata"]
-        XCTAssertTrue(info.exists)
-        if !panel.exists { info.tap() }
+        if !panel.exists { openInformation(app) }
         XCTAssertTrue(panel.waitForExistence(timeout: 5))
         let less = app.buttons["media-details-less"]
         if less.exists { less.tap() }
@@ -1084,7 +1495,7 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertTrue(created.waitForExistence(timeout: 5))
         let identity = [filename.label, created.label]
         XCTAssertTrue(identity.allSatisfy { !$0.isEmpty }, "Fixture requires stable file and date identity, not only pixel dimensions")
-        info.tap()
+        app.buttons["media-details-close"].tap()
         XCTAssertFalse(panel.exists)
         return identity
     }
@@ -1114,23 +1525,21 @@ final class GalleryFlowTests: XCTestCase {
 
         let media = app.descendants(matching: .any)["media"]
         XCTAssertTrue(media.waitForExistence(timeout: 12))
-        let queue = app.buttons["queue"]
+        let queue = app.buttons["gallery-tools"]
         XCTAssertEqual(queue.value as? String, "0")
         XCTAssertFalse(app.buttons["skip-swipe-coach"].exists, "Live review never intercepts actions with practice")
         XCTAssertFalse(app.descendants(matching: .any)["review-coach"].exists)
         XCTAssertFalse(app.buttons["previous-photo"].exists, "Previous uses the left screen edge")
         media.pinch(withScale: 2, velocity: 1)
-        let resetZoom = app.buttons["reset-review-zoom"]
-        XCTAssertTrue(resetZoom.waitForExistence(timeout: 5))
+        inspectTool(app, "reset-review-zoom")
         XCTAssertEqual(queue.value as? String, "0", "A pinch is never a review decision")
         media.swipeLeft()
-        XCTAssertTrue(resetZoom.exists, "A zoomed drag pans rather than browsing away")
+        inspectTool(app, "reset-review-zoom")
         XCTAssertEqual(queue.value as? String, "0", "A zoomed gesture cannot queue a photo")
-        resetZoom.tap()
-        XCTAssertFalse(resetZoom.exists)
+        tapTool(app, "reset-review-zoom")
         XCTAssertEqual(media.value as? String, "100%")
         XCTAssertGreaterThan(media.frame.width / app.frame.width, 0.94, "Review stage must be almost edge-to-edge")
-        for identifier in ["delete", "undo", "rate", "keep"] {
+        for identifier in ["open-grid", "gallery-tools"] {
             let control = app.buttons[identifier]
             XCTAssertGreaterThanOrEqual(control.frame.width, 44, identifier)
             XCTAssertGreaterThanOrEqual(control.frame.height, 44, identifier)
@@ -1148,19 +1557,18 @@ final class GalleryFlowTests: XCTestCase {
         media.coordinate(withNormalizedOffset: CGVector(dx: 0.9, dy: 0.5)).tap()
         media.coordinate(withNormalizedOffset: CGVector(dx: 0.1, dy: 0.5)).tap()
         XCTAssertEqual(queue.value as? String, "0", "Browse taps never queue")
-        app.buttons["rate"].tap()
+        tapTool(app, "rate")
         XCTAssertTrue(rating.waitForExistence(timeout: 5))
         rating.adjust(toNormalizedSliderPosition: 0.8)
         XCTAssertEqual(rating.value as? String, "4 out of 5")
 
-        let info = app.buttons["metadata"]
-        info.tap()
+        openInformation(app)
         let resolution = app.staticTexts["media-details-dimensions"]
         XCTAssertTrue(resolution.waitForExistence(timeout: 5))
         XCTAssertFalse(rating.exists)
-        info.tap()
+        app.buttons["media-details-close"].tap()
         XCTAssertFalse(rating.exists)
-        app.buttons["rate"].tap()
+        tapTool(app, "rate")
         XCTAssertTrue(rating.waitForExistence(timeout: 5))
 
         let ratingCapture = XCTAttachment(screenshot: app.screenshot())
@@ -1175,7 +1583,7 @@ final class GalleryFlowTests: XCTestCase {
         waitForExpectations(timeout: 5)
         undo.tap()
         XCTAssertFalse(rating.exists)
-        app.buttons["rate"].tap()
+        tapTool(app, "rate")
         XCTAssertTrue(rating.waitForExistence(timeout: 5))
         XCTAssertEqual(rating.value as? String, "4 out of 5")
 
@@ -1185,7 +1593,7 @@ final class GalleryFlowTests: XCTestCase {
         media.swipeLeft()
         expectation(for: NSPredicate(format: "value == %@", "1"), evaluatedWith: queue)
         waitForExpectations(timeout: 5)
-        queue.tap()
+        tapTool(app, "queue")
         XCTAssertTrue(app.buttons["Review deletion of 1"].waitForExistence(timeout: 5))
         let queueReturn = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", "Return", "undo"))
         XCTAssertEqual(queueReturn.count, 1)
@@ -1196,36 +1604,39 @@ final class GalleryFlowTests: XCTestCase {
         media.swipeRight()
         expectation(for: enabled, evaluatedWith: undo)
         waitForExpectations(timeout: 5)
-        app.buttons["Review history"].tap()
+        tapTool(app, "gallery-history")
         XCTAssertTrue(app.staticTexts["Kept"].waitForExistence(timeout: 5))
         XCTAssertTrue(app.staticTexts["Returned to review"].exists)
 
         app.buttons["Done"].tap()
-        XCTAssertTrue(app.buttons["transform-media-copy"].exists)
+        inspectTool(app, "transform-media-copy")
         let canvas = app.descendants(matching: .any)["review-canvas"]
         XCTAssertTrue(canvas.exists)
         let normalCanvas = canvas.frame
-        let headerNormal = app.buttons["queue"].frame
 
-        let crop = app.buttons["crop"]
-        let editCircle = app.buttons["transform-media-copy"]
-        XCTAssertTrue(crop.exists)
-        XCTAssertTrue(editCircle.exists)
-        XCTAssertEqual(crop.frame.width, crop.frame.height, accuracy: 1)
-        XCTAssertEqual(editCircle.frame.width, editCircle.frame.height, accuracy: 1)
-        XCTAssertEqual(crop.frame.height, editCircle.frame.height, accuracy: 1)
-        XCTAssertGreaterThanOrEqual(crop.frame.height, 44)
-        XCTAssertLessThan(crop.frame.midY, app.buttons["undo"].frame.midY)
-        XCTAssertTrue(crop.waitForExistence(timeout: 5))
-        crop.tap()
+        let trigger = app.buttons["gallery-tools"]
+        let cropAction = toolsItem(app, "crop")
+        XCTAssertTrue(cropAction.isEnabled && cropAction.isHittable)
+        let rotateAction = openToolRow(app, "transform-media-copy")
+        XCTAssertTrue(rotateAction.isEnabled && rotateAction.isHittable)
+        XCTAssertGreaterThanOrEqual(cropAction.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(rotateAction.frame.height, 44)
+        XCTAssertGreaterThanOrEqual(trigger.frame.height, 44)
+        XCTAssertFalse(cropAction.frame.intersects(rotateAction.frame))
+        dismissTools(app, row: cropAction)
+        tapTool(app, "crop")
         let ratio = app.buttons["crop-ratio"]
         XCTAssertTrue(ratio.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertFalse(app.sliders["rating"].exists)
         XCTAssertFalse(media.exists)
         XCTAssertEqual(ratio.value as? String, "Lock ratio")
         XCTAssertFalse(app.buttons["rate-crop"].exists)
-        XCTAssertEqual(canvas.frame, normalCanvas, "Crop guide must not move the canvas")
-        XCTAssertEqual(app.buttons["queue"].frame, headerNormal, "Crop must not replace the header")
+        let editCanvas = canvas.frame
+        let cropGuide = app.descendants(matching: .any)["crop-frame"].firstMatch
+        XCTAssertTrue(cropGuide.waitForExistence(timeout: 5))
+        XCTAssertTrue(app.frame.contains(editCanvas) && editCanvas.insetBy(dx: -1, dy: -1).contains(cropGuide.frame), "Dedicated crop editor remains inside its own safe canvas")
+        XCTAssertGreaterThanOrEqual(ratio.frame.minY, editCanvas.maxY - 2, "External mode actions never overlap media editing surface")
+        XCTAssertFalse(app.buttons["gallery-tools"].isEnabled, "Other ordinary routes cannot interrupt an active crop")
         let cropped = XCTAttachment(screenshot: app.screenshot())
         cropped.name = "Same review shell in Crop"
         cropped.lifetime = .keepAlways
@@ -1240,6 +1651,7 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertEqual(cropRotate.frame.width, cropRotate.frame.height, accuracy: 1)
         XCTAssertEqual(cropRotate.frame.height, template.frame.height, accuracy: 1)
         cropRotate.tap()
+        XCTAssertEqual(canvas.frame, editCanvas, "Orientation change stays in the same editor canvas")
         XCTAssertEqual(ratio.value as? String, "Lock ratio")
         XCTAssertEqual(template.value as? String, "2:3")
         XCTAssertEqual(canvas.value as? String, "90 degrees clockwise")
@@ -1248,8 +1660,9 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertEqual(ratio.value as? String, "Lock ratio")
         app.buttons["cancel-crop"].tap()
         XCTAssertTrue(media.waitForExistence(timeout: 5))
+        XCTAssertEqual(canvas.frame, normalCanvas, "Exit restores original full-edge Review stage")
         XCTAssertFalse(ratio.exists)
-        crop.tap()
+        tapTool(app, "crop")
         XCTAssertTrue(ratio.waitForExistence(timeout: 5))
         XCTAssertEqual(ratio.value as? String, "Lock ratio")
         ratio.tap()
@@ -1293,13 +1706,14 @@ final class GalleryFlowTests: XCTestCase {
         let modify = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Modify"]
         if modify.waitForExistence(timeout: 4) { modify.tap() }
         XCTAssertTrue(media.waitForExistence(timeout: 20), app.debugDescription)
-        app.buttons["metadata"].tap()
+        openInformation(app)
         XCTAssertTrue(resolution.waitForExistence(timeout: 5))
         let sides = resolution.label.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
         XCTAssertEqual(sides.count, 2)
         XCTAssertEqual(sides[0] * 4, sides[1] * 5)
 
-        app.buttons["Review history"].tap()
+        app.buttons["media-details-close"].tap()
+        tapTool(app, "gallery-history")
         XCTAssertTrue(app.staticTexts["Cropped"].waitForExistence(timeout: 5))
         let copyLog = app.buttons["copy-diagnostic-log"]
         XCTAssertTrue(copyLog.waitForExistence(timeout: 5))
@@ -1308,12 +1722,16 @@ final class GalleryFlowTests: XCTestCase {
 
         app.buttons["Done"].tap()
         media.press(forDuration: 0.58)
+        XCTAssertTrue(app.buttons["media-details-more"].waitForExistence(timeout: 5))
+        app.buttons["media-details-close"].tap()
+        app.buttons["open-grid"].tap()
         let grid = app.scrollViews["photo-grid"]
         XCTAssertTrue(grid.waitForExistence(timeout: 5))
         let tiles = grid.descendants(matching: .any).matching(identifier: "grid-item")
         XCTAssertGreaterThanOrEqual(tiles.count, 2)
-        XCTAssertGreaterThan(tiles.firstMatch.frame.width, app.frame.width * 0.27,
-                             "Contact sheet must use the wider three-column mounts")
+        XCTAssertEqual(grid.value as? String, "5 columns")
+        XCTAssertEqual(tiles.firstMatch.frame.width, grid.frame.width / 5, accuracy: 3,
+                       "Default Photos-style five-column compact grid")
         let contactSheet = XCTAttachment(screenshot: app.screenshot())
         contactSheet.name = "Darkroom contact sheet"
         contactSheet.lifetime = .keepAlways
@@ -1321,20 +1739,19 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertFalse(app.buttons["keep"].exists)
         tiles.firstMatch.tap()
         XCTAssertTrue(media.waitForExistence(timeout: 5))
-        app.buttons["rate"].tap()
+        tapTool(app, "rate")
         XCTAssertTrue(rating.waitForExistence(timeout: 5))
-        crop.tap()
+        tapTool(app, "crop")
         XCTAssertTrue(ratio.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertFalse(rating.exists)
         app.buttons["cancel-crop"].tap()
         XCTAssertTrue(media.waitForExistence(timeout: 5))
-        app.buttons["Back to gallery"].tap()
+        app.buttons["open-grid"].tap()
 
-        tiles.firstMatch.press(forDuration: 0.6)
-        let batchCrop = app.buttons["bulk-crop"]
-        XCTAssertTrue(batchCrop.waitForExistence(timeout: 5))
+        app.buttons["Select"].tap()
+        tiles.firstMatch.tap()
         tiles.element(boundBy: 1).tap()
-        batchCrop.tap()
+        tapBulkTool(app, "bulk-crop")
         let progress = app.staticTexts["batch-crop-progress"]
         XCTAssertTrue(progress.waitForExistence(timeout: 5))
         XCTAssertEqual(progress.label, "Crop 1 of 2")
@@ -1349,7 +1766,7 @@ final class GalleryFlowTests: XCTestCase {
         waitForExpectations(timeout: 20)
         app.buttons["cancel-crop"].tap()
         XCTAssertTrue(grid.waitForExistence(timeout: 5))
-        XCTAssertFalse(batchCrop.exists)
+        XCTAssertFalse(app.buttons["bulk-crop"].exists)
 
         app.buttons["Back to review"].tap()
         XCTAssertTrue(media.waitForExistence(timeout: 5))
@@ -1364,7 +1781,7 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any)["queue-cleared-feedback"].exists)
         XCTAssertTrue(queue.waitForExistence(timeout: 5))
         XCTAssertEqual(queue.value as? String, "1")
-        queue.tap()
+        tapTool(app, "queue")
         let reviewFromQueue = app.buttons["Review deletion of 1"]
         XCTAssertTrue(reviewFromQueue.waitForExistence(timeout: 5))
         reviewFromQueue.tap()
@@ -1389,9 +1806,12 @@ final class GalleryFlowTests: XCTestCase {
         add(completionCapture)
         reviewKept.tap()
         XCTAssertTrue(app.staticTexts["kept-review-progress"].waitForExistence(timeout: 5))
-        for id in ["delete", "undo", "rate", "keep"] { XCTAssertTrue(app.buttons[id].exists) }
+        XCTAssertTrue(app.buttons["gallery-tools"].exists)
+        XCTAssertFalse(app.buttons["delete"].exists || app.buttons["keep"].exists)
+        assertNoReviewMenuDuplicates(app)
         XCTAssertTrue(media.exists)
-        XCTAssertEqual(app.buttons["queue"].value as? String, "1")
+        XCTAssertFalse(app.buttons["undo"].exists, "At the first kept item, Return must not undo the unrelated queued decision")
+        XCTAssertEqual(app.buttons["gallery-tools"].value as? String, "1")
         app.buttons["end-kept-review"].tap()
         XCTAssertTrue(reviewKept.waitForExistence(timeout: 5))
         XCTAssertEqual(queue.value as? String, "1")
@@ -1411,7 +1831,7 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertTrue(media.waitForExistence(timeout: 20))
         let coach = app.buttons["skip-swipe-coach"]
         if coach.exists { coach.tap() }
-        let queue = app.buttons["queue"]
+        let queue = app.buttons["gallery-tools"]
         XCTAssertTrue(queue.waitForExistence(timeout: 5))
         return queue.value as? String
     }
@@ -1423,9 +1843,7 @@ final class GalleryFlowTests: XCTestCase {
         app.launchEnvironment["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] = "1"
         app.launch()
         func openFields() {
-            let settings = app.buttons["gallery-settings"]
-            XCTAssertTrue(settings.waitForExistence(timeout: 8) && settings.isHittable)
-            settings.tap()
+            tapTool(app, "gallery-settings")
             let fields = app.buttons["gallery-settings-metadata"]
             for _ in 0..<4 where !fields.isHittable { app.swipeUp() }
             XCTAssertTrue(fields.waitForExistence(timeout: 5) && fields.isHittable)
@@ -1505,6 +1923,8 @@ final class GalleryFlowTests: XCTestCase {
         let media = app.descendants(matching: .any)["media"].firstMatch
         let stage = app.descendants(matching: .any)["review-canvas"]
         XCTAssertTrue(stage.waitForExistence(timeout: 5))
+        assertFloatingReview(app, expectsRemaining: true)
+
         // A genuine stationary native hold, with a DEBUG simulator-only receipt
         // emitted from recognizer .began (not release) for the pre-release gate.
         media.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).press(forDuration: 0.65)
@@ -1516,20 +1936,26 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertTrue(media.waitForExistence(timeout: 5))
         media.pinch(withScale: 0.55, velocity: -1)
         XCTAssertFalse(grid.exists, "A fresh inward pinch at fit stays in Review")
-        XCTAssertEqual(app.buttons["queue"].value as? String, queue)
+        XCTAssertEqual(app.buttons["gallery-tools"].value as? String, queue)
         try openGalleryFromReviewTools(app)
         XCTAssertTrue(grid.waitForExistence(timeout: 8))
         let photos = app.descendants(matching: .any).matching(identifier: "grid-item")
             .matching(NSPredicate(format: "label BEGINSWITH 'Photo,'"))
-        let positive = photos.element(boundBy: 0), negative = photos.element(boundBy: 1)
+        var fixtureCalendar = Calendar(identifier: .gregorian)
+        fixtureCalendar.timeZone = TimeZone(secondsFromGMT: 0)!
+        let positiveDate = try XCTUnwrap(fixtureCalendar.date(from: DateComponents(year: 2020, month: 3, day: 12, hour: 12)))
+        let negativeDate = try XCTUnwrap(fixtureCalendar.date(from: DateComponents(year: 2020, month: 3, day: 11, hour: 12)))
+        let positive = photos.matching(NSPredicate(format: "label == %@", "Photo, \(positiveDate.formatted(date: .abbreviated, time: .omitted))")).firstMatch
+        let negative = photos.matching(NSPredicate(format: "label == %@", "Photo, \(negativeDate.formatted(date: .abbreviated, time: .omitted))")).firstMatch
+        XCTAssertTrue(positive.waitForExistence(timeout: 10) && positive.isHittable)
         XCTAssertTrue(negative.waitForExistence(timeout: 10) && negative.isHittable)
         positive.tap()
         XCTAssertTrue(stage.waitForExistence(timeout: 8))
         let originalFrame = stage.frame
-        app.buttons["rate"].tap()
+        tapTool(app, "rate")
         XCTAssertTrue(app.sliders["rating"].waitForExistence(timeout: 5))
         XCTAssertEqual(stage.frame, originalFrame, "Rating must overlay, not resize, the stage")
-        app.buttons["metadata"].tap()
+        openInformation(app)
         let panel = app.descendants(matching: .any)["media-details-panel"].firstMatch
         let details = app.scrollViews["media-details"]
         let filename = app.staticTexts["media-details-filename"]
@@ -1587,9 +2013,17 @@ final class GalleryFlowTests: XCTestCase {
         app.buttons["media-details-close"].tap()
         XCTAssertFalse(panel.exists)
         XCTAssertEqual(stage.frame, originalFrame)
-        app.buttons["crop"].tap()
-        XCTAssertTrue(app.descendants(matching: .any)["crop-frame"].waitForExistence(timeout: 5))
-        XCTAssertEqual(stage.frame, originalFrame, "Crop tool chrome must preserve stage geometry")
+        tapTool(app, "crop")
+        let cropGuide = app.descendants(matching: .any)["crop-frame"].firstMatch
+        XCTAssertTrue(cropGuide.waitForExistence(timeout: 5))
+        let editFrame = stage.frame
+        XCTAssertTrue(app.frame.contains(editFrame) && editFrame.insetBy(dx: -1, dy: -1).contains(cropGuide.frame), "Dedicated crop editor is wholly inside its own safe stage")
+        let cropMode = app.buttons["crop-ratio"]
+        XCTAssertTrue(cropMode.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(cropMode.frame.minY, editFrame.maxY - 2, "External mode actions cannot cover the editing surface")
+        cropMode.tap()
+        XCTAssertEqual(stage.frame, editFrame, "Crop mode change preserves dedicated edit geometry")
+        XCTAssertTrue(!grid.exists || !grid.isHittable, "Underlying Library cannot intercept editing gestures")
         app.buttons["cancel-crop"].tap()
         XCTAssertTrue(stage.exists)
         XCTAssertEqual(stage.frame, originalFrame)
@@ -1603,14 +2037,14 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertTrue(stillMedia.waitForExistence(timeout: 5))
         stillMedia.pinch(withScale: 0.55, velocity: -1)
         XCTAssertFalse(grid.exists, "Repeated inward pinch must never leave Review")
-        XCTAssertEqual(app.buttons["queue"].value as? String, queue)
+        XCTAssertEqual(app.buttons["gallery-tools"].value as? String, queue)
         try openGalleryFromReviewTools(app)
         XCTAssertTrue(grid.waitForExistence(timeout: 8))
         XCTAssertTrue(negative.waitForExistence(timeout: 5) && negative.isHittable)
         negative.tap()
         XCTAssertTrue(stage.waitForExistence(timeout: 5))
         let secondFrame = stage.frame
-        app.buttons["metadata"].tap()
+        openInformation(app)
         XCTAssertTrue(panel.waitForExistence(timeout: 8))
         XCTAssertTrue(more.waitForExistence(timeout: 5) && more.isHittable)
         XCTAssertTrue(filename.exists && created.exists && dimensions.exists)
@@ -1634,22 +2068,22 @@ final class GalleryFlowTests: XCTestCase {
         app.buttons["media-details-close"].tap()
         XCTAssertFalse(panel.exists)
         XCTAssertEqual(stage.frame, secondFrame)
-        XCTAssertEqual(app.buttons["queue"].value as? String, queue)
+        XCTAssertEqual(app.buttons["gallery-tools"].value as? String, queue)
     }
 
     @MainActor
     private func openGalleryFromReviewTools(_ app: XCUIApplication) throws {
-        let rail = app.descendants(matching: .any)["review-tool-rail"]
-        let gallery = rail.buttons["open-grid"]
-        XCTAssertTrue(rail.waitForExistence(timeout: 5))
+        let dock = app.descendants(matching: .any)["gallery-navigation-dock"]
+        let gallery = app.buttons["open-grid"]
+        XCTAssertTrue(dock.waitForExistence(timeout: 5))
         XCTAssertTrue(gallery.waitForExistence(timeout: 5) && gallery.isEnabled && gallery.isHittable)
         XCTAssertEqual(app.buttons.matching(identifier: "open-grid").count, 1)
         XCTAssertGreaterThanOrEqual(gallery.frame.width, 44)
         XCTAssertGreaterThanOrEqual(gallery.frame.height, 44)
-        for id in ["crop", "transform-media-copy"] {
-            let item = rail.buttons[id]
-            if item.exists { XCTAssertGreaterThan(gallery.frame.midX, item.frame.midX) }
-        }
+        let tools = app.buttons["gallery-tools"]
+        XCTAssertTrue(tools.isHittable)
+        XCTAssertFalse(dock.frame.intersects(tools.frame))
+        XCTAssertEqual(dock.frame.midY, tools.frame.midY, accuracy: 3)
         gallery.tap()
     }
 
@@ -1660,16 +2094,25 @@ final class GalleryFlowTests: XCTestCase {
         app.launchEnvironment["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] = "1"
         app.launch()
         let queue = openReviewForComparisonFollowup(app)
+        let originalHeader = assertReviewHeader(app)
+        assertFloatingReview(app, expectsRemaining: true)
+
+        retainScreenshot(app, as: "Review large title actual date and live counter")
         try openGalleryFromReviewTools(app)
         let grid = app.scrollViews["photo-grid"]
         XCTAssertTrue(grid.waitForExistence(timeout: 8))
+        let libraryTitle = app.staticTexts["gallery-selection-count"]
+        XCTAssertTrue(libraryTitle.waitForExistence(timeout: 5))
+        XCTAssertEqual(libraryTitle.label, "Library")
+        XCTAssertEqual(libraryTitle.frame.minX, originalHeader.1.minX, accuracy: 3)
+        XCTAssertEqual(libraryTitle.frame.height, originalHeader.1.height, accuracy: 4)
         let dock = app.descendants(matching: .any)["gallery-navigation-dock"]
         XCTAssertTrue(dock.waitForExistence(timeout: 5))
         let gallery = app.buttons["open-grid"]
         let review = app.buttons["Back to review"]
         XCTAssertEqual(app.buttons.matching(identifier: "open-grid").count, 1)
         XCTAssertEqual(app.buttons.matching(identifier: "Back to review").count, 1)
-        XCTAssertEqual(gallery.label, "Gallery")
+        XCTAssertEqual(gallery.label, "Library")
         XCTAssertEqual(review.label, "Review")
         XCTAssertTrue(gallery.isSelected && !review.isSelected)
         for button in [gallery, review] {
@@ -1690,7 +2133,7 @@ final class GalleryFlowTests: XCTestCase {
         let gone = NSPredicate(format: "exists == false")
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: gone, object: grid)], timeout: 5), .completed,
                        "Released drag must commit the selected destination route")
-        XCTAssertEqual(app.buttons["queue"].value as? String, queue)
+        XCTAssertEqual(app.buttons["gallery-tools"].value as? String, queue)
         // Accessible ordinary tap works independently of the continuous gesture.
         try openGalleryFromReviewTools(app)
         XCTAssertTrue(grid.waitForExistence(timeout: 5) && gallery.isSelected)
@@ -1717,7 +2160,7 @@ final class GalleryFlowTests: XCTestCase {
             if oldestStill.exists && oldestStill.frame.minY < grid.frame.minY - 1 {
                 grid.swipeDown()
             } else {
-                grid.swipeUp()
+                grid.swipeDown()
             }
         }
         XCTAssertTrue(oldestStill.waitForExistence(timeout: 5) && oldestStill.isHittable,
@@ -1729,16 +2172,182 @@ final class GalleryFlowTests: XCTestCase {
         oldestStill.tap()
         XCTAssertTrue(app.descendants(matching: .any)["review-canvas"].waitForExistence(timeout: 5))
         XCTAssertEqual(try currentSyntheticMedia(in: app).first, "SwipeQA-000.jpg", "Reach and open the exact last synthetic still")
-        XCTAssertEqual(app.buttons["queue"].value as? String, queue)
-        let back = app.buttons["Back to gallery"]
-        XCTAssertTrue(back.waitForExistence(timeout: 5) && back.isHittable)
-        back.tap()
+        let inspectedHeader = assertReviewHeader(app)
+        XCTAssertTrue(app.staticTexts["review-date"].label.contains("2020"), "Exact oldest still's date is from actual fixture metadata")
+        XCTAssertFalse(inspectedHeader.0.isEmpty)
+        assertFloatingReview(app, expectsRemaining: false)
+        let media = app.descendants(matching: .any)["media"].firstMatch
+        XCTAssertTrue(!grid.exists || !grid.isHittable, "Retained Library underlay cannot receive touches while asset reviewed")
+        let reviewStage = app.descendants(matching: .any)["review-canvas"].firstMatch
+        let stageBefore = reviewStage.frame
+        let center = media.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.42))
+        center.press(forDuration: 0.05, thenDragTo: center.withOffset(.init(dx: 0, dy: 20)))
+        XCTAssertTrue(!grid.exists || !grid.isHittable, "Short downward brush cancels rather than navigating")
+        center.press(forDuration: 0.06, thenDragTo: center.withOffset(.init(dx: 0, dy: -140)))
+        XCTAssertTrue(!grid.exists || !grid.isHittable, "Upward drag must not dismiss Review")
+        XCTAssertEqual(app.buttons["gallery-tools"].value as? String, queue)
+        XCTAssertEqual(reviewStage.frame, stageBefore)
+        media.pinch(withScale: 2, velocity: 1)
+        XCTAssertNotEqual(media.value as? String, "100%")
+        dismissReviewByDownwardGesture(app)
+        XCTAssertTrue(!grid.exists || !grid.isHittable, "Zoomed downward pan never opens Library")
+        XCTAssertEqual(app.buttons["gallery-tools"].value as? String, queue)
+        media.pinch(withScale: 0.35, velocity: -1)
+        XCTAssertEqual(media.value as? String, "100%")
+        XCTAssertEqual(try currentSyntheticMedia(in: app).first, "SwipeQA-000.jpg")
+
+        let carousel = app.descendants(matching: .any)["review-carousel"].firstMatch
+        let nearby = carousel.buttons.matching(identifier: "review-carousel-item")
+        XCTAssertTrue(carousel.waitForExistence(timeout: 5))
+        XCTAssertGreaterThanOrEqual(nearby.count, 2)
+        XCTAssertLessThanOrEqual(nearby.count, 15, "Only bounded adjacent actual thumbnails are mounted")
+        XCTAssertLessThanOrEqual(carousel.frame.maxY, app.buttons["gallery-tools"].frame.minY + 2)
+        let carouselSelected = nearby.matching(NSPredicate(format: "selected == true")).firstMatch
+        XCTAssertTrue(carouselSelected.waitForExistence(timeout: 5) && carouselSelected.isSelected)
+        XCTAssertEqual(carouselSelected.label, oldestLabel)
+        XCTAssertEqual(carouselSelected.value as? String, "Current")
+        XCTAssertEqual(nearby.matching(NSPredicate(format: "selected == true")).count, 1)
+        let nextDate = try XCTUnwrap(fixtureCalendar.date(byAdding: .day, value: 1, to: oldestDate))
+        let nextLabel = "Photo, \(nextDate.formatted(date: .abbreviated, time: .omitted))"
+        let nextCell = nearby.matching(NSPredicate(format: "label == %@", nextLabel)).firstMatch
+        XCTAssertTrue(nextCell.waitForExistence(timeout: 5) && nextCell.isHittable)
+        XCTAssertEqual(nextCell.frame.width, 20, accuracy: 3)
+        XCTAssertEqual(carouselSelected.frame.width, 30, accuracy: 3)
+        XCTAssertGreaterThanOrEqual(nextCell.frame.height, 44)
+        XCTAssertLessThanOrEqual(abs(nextCell.frame.midX - carouselSelected.frame.midX), 30, "Dense carousel uses adjacent compact thumbnails")
+        nextCell.tap()
+        XCTAssertEqual(try currentSyntheticMedia(in: app).first, "SwipeQA-001.jpg", "Actual adjacent thumbnail opens only its exact asset")
+        XCTAssertEqual(app.buttons["gallery-tools"].value as? String, queue)
+        XCTAssertTrue(nextCell.isSelected)
+        XCTAssertNotEqual(assertReviewHeader(app).0, inspectedHeader.0)
+        let previousCell = nearby.matching(NSPredicate(format: "label == %@", oldestLabel)).firstMatch
+        XCTAssertTrue(previousCell.waitForExistence(timeout: 5) && previousCell.isHittable)
+        previousCell.tap()
+        XCTAssertEqual(try currentSyntheticMedia(in: app).first, "SwipeQA-000.jpg")
+        XCTAssertEqual(assertReviewHeader(app).0, inspectedHeader.0)
+        XCTAssertEqual(app.buttons["gallery-tools"].value as? String, queue)
+        // A real horizontal strip drag, not a row tap, should browse the same
+        // chronological window. The final asset must match its actual selected thumb.
+        let dragStart = carousel.coordinate(withNormalizedOffset: .init(dx: 0.50, dy: 0.50))
+        let direction: CGFloat = nextCell.frame.midX < carouselSelected.frame.midX ? 1 : -1
+        dragStart.press(forDuration: 0.05, thenDragTo: dragStart.withOffset(.init(dx: direction * 68, dy: 0)))
+        let scrubbed = nearby.matching(NSPredicate(format: "selected == true AND label != %@", oldestLabel)).firstMatch
+        XCTAssertTrue(scrubbed.waitForExistence(timeout: 8), "Native horizontal scrub changes visible selected asset")
+        let scrubbedLabel = scrubbed.label
+        let expectedIndex = try XCTUnwrap((1..<72).first { index in
+            guard let date = fixtureCalendar.date(byAdding: .day, value: index, to: oldestDate) else { return false }
+            return scrubbedLabel == "Photo, \(date.formatted(date: .abbreviated, time: .omitted))"
+        })
+        XCTAssertEqual(try currentSyntheticMedia(in: app).first, String(format: "SwipeQA-%03d.jpg", expectedIndex))
+        XCTAssertEqual(app.buttons["gallery-tools"].value as? String, queue)
+        let restoreOldest = nearby.matching(NSPredicate(format: "label == %@", oldestLabel)).firstMatch
+        XCTAssertTrue(restoreOldest.waitForExistence(timeout: 5) && restoreOldest.isHittable)
+        restoreOldest.tap()
+        XCTAssertEqual(try currentSyntheticMedia(in: app).first, "SwipeQA-000.jpg")
+        retainScreenshot(app, as: "Edge-to-edge Review with actual adjacent media carousel and progress")
+
+
+        XCTAssertEqual(app.buttons["gallery-tools"].value as? String, queue)
+        dismissReviewByDownwardGesture(app)
         XCTAssertTrue(grid.waitForExistence(timeout: 5) && gallery.isSelected)
         XCTAssertTrue(oldestStill.waitForExistence(timeout: 5) && oldestStill.isHittable, "Same fixture remains anchored in Gallery")
+        // Library reselect returns to latest without creating a review decision.
+        retainScreenshot(app, as: "Oldest Library viewport after ordinary return")
+        let anchoredToolFrame = app.buttons["gallery-tools"].frame
+        // Move down the chronological content toward newer media using native scrolling.
+        // Header opacity is actual UI, not a fabricated pixel metric; screenshots
+        // provide the gradient/material observation and the stable bottom geometry.
+        grid.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.78)).press(forDuration: 0.06,
+            thenDragTo: grid.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.28)))
+        XCTAssertEqual(app.buttons["gallery-tools"].frame, anchoredToolFrame)
+        XCTAssertEqual(queue, app.buttons["gallery-tools"].value as? String)
+        retainScreenshot(app, as: "Library title gradual fade into moving media")
+        gallery.tap()
+        let latestVideo = grid.descendants(matching: .any).matching(identifier: "grid-item")
+            .matching(NSPredicate(format: "label BEGINSWITH 'Video,'")).firstMatch
+        XCTAssertTrue(latestVideo.waitForExistence(timeout: 8) && latestVideo.isHittable,
+                      "Reselect Library jumps from oldest to newest; the seeded video is latest")
+        XCTAssertEqual(app.buttons["gallery-tools"].value as? String, queue)
+        let select = app.buttons["Select"]
+        select.tap()
+        let candidates = grid.descendants(matching: .any).matching(identifier: "grid-item").allElementsBoundByIndex
+            .filter { $0.isHittable && grid.frame.contains($0.frame) }
+        let focused = try XCTUnwrap(candidates.min { abs($0.frame.midY-grid.frame.midY) < abs($1.frame.midY-grid.frame.midY) })
+        let label = focused.label, originalWidth = focused.frame.width
+        focused.tap()
+        XCTAssertTrue(focused.isSelected)
+        XCTAssertEqual(app.buttons["show-selected"].value as? String, "1 selected")
+        let initialDensity = try XCTUnwrap(grid.value as? String)
+        grid.pinch(withScale: 2, velocity: 1)
+        XCTAssertNotEqual(grid.value as? String, initialDensity)
+        let selected = grid.descendants(matching: .any).matching(identifier: "grid-item")
+            .matching(NSPredicate(format: "label == %@", label)).firstMatch
+        XCTAssertTrue(selected.waitForExistence(timeout: 8) && selected.isSelected,
+                      "Changing grid density must retain the selected native asset")
+        XCTAssertGreaterThan(selected.frame.width, originalWidth, "Pinch must genuinely change the grid cell geometry")
+        XCTAssertEqual(app.buttons["show-selected"].value as? String, "1 selected")
+        let savedDensity = try XCTUnwrap(grid.value as? String)
+        retainScreenshot(app, as: "Library pinch retains selected item and real bottom controls")
+        let filterWhileSelecting = app.buttons["gallery-filter"]
+        XCTAssertTrue(filterWhileSelecting.exists && !filterWhileSelecting.isEnabled)
+        let showSelected = app.buttons["show-selected"]
+        XCTAssertTrue(showSelected.waitForExistence(timeout: 5) && showSelected.isEnabled)
+        XCTAssertEqual(showSelected.value as? String, "1 selected")
+        showSelected.tap()
+        XCTAssertEqual(grid.descendants(matching: .any).matching(identifier: "grid-item").count, 1)
+        XCTAssertTrue(selected.exists && selected.isSelected)
+        XCTAssertEqual(grid.value as? String, "1 columns")
+        XCTAssertEqual(selected.frame.width, grid.frame.width, accuracy: 3)
+        let dateHeader = app.staticTexts["library-visible-dates"]
+        XCTAssertTrue(dateHeader.waitForExistence(timeout: 5))
+        XCTAssertLessThanOrEqual(selected.frame.minY, max(grid.frame.minY, dateHeader.frame.maxY) + 22,
+                                 "A single selected tile must begin immediately below the floating header")
+        assertBulkDock(app, primaryID: "bulk-delete", count: "1 selected")
+        XCTAssertTrue(showSelected.label.contains("Show All"))
+        XCTAssertEqual(showSelected.value as? String, "1 selected")
+        showSelected.tap()
+        XCTAssertTrue(selected.exists && selected.isSelected)
+        XCTAssertTrue(showSelected.label.contains("Show Selected"))
+        XCTAssertGreaterThan(grid.descendants(matching: .any).matching(identifier: "grid-item").count, 1)
+        XCTAssertEqual(grid.value as? String, savedDensity, "Show All restores exact user pinch density")
+        // Cancel directly from selected-only also restores density and clears only transient selection.
+        showSelected.tap()
+        XCTAssertEqual(grid.value as? String, "1 columns")
+        app.buttons["cancel-library-selection"].tap()
+        XCTAssertEqual(grid.value as? String, savedDensity)
+        XCTAssertFalse(selected.isSelected)
+        XCTAssertEqual(app.buttons["gallery-tools"].value as? String, queue)
+        let filter = app.buttons["gallery-filter"]
+        XCTAssertTrue(filter.waitForExistence(timeout: 5) && filter.isHittable)
+        filter.tap()
+        let photosOnly = app.buttons["gallery-filter-photos"]
+        let photoLabel = app.buttons["Photos"]
+        (photosOnly.waitForExistence(timeout: 2) ? photosOnly : photoLabel).tap()
+        XCTAssertEqual(filter.value as? String, "Photos")
+        XCTAssertFalse(grid.descendants(matching: .any).matching(identifier: "grid-item")
+            .matching(NSPredicate(format: "label BEGINSWITH 'Video,'")).firstMatch.exists)
+        filter.tap()
+        let allItems = app.buttons["gallery-filter-all"]
+        (allItems.waitForExistence(timeout: 2) ? allItems : app.buttons["All Items"]).tap()
+        XCTAssertEqual(filter.value as? String, "All Items")
+        gallery.tap()
+        XCTAssertTrue(latestVideo.waitForExistence(timeout: 8) && latestVideo.isHittable)
+        XCTAssertEqual(app.buttons["gallery-tools"].value as? String, queue)
+        for (entry, primary) in [("library-bulk-crop", "bulk-crop"), ("library-bulk-rotate", "bulk-rotate"), ("library-bulk-rate", "bulk-rate")] {
+            tapTool(app, entry)
+            assertBulkDock(app, primaryID: primary, count: "0 selected")
+            XCTAssertFalse(app.buttons[primary].isEnabled)
+            XCTAssertFalse(app.descendants(matching: .any)["crop-frame"].exists || app.sliders["rating"].exists || app.buttons["media-copy-stop"].exists)
+            let exit = toolsItem(app, "bulk-exit")
+            XCTAssertTrue(exit.isEnabled && exit.isHittable)
+            exit.tap()
+            XCTAssertTrue(app.buttons["Select"].waitForExistence(timeout: 5))
+            XCTAssertEqual(app.buttons["gallery-tools"].value as? String, queue)
+        }
         review.tap()
         XCTAssertTrue(app.descendants(matching: .any)["review-canvas"].waitForExistence(timeout: 5))
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: gone, object: grid)], timeout: 5), .completed)
-        XCTAssertEqual(app.buttons["queue"].value as? String, queue)
+        XCTAssertEqual(app.buttons["gallery-tools"].value as? String, queue)
     }
 
     @MainActor
@@ -1755,7 +2364,7 @@ final class GalleryFlowTests: XCTestCase {
         let back = app.buttons["edit-back"]
         let cropRatio = app.buttons["crop-ratio"]
         let grid = app.scrollViews["photo-grid"]
-        let queue = app.buttons["queue"]
+        let queue = app.buttons["gallery-tools"]
         XCTAssertTrue(back.waitForExistence(timeout: 5) && back.isEnabled && back.isHittable)
         XCTAssertGreaterThanOrEqual(back.frame.width, 44)
         XCTAssertGreaterThanOrEqual(back.frame.height, 44)
@@ -1763,7 +2372,7 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertFalse(app.buttons["open-grid"].exists, "Gallery is unavailable while a crop draft owns Review")
         cropRatio.tap()
         back.tap()
-        XCTAssertTrue(app.buttons["Back to gallery"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["open-grid"].waitForExistence(timeout: 5))
         XCTAssertFalse(cropRatio.exists)
         XCTAssertFalse(grid.exists, "The first Back cancels the draft without navigating")
         XCTAssertEqual(try currentSyntheticMedia(in: app), identity)
@@ -1771,15 +2380,14 @@ final class GalleryFlowTests: XCTestCase {
         XCTAssertFalse(app.descendants(matching: .any)["media-copy-saved"].exists)
         retainScreenshot(app, as: "Photo crop Back returns to same media")
 
-        app.buttons["Back to gallery"].tap()
-        XCTAssertTrue(grid.waitForExistence(timeout: 5), "The second ordinary Back goes to Gallery")
+        app.buttons["open-grid"].tap()
+        XCTAssertTrue(grid.waitForExistence(timeout: 5), "The second ordinary Library reselect goes to the same grid")
         let video = grid.descendants(matching: .any).matching(identifier: "grid-item")
             .matching(NSPredicate(format: "label BEGINSWITH %@", "Video,")).firstMatch
         XCTAssertTrue(video.waitForExistence(timeout: 5))
         video.tap()
         let videoIdentity = try currentSyntheticMedia(in: app)
-        let crop = app.buttons["crop"]
-        crop.tap()
+        tapTool(app, "crop")
         let mode = app.buttons["video-crop-ratio-mode"]
         let ratio = app.buttons["video-copy-ratio"]
         waitUntilEnabled(mode)
@@ -1787,12 +2395,12 @@ final class GalleryFlowTests: XCTestCase {
         mode.tap()
         ratio.tap()
         back.tap()
-        XCTAssertTrue(app.buttons["Back to gallery"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["open-grid"].waitForExistence(timeout: 5))
         XCTAssertFalse(mode.exists)
         XCTAssertFalse(grid.exists)
         XCTAssertEqual(try currentSyntheticMedia(in: app), videoIdentity)
 
-        crop.tap()
+        tapTool(app, "crop")
         waitUntilEnabled(mode)
         waitUntilEnabled(ratio)
         mode.tap()
@@ -1810,7 +2418,7 @@ final class GalleryFlowTests: XCTestCase {
         waitUntilEnabled(back)
         XCTAssertTrue(mode.exists, "Stop preserves the draft until explicit Cancel or Back")
         back.tap()
-        XCTAssertTrue(app.buttons["Back to gallery"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["open-grid"].waitForExistence(timeout: 5))
         XCTAssertFalse(mode.exists)
         XCTAssertEqual(try currentSyntheticMedia(in: app), videoIdentity)
         XCTAssertEqual(queue.value as? String, queueCount)
@@ -1827,11 +2435,9 @@ final class GalleryFlowTests: XCTestCase {
         app.launch()
         let initialValue = openReviewForComparisonFollowup(app)
         let initialCount = try XCTUnwrap(initialValue.flatMap(Int.init))
-        let queue = app.buttons["queue"]
-        // The workflow validates all 13 action gestures in this exact order:
-        // tap tap / cancel / tap tap / drag / drag / tap tap / drag / tap / drag / cancel.
-        // Identity checks must open AND close the information panel, so neither
-        // debug receipt counts nor duplicate direct callbacks can be hidden.
+        let queue = app.buttons["gallery-tools"]
+        // Only actual sliding traffic and bulk controls emit action-slide receipts.
+        // Native Menu actions use real Buttons and never synthesize gesture receipts.
         @MainActor
         func identityForActionReceipt() throws -> [String] {
             let panel = app.descendants(matching: .any)["media-details-panel"].firstMatch
@@ -1839,62 +2445,65 @@ final class GalleryFlowTests: XCTestCase {
             return try currentSyntheticMedia(in: app)
         }
         let original = try identityForActionReceipt()
+        let originalPosition = assertReviewHeader(app).0
+
         let stage = app.descendants(matching: .any)["review-canvas"]
         XCTAssertTrue(stage.waitForExistence(timeout: 5))
 
-        let delete = app.buttons["delete"], undo = app.buttons["undo"]
-        let rate = app.buttons["rate"], keep = app.buttons["keep"]
-        for button in [delete, undo, rate, keep] {
-            XCTAssertTrue(button.exists)
-            XCTAssertGreaterThanOrEqual(button.frame.width, 44, button.identifier)
-            XCTAssertGreaterThanOrEqual(button.frame.height, 44, button.identifier)
-        }
+        let undo = app.buttons["undo"]
+        let navigation = app.descendants(matching: .any)["gallery-navigation-dock"]
+        let tools = app.buttons["gallery-tools"]
+        XCTAssertTrue(navigation.exists && tools.exists)
+        XCTAssertFalse(app.buttons["delete"].exists || app.buttons["keep"].exists)
+        XCTAssertEqual(navigation.frame.height, tools.frame.height, accuracy: 2)
+        XCTAssertEqual(navigation.frame.midY, tools.frame.midY, accuracy: 2)
+        XCTAssertFalse(navigation.frame.intersects(tools.frame))
         let center = CGVector(dx: 0.5, dy: 0.5)
         let initialFrame = stage.frame
-        let outside = stage.coordinate(withNormalizedOffset: center)
-        // The touch starts on a real enabled action. Releasing in the canvas
-        // must not invoke that action or the nearest dock edge.
-        delete.coordinate(withNormalizedOffset: center).press(forDuration: 0.25, thenDragTo: outside)
+        let outside = stage.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.12))
+        let panel = app.descendants(matching: .any)["media-details-panel"].firstMatch
+        let close = app.buttons["media-details-close"], more = app.buttons["media-details-more"]
+        openInformation(app)
+        XCTAssertTrue(panel.waitForExistence(timeout: 5) && close.isHittable && more.isHittable)
+        close.coordinate(withNormalizedOffset: center).press(forDuration: 0.25, thenDragTo: outside)
+        XCTAssertTrue(panel.exists && more.exists, "Outside release cancels contextual action without closing or expanding")
         XCTAssertEqual(queue.value as? String, initialValue)
-        XCTAssertFalse(app.sliders["rating"].exists)
         XCTAssertEqual(stage.frame, initialFrame)
-        XCTAssertEqual(try identityForActionReceipt(), original)
-
-        // Drag through an adjacent action and commit only the release target.
-        // This queues a disposable fixture locally; no Photos deletion request.
-        rate.coordinate(withNormalizedOffset: center).press(forDuration: 0.25,
-            thenDragTo: delete.coordinate(withNormalizedOffset: center))
+        close.coordinate(withNormalizedOffset: center).press(forDuration: 0.25,
+            thenDragTo: more.coordinate(withNormalizedOffset: center))
+        XCTAssertTrue(app.scrollViews["media-details"].waitForExistence(timeout: 5), "Close-origin to More commits only expansion")
+        let less = app.buttons["media-details-less"]
+        XCTAssertTrue(less.waitForExistence(timeout: 5) && close.isHittable)
+        less.coordinate(withNormalizedOffset: center).press(forDuration: 0.25,
+            thenDragTo: close.coordinate(withNormalizedOffset: center))
+        XCTAssertFalse(panel.exists, "Less-origin to Close dispatches exactly the release target")
+        XCTAssertEqual(queue.value as? String, initialValue)
+        swipeDecision(app, keep: false)
         let queued = NSPredicate { _, _ in (queue.value as? String).flatMap(Int.init) == initialCount + 1 }
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: queued, object: queue)], timeout: 10), .completed)
-        XCTAssertFalse(app.sliders["rating"].exists, "Holding Favourite must not open it before releasing on Delete")
-        waitUntilEnabled(undo)
-        keep.coordinate(withNormalizedOffset: center).press(forDuration: 0.25,
-            thenDragTo: undo.coordinate(withNormalizedOffset: center))
+        XCTAssertTrue(undo.waitForExistence(timeout: 5) && undo.isEnabled && undo.isHittable)
+        XCTAssertEqual(undo.frame.height, tools.frame.height, accuracy: 2)
+        XCTAssertEqual(undo.frame.width, undo.frame.height, accuracy: 2)
+        XCTAssertEqual(undo.frame.midY, tools.frame.midY, accuracy: 2)
+        XCTAssertFalse(undo.frame.intersects(tools.frame))
+        undo.tap()
         let restored = NSPredicate { _, _ in queue.value as? String == initialValue }
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: restored, object: queue)], timeout: 10), .completed)
-        XCTAssertEqual(try currentSyntheticMedia(in: app), original, "Return must restore the exact queued item, not Keep the current one")
+        XCTAssertEqual(try currentSyntheticMedia(in: app), original, "Return restores the exact queued item")
+        XCTAssertEqual(assertReviewHeader(app).0, originalPosition, "Return restores canonical header position with the exact asset")
 
-        // Existing header actions also use the shared release policy. Start on
-        // one harmless modal action and release on a different one.
-        let settings = app.buttons["gallery-settings"], history = app.buttons["gallery-history"]
-        for button in [settings, history] {
-            XCTAssertTrue(button.exists && button.isEnabled && button.isHittable)
-            XCTAssertGreaterThanOrEqual(button.frame.width, 44)
-            XCTAssertGreaterThanOrEqual(button.frame.height, 44)
-        }
-        settings.coordinate(withNormalizedOffset: center).press(forDuration: 0.25,
-            thenDragTo: history.coordinate(withNormalizedOffset: center))
+
+        // Harmless native menu actions: actual selected row opens its own destination.
+        tapTool(app, "gallery-history")
         let historyBar = app.navigationBars["Review history"]
         XCTAssertTrue(historyBar.waitForExistence(timeout: 8))
         XCTAssertFalse(app.navigationBars["Settings"].exists)
         historyBar.buttons["Done"].tap()
         XCTAssertTrue(stage.waitForExistence(timeout: 5))
-
         app.buttons["open-grid"].tap()
         let grid = app.scrollViews["photo-grid"]
         XCTAssertTrue(grid.waitForExistence(timeout: 8))
-        history.coordinate(withNormalizedOffset: center).press(forDuration: 0.25,
-            thenDragTo: settings.coordinate(withNormalizedOffset: center))
+        tapTool(app, "gallery-settings")
         let settingsBar = app.navigationBars["Settings"]
         XCTAssertTrue(settingsBar.waitForExistence(timeout: 8))
         XCTAssertFalse(historyBar.exists)
@@ -1903,21 +2512,35 @@ final class GalleryFlowTests: XCTestCase {
         let select = app.buttons["Select"]
         XCTAssertTrue(select.waitForExistence(timeout: 5) && select.isHittable)
         select.tap()
-        let selected = app.descendants(matching: .any)["gallery-selection-count"].firstMatch
+        let selected = app.buttons["show-selected"]
         XCTAssertTrue(selected.waitForExistence(timeout: 5))
-        XCTAssertEqual(selected.label, "0 selected")
-        let bulkDelete = app.buttons["bulk-delete"], bulkKeep = app.buttons["bulk-keep"]
+        assertBulkDock(app, primaryID: "bulk-delete", count: "0 selected")
+        let bulkDelete = app.buttons["bulk-delete"], showSelected = app.buttons["show-selected"]
         XCTAssertTrue(bulkDelete.exists && !bulkDelete.isEnabled)
-        XCTAssertTrue(bulkKeep.exists && !bulkKeep.isEnabled)
-        // The group itself still receives a touch but both slots are disabled;
-        // it must not submit an empty selection or dismiss selection mode.
-        bulkKeep.coordinate(withNormalizedOffset: center).press(forDuration: 0.25,
-            thenDragTo: bulkDelete.coordinate(withNormalizedOffset: center))
-        XCTAssertEqual(selected.label, "0 selected")
+        XCTAssertTrue(showSelected.exists && !showSelected.isEnabled)
+        let selectionTools = app.buttons["gallery-tools"]
+        XCTAssertTrue(selectionTools.exists && selectionTools.isEnabled,
+                      "Empty selection must still expose the Exit action")
+        XCTAssertEqual(selected.value as? String, "0 selected")
         XCTAssertTrue(grid.exists)
-        app.buttons["Cancel"].tap()
+        let crop = toolsItem(app, "bulk-crop")
+        XCTAssertFalse(crop.isEnabled, "Empty selection cannot dispatch bulk crop")
+        let exit = openToolRow(app, "bulk-exit")
+        XCTAssertTrue(exit.isEnabled && exit.isHittable)
+        exit.tap()
         XCTAssertTrue(select.waitForExistence(timeout: 5))
         XCTAssertEqual(queue.value as? String, initialValue)
+        app.buttons["Back to review"].tap()
+        XCTAssertTrue(stage.waitForExistence(timeout: 5))
+        openInformation(app)
+        XCTAssertTrue(panel.waitForExistence(timeout: 5) && close.isHittable)
+        close.coordinate(withNormalizedOffset: center).press(forDuration: 0.25,
+            thenDragTo: stage.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.12)))
+        XCTAssertTrue(panel.exists, "Second real contextual cancel must not dispatch Close")
+        close.tap()
+        XCTAssertFalse(panel.exists)
+        XCTAssertEqual(queue.value as? String, initialValue)
+        XCTAssertEqual(stage.frame, initialFrame)
         retainScreenshot(app, as: "Shared action release: review and gallery restored")
     }
 }

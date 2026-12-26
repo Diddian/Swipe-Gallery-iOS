@@ -40,6 +40,60 @@ struct ReviewTouchRun {
     }
 }
 
+/// A fit-view downward dismissal and horizontal decision are mutually exclusive
+/// for the lifetime of a single pan. Once locked, reversing across the other
+/// axis can cancel the gesture, but can never publish that other action.
+enum ReviewLibraryDismissEvent {
+    case changed(translation: CGSize, progress: CGFloat)
+    case cancelled
+    case committed
+}
+
+struct ReviewLibraryDismissSession {
+    enum Axis: Equatable { case undecided, horizontal, downward, blocked }
+    private(set) var axis: Axis = .undecided
+    private(set) var published = false
+
+    mutating func classify(_ travel: CGSize, eligible: Bool) -> Axis {
+        guard axis == .undecided, travel.width.isFinite, travel.height.isFinite,
+              max(abs(travel.width), abs(travel.height)) >= 12 else { return axis }
+        if abs(travel.width) > abs(travel.height) * 1.3 { axis = .horizontal }
+        else if abs(travel.height) > abs(travel.width) * 1.25 {
+            axis = travel.height > 0 && eligible ? .downward : .blocked
+        }
+        return axis
+    }
+
+    static func commitDistance(height: CGFloat) -> CGFloat { min(140, max(80, height * 0.18)) }
+
+    mutating func changed(_ travel: CGSize, height: CGFloat) -> ReviewLibraryDismissEvent? {
+        guard axis == .downward, travel.width.isFinite, travel.height.isFinite, height.isFinite, height > 0 else { return nil }
+        published = true
+        // The parent receives window-space travel even while its card is
+        // transformed. A reversal returns to fit without switching action.
+        let y = max(0, travel.height)
+        let x = min(y * 0.45, max(-y * 0.45, travel.width))
+        return .changed(translation: CGSize(width: x, height: y), progress: min(1, y / max(1, height * 0.65)))
+    }
+
+    func shouldCommit(_ travel: CGSize, prediction: CGSize, height: CGFloat) -> Bool {
+        guard axis == .downward, height.isFinite, height > 0,
+              travel.width.isFinite, travel.height.isFinite, prediction.width.isFinite, prediction.height.isFinite,
+              travel.height > abs(travel.width) * 1.15 else { return false }
+        let settle = Self.commitDistance(height: height)
+        if travel.height >= settle { return true }
+        return travel.height >= 40 && prediction.height > abs(prediction.width) * 1.15
+            && prediction.height >= settle + 20 && prediction.height - travel.height >= 28
+    }
+
+    mutating func cancel() -> Bool {
+        let wasPublished = published
+        axis = .blocked; published = false
+        return wasPublished
+    }
+    mutating func finish() { axis = .blocked; published = false }
+}
+
 /// A two-contact gesture owns viewing zoom only. Cancellation, changed
 /// context, and additional contacts cannot revive the same gesture.
 struct ReviewPinchSession {
@@ -121,6 +175,8 @@ struct ReviewStageGesture: UIViewRepresentable {
     let decisionAvailable: Bool
     let contextID: String
     let metadataAvailable: Bool
+    let libraryDismissAvailable: Bool
+    let libraryDismiss: (ReviewLibraryDismissEvent) -> Void
     let tap: (CGPoint) -> Void
     let hold: () -> Void
     let pinch: (CGFloat, CGPoint) -> Void
@@ -168,6 +224,8 @@ struct ReviewStageGesture: UIViewRepresentable {
         private var pinchSession = ReviewPinchSession()
         private var priorPan = CGPoint.zero
         private var panStartedZoomed = false
+        private var libraryReadyAtStart = false
+        private var dismissSession = ReviewLibraryDismissSession()
 
         init(_ parent: ReviewStageGesture) { self.parent = parent }
 
@@ -175,12 +233,21 @@ struct ReviewStageGesture: UIViewRepresentable {
             if next.contextID != parent.contextID || next.disabled {
                 pinchSession.invalidate()
             }
+            if dismissSession.axis == .downward && (next.contextID != parent.contextID || next.disabled || next.zoomed || !next.libraryDismissAvailable) {
+                if dismissSession.cancel() {
+                    let previous = parent.libraryDismiss
+                    // updateUIView itself is not a user event. Let the old
+                    // parent invalidate only its captured presentation.
+                    Task { @MainActor in previous(.cancelled) }
+                }
+            }
             parent = next
         }
 
         func onTouchStart(_ existing: Int, _ joined: Int) {
+            if existing == 0 { libraryReadyAtStart = parent.libraryDismissAvailable }
             run.begin(activeContacts: existing, newContacts: joined, reviewReady: parent.decisionAvailable)
-            if run.pinched { parent.reviewDrag(.zero) }
+            if run.pinched { parent.reviewDrag(.zero); cancelLibraryDismiss() }
             if run.maximumContacts > 2 { pinchSession.invalidate() }
         }
 
@@ -193,6 +260,7 @@ struct ReviewStageGesture: UIViewRepresentable {
             guard recognizer.state == .began, !parent.disabled,
                   recognizer.numberOfTouches == 1, parent.metadataAvailable, run.reviewReadyAtStart, run.claimMetadataHold() else { return }
             parent.reviewDrag(.zero)
+            cancelLibraryDismiss()
             parent.hold()
             #if DEBUG && targetEnvironment(simulator)
             if ProcessInfo.processInfo.environment["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] == "1" {
@@ -213,6 +281,7 @@ struct ReviewStageGesture: UIViewRepresentable {
             case .began, .changed, .ended:
                 run.cancelReviewActions()
                 parent.reviewDrag(.zero)
+                cancelLibraryDismiss()
                 if run.maximumContacts > 2 { pinchSession.invalidate() }
                 if let factor = pinchSession.factor(recognizer.scale) {
                     parent.pinch(factor, recognizer.location(in: recognizer.view))
@@ -229,41 +298,68 @@ struct ReviewStageGesture: UIViewRepresentable {
             case .cancelled, .failed:
                 pinchSession.invalidate()
                 parent.reviewDrag(.zero)
+                cancelLibraryDismiss()
             default: break
             }
         }
 
+        private func cancelLibraryDismiss() {
+            if dismissSession.cancel() { parent.libraryDismiss(.cancelled) }
+        }
+
         @objc func didPan(_ recognizer: UIPanGestureRecognizer) {
-            let translation = recognizer.translation(in: recognizer.view)
+            // UIKit's local coordinates change when the parent photo follows
+            // the finger. Use the fixed window coordinate space throughout.
+            let translation = recognizer.translation(in: recognizer.view?.window)
             if recognizer.state == .began {
                 priorPan = .zero
                 panStartedZoomed = parent.zoomed
+                dismissSession = ReviewLibraryDismissSession()
             }
             defer { priorPan = translation }
             guard !parent.disabled, !run.pinched, !run.metadataHoldClaimed, recognizer.numberOfTouches <= 1 else {
                 parent.reviewDrag(.zero)
+                cancelLibraryDismiss()
                 return
             }
             let dragged = CGSize(width: translation.x, height: translation.y)
+            let height = recognizer.view?.window?.bounds.height ?? recognizer.view?.bounds.height ?? 0
             switch recognizer.state {
             case .began, .changed:
                 if panStartedZoomed {
                     parent.pan(CGSize(width: translation.x - priorPan.x, height: translation.y - priorPan.y))
-                } else if run.reviewReadyAtStart, parent.decisionAvailable,
-                          run.acceptsSingleFingerAction(zoomed: parent.zoomed) {
-                    parent.reviewDrag(dragged)
+                } else if run.acceptsSingleFingerAction(zoomed: parent.zoomed) {
+                    let axis = dismissSession.classify(dragged, eligible: libraryReadyAtStart && parent.libraryDismissAvailable)
+                    if axis == .downward, let change = dismissSession.changed(dragged, height: height) {
+                        parent.reviewDrag(.zero)
+                        parent.libraryDismiss(change)
+                    } else if axis == .horizontal, run.reviewReadyAtStart, parent.decisionAvailable {
+                        parent.reviewDrag(dragged)
+                    }
                 }
             case .ended:
-                if !panStartedZoomed, run.reviewReadyAtStart, parent.decisionAvailable,
-                   run.acceptsSingleFingerAction(zoomed: parent.zoomed) {
-                    let velocity = recognizer.velocity(in: recognizer.view)
+                if !panStartedZoomed, run.acceptsSingleFingerAction(zoomed: parent.zoomed) {
+                    let velocity = recognizer.velocity(in: recognizer.view?.window)
                     let prediction = CGSize(width: dragged.width + velocity.x * 0.16,
                                             height: dragged.height + velocity.y * 0.16)
-                    parent.reviewEnd(dragged, prediction)
-                }
+                    let axis = dismissSession.classify(dragged, eligible: libraryReadyAtStart && parent.libraryDismissAvailable)
+                    if axis == .downward, libraryReadyAtStart, parent.libraryDismissAvailable,
+                       dismissSession.shouldCommit(dragged, prediction: prediction, height: height) {
+                        dismissSession.finish()
+                        parent.libraryDismiss(.committed)
+                        #if DEBUG && targetEnvironment(simulator)
+                        if ProcessInfo.processInfo.environment["SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS"] == "1" {
+                            GalleryDiagnostics.record("review.library-dismiss.committed")
+                        }
+                        #endif
+                    } else if axis == .horizontal, run.reviewReadyAtStart, parent.decisionAvailable {
+                        parent.reviewEnd(dragged, prediction)
+                    } else { cancelLibraryDismiss() }
+                } else { cancelLibraryDismiss() }
                 parent.reviewDrag(.zero)
             case .cancelled, .failed:
                 parent.reviewDrag(.zero)
+                cancelLibraryDismiss()
             default: break
             }
         }

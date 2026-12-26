@@ -9,15 +9,15 @@ rail=card.partition("private var toolRail")[2].partition("private func playbackB
 duration=grid.partition("Text(Duration.seconds")[2].partition(".overlay(alignment: .topTrailing)")[0]
 checks={
     "review undo has a Return label": 'title: "Return", identifier: "undo",' in app,
-    "Back still occupies a circular header control": 'label: "Back to gallery", action: openGrid)\n                    .galleryGlass(in: Circle()' in app,
+    "Library reselect retains the existing grid return": 'else if route == .card { openGrid() }' in app and 'GalleryRouteDock(selected:' in app,
     "Crop and Rotate are icon-only accessible shared glass actions": 'title: "Crop", identifier: "crop"' in rail and 'title: "Rotate", identifier: "transform-media-copy"' in rail and rail.count("iconOnly: true") >= 4 and "GalleryControlGroup" in rail and "GallerySlidingActions(items: toolItems" in rail and ".accessibilityLabel(Text(item.accessibilityTitle ?? item.title))" in shared and "if !item.iconOnly" in shared,
-    "crop and rotate are right-aligned in the rail above the unchanged dock": "Spacer(minLength: 0)" in rail and ".padding(.horizontal, 16)" in rail and "            toolRail" in card and "                card(for: asset)" in app and "                footer" in app,
+    "crop and rotate share ordinary menu and direct editing rail": "Spacer(minLength: 0)" in rail and ".padding(.horizontal, 16)" in rail and 'if reviewChrome == nil || editing { toolRail' in card and 'reviewChrome(toolItems)' in card and 'reviewSurfaceChrome(for: asset, mediaTools: tools)' in app and 'surfaceChrome(for: asset, mediaTools: mediaTools, bottomSafeArea: 0)' in app,
     "the tool slot keeps its height during edit": "minWidth: 44, maxWidth: compact ? 44 : .infinity, minHeight: compact ? 44" in shared
         and 'identifier: "crop-template"' in rail and 'identifier: "rotate-crop"' in rail
         and ".opacity(transformEdit == nil || onCycleVideoTemplate != nil ? 1 : 0)" in rail and ".accessibilityHidden(transformEdit != nil && onCycleVideoTemplate == nil)" in rail,
     "flat, zero-gutter photo tiles": "GridItem(.flexible(minimum: 1), spacing: 0)" in grid and "LazyVGrid(columns: columns, spacing: 0)" in grid and ".strokeBorder(" not in grid and ".clipShape(RoundedRectangle" not in grid and "            .padding(5)" not in grid,
     "video duration is readable without a badge outline": bool(duration) and ".galleryPlate(" not in duration and "LinearGradient(" in duration,
-    "photo selection remains visible and accessible": 'selected ? "checkmark.circle.fill" : "circle"' in grid and ".isSelected" in grid and 'Text("Toggle selection")' in grid,
+    "photo selection remains visible and accessible": 'Image(systemName: "checkmark")' in grid and ".isSelected" in grid and 'Text("Toggle selection")' in grid,
 }
 for name, passes in checks.items():
     if not passes: print("FAIL:",name)

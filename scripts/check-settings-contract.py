@@ -16,11 +16,21 @@ demo = (root / "SwipeGallery/DemoGallery.swift").read_text()
 sandbox = demo.partition("final class DemoSession")[2]
 history_pos = app.find('title: "Review history", identifier: "gallery-history"')
 gear_pos = app.find('title: "Settings", identifier: "gallery-settings"')
-grid_pos = card.find('title: "Open gallery grid", identifier: "open-grid"')
+header_actions = app.partition("private func headerActions(gallery:")[2].partition("private func beginLibrarySelection")[0]
+navigation = app.partition("private func navigationDock(")[2].partition("private func surfaceChrome")[0]
+surface = app.partition("private func surfaceChrome")[2].partition("private var showingBestShot")[0]
 checks = {
-    "gear follows History; Gallery moved to media tool rail": 0 <= history_pos < gear_pos and grid_pos >= 0 and 'identifier: "open-grid"' not in app,
+    "gear follows History; Library has one persistent route owner": 0 <= history_pos < gear_pos and
+        'item("Library", symbol:' in ui and 'identifier: "open-grid", index: 1' in ui and
+        "GalleryRouteDock(selected:" in navigation and "libraryUnderlay || route == .grid || route == .card ? 1 : 0" in navigation and navigation.count("GalleryRouteDock(selected:") == 1 and 'else if route != .grid, store.canRead { openGrid() }' in navigation and
+        'identifier: "open-grid"' not in card and 'mediaTools.filter { $0.identifier != "open-grid" }' in surface,
     "Settings available without Photos gate": "if route == .settings {" in app and
-        'identifier: "gallery-settings"' in app and 'GallerySlidingActions(items: headerActions(gallery: false)' in app and 'if !keptOnly {' in app,
+        'title: "Settings", identifier: "gallery-settings", iconOnly: true) { sheet = .settings }' in header_actions and
+        'result.append(.init(symbol: "gearshape", title: "Settings"' in header_actions and
+        'GalleryToolsMenu(items: menu' in surface and
+        'else if usesSurfaceChrome && route != .grid && displayedAsset == nil' in app and
+        'surfaceChrome(bottomSafeArea: insets.bottom + 5).transition(dockTransition)' in app and
+        '.disabled(store.working || headerEditing || mediaCopyJob.isActive)' in surface,
     "native Settings retains actual comparison preference; swipe guide is only in Demo":
         "NavigationStack {" in settings and "Form {" in settings and
         'Toggle("Open comparison after selecting two photos"' in settings and
@@ -30,8 +40,8 @@ checks = {
         'LabeledContent("Maintainer", value: "@Diddian")' in settings and
         "https://github.com/Diddian/Swipe-Gallery-iOS" in settings and
         "mailto:" not in settings,
-    "single Demo entry only in Settings Advanced":
-        "private var advanced: some View" in settings and
+    "single direct Demo entry in Settings, no Advanced wrapper":
+        "private var advanced: some View" not in settings and "gallery-settings-advanced" not in settings and
         'Label("Demo"' in settings and 'gallery-settings-demo' in settings and
         "Try sample burst" not in history and "Try sample burst" not in empty and "GallerySamplePhotoReview" not in settings,
     "demo uses actual review gesture rules and no live service writer":

@@ -83,6 +83,261 @@ struct SwipeGalleryApp: App {
     }
 }
 
+/// A view-only Library projection. The review deck and durable journal remain
+/// owned by GalleryStore; a filter never changes or deletes a Photos asset.
+enum GalleryLibraryFilter: String, CaseIterable, Identifiable {
+    case all, photos, videos, rated, queued, kept
+    var id: String { rawValue }
+    var title: String {
+        switch self {
+        case .all: "All Items"
+        case .photos: "Photos"
+        case .videos: "Videos"
+        case .rated: "Rated"
+        case .queued: "Queued"
+        case .kept: "Kept"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .all: "square.grid.3x3"
+        case .photos: "photo"
+        case .videos: "film"
+        case .rated: "star"
+        case .queued: "trash"
+        case .kept: "checkmark.circle"
+        }
+    }
+    var usesDecisions: Bool { self == .rated || self == .queued || self == .kept }
+    func includes(_ asset: GalleryMediaSource, ledger: ReviewLedger) -> Bool {
+        switch self {
+        case .all: true
+        case .photos: asset.mediaType == .image
+        case .videos: asset.mediaType == .video
+        case .rated: ledger.ratings[asset.localIdentifier, default: 0] > 0
+        case .queued: ledger.decisions[asset.localIdentifier] == .queued
+        case .kept: ledger.decisions[asset.localIdentifier] == .kept
+        }
+    }
+}
+
+/// The top-right filter is a real native Menu, not a decorative button.
+/// A single reusable visual transaction for the mounted Library and its
+/// singular media layer. Geometry always uses the same asset's actual cell.
+struct GalleryReviewLayerState {
+    enum Phase: Equatable { case settled, opening, dragging, closing }
+    var phase = Phase.settled
+    var fingerprint: String?
+    var target: CGRect?
+    var previousAnchor: String?
+    var progress: CGFloat = 0
+    var translation: CGSize = .zero
+    var ticket = UUID()
+    var chromeOpacity: Double { Double(max(0, 1 - progress * 2.5)) }
+    mutating func begin(_ phase: Phase, fingerprint: String, target: CGRect?, previousAnchor: String?) {
+        self.phase = phase; self.fingerprint = fingerprint; self.target = target
+        self.previousAnchor = previousAnchor; progress = phase == .opening ? 1 : 0
+        translation = .zero; ticket = UUID()
+    }
+    mutating func track(translation: CGSize, progress: CGFloat) {
+        self.translation = translation; self.progress = min(0.72, max(0, progress * 0.72))
+    }
+    mutating func finish() { phase = .closing; progress = 1; translation = .zero }
+    mutating func reset() { self = .init() }
+}
+
+struct GalleryReviewLayerGeometry {
+    let viewport: CGRect
+    let target: CGRect?
+    let progress: CGFloat
+    let translation: CGSize
+    let reduceMotion: Bool
+    var resolvedTarget: CGRect {
+        guard let target, !target.isEmpty, target.width.isFinite, target.height.isFinite, target.origin.x.isFinite, target.origin.y.isFinite else {
+            return CGRect(x: viewport.midX - 36, y: viewport.maxY - 110, width: 72, height: 72)
+        }
+        return target
+    }
+    var finalScale: CGFloat {
+        guard viewport.width > 0, viewport.height > 0 else { return 1 }
+        return min(1, max(resolvedTarget.width / viewport.width, resolvedTarget.height / viewport.height))
+    }
+    var scale: CGFloat { reduceMotion ? 1 : 1 + (finalScale - 1) * progress }
+    var offset: CGSize {
+        guard !reduceMotion else { return .zero }
+        return CGSize(width: (resolvedTarget.midX - viewport.midX) * progress + translation.width * (1 - progress) * 0.55,
+                      height: (resolvedTarget.midY - viewport.midY) * progress + translation.height * (1 - progress) * 0.55)
+    }
+    var aperture: CGSize {
+        guard !reduceMotion, finalScale > 0 else { return viewport.size }
+        return CGSize(width: viewport.width + (resolvedTarget.width / finalScale - viewport.width) * progress,
+                      height: viewport.height + (resolvedTarget.height / finalScale - viewport.height) * progress)
+    }
+}
+
+private struct GalleryLayerAperture: Shape {
+    var width: CGFloat
+    var height: CGFloat
+    var expansion: CGFloat
+    var corner: CGFloat
+    var animatableData: AnimatablePair<AnimatablePair<CGFloat, CGFloat>, AnimatablePair<CGFloat, CGFloat>> {
+        get { .init(.init(width, height), .init(expansion, corner)) }
+        set { width = newValue.first.first; height = newValue.first.second; expansion = newValue.second.first; corner = newValue.second.second }
+    }
+    func path(in rect: CGRect) -> Path {
+        let w = width + expansion, h = height + expansion
+        return Path(roundedRect: CGRect(x: rect.midX - w / 2, y: rect.midY - h / 2, width: w, height: h), cornerRadius: corner)
+    }
+}
+
+struct GalleryReviewMediaLayer<Content: View>: View {
+    let state: GalleryReviewLayerState
+    let reduceMotion: Bool
+    @ViewBuilder let content: () -> Content
+    var body: some View {
+        GeometryReader { area in
+            let geometry = GalleryReviewLayerGeometry(viewport: area.frame(in: .global), target: state.target,
+                                                      progress: state.progress, translation: state.translation, reduceMotion: reduceMotion)
+            content()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .clipShape(GalleryLayerAperture(width: geometry.aperture.width, height: geometry.aperture.height,
+                                               expansion: (area.safeAreaInsets.top + area.safeAreaInsets.bottom + 12) * (reduceMotion ? 1 : 1-state.progress), corner: state.progress * 5))
+                .scaleEffect(geometry.scale)
+                .offset(geometry.offset)
+                .opacity(reduceMotion ? (1 - Double(state.progress)) : max(0, 1 - Double(max(0, state.progress - 0.88) / 0.12)))
+        }
+    }
+}
+
+/// The material begins at physical y=0, including the status area, and
+/// resolves past the text. Frame the material BEFORE masking its true tail.
+struct GalleryHeaderMaterial: View {
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    var darkening: Double = 0.06
+    var tail: CGFloat = 42
+    var body: some View {
+        GeometryReader { proxy in
+            let height = max(1, proxy.size.height + tail)
+            let solidUntil = max(0, min(0.90, (proxy.size.height - 2) / height))
+            Group {
+                if reduceTransparency { Rectangle().fill(GalleryTheme.canvas) }
+                else { Rectangle().fill(.ultraThinMaterial).overlay(Color.black.opacity(darkening)) }
+            }
+            .frame(width: proxy.size.width, height: height)
+            .mask(LinearGradient(stops: [
+                .init(color: .black, location: 0),
+                .init(color: .black, location: solidUntil),
+                .init(color: .clear, location: 1)
+            ], startPoint: .top, endPoint: .bottom))
+        }
+        .allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
+/// Selection starts a mode, not a mutation. The actual command is enabled
+/// only for the committed selected IDs; both X and Exit share one cancel owner.
+enum GalleryBulkIntent: String {
+    case queue = "bulk-delete", crop = "bulk-crop", rotate = "bulk-rotate", rate = "bulk-rate"
+}
+
+struct GalleryLibraryFilterMenu: View {
+    let selected: GalleryLibraryFilter
+    let select: (GalleryLibraryFilter) -> Void
+    var body: some View {
+        Menu {
+            ForEach(GalleryLibraryFilter.allCases) { filter in
+                Button { select(filter) } label: {
+                    Label(filter.title, systemImage: filter == selected ? "checkmark" : filter.symbol)
+                }.accessibilityIdentifier("gallery-filter-\(filter.rawValue)")
+            }
+        } label: {
+            Image(systemName: "line.3.horizontal.decrease")
+                .font(.body.weight(.medium)).frame(width: 44, height: 44)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        .menuOrder(.fixed)
+        .fixedSize(horizontal: true, vertical: true)
+        .galleryGlass(in: Circle(), interactive: true)
+        .accessibilityLabel("Filter library")
+        .accessibilityValue(selected.title)
+        .accessibilityIdentifier("gallery-filter")
+    }
+}
+
+/// Scroll sampling is not a published view state. Only the changing title
+/// opacity is rendered; resting/fully-faded scroll samples do not rebuild the grid.
+final class GalleryLibraryHeaderMotion: ObservableObject {
+    private var previous: CGFloat?
+    func reset() { previous = nil }
+    func nextOpacity(offset: CGFloat, current: Double) -> Double? {
+        defer { previous = offset }
+        guard let previous, offset.isFinite else { return nil }
+        let delta = offset - previous
+        guard abs(delta) < 120 else { return nil }
+        let next = max(0, min(1, current - Double(delta / 48)))
+        return abs(next - current) > 0.005 ? next : nil
+    }
+}
+
+/// Photos-like selection mode: exact selected-ID view, actual batch actions,
+/// and a queue command. It never directly deletes an original.
+struct GalleryLibrarySelectionDock: View {
+    let count: Int
+    let showingSelected: Bool
+    let queueCount: String
+    let primary: GalleryActionItem
+    let actions: [GalleryActionItem]
+    let canShowSelected: Bool
+    let toggle: () -> Void
+    var body: some View {
+        HStack(spacing: 10) {
+            Button {
+                guard primary.enabled else { return }
+                UISelectionFeedbackGenerator().selectionChanged()
+                primary.action()
+            } label: {
+                Image(systemName: primary.symbol).font(.title3.weight(.semibold))
+                    .foregroundStyle(primary.style.tint)
+                    .frame(width: GalleryDockMetrics.bottomAnchorDiameter, height: GalleryDockMetrics.bottomAnchorDiameter)
+                    .contentShape(Circle())
+            }
+            .buttonStyle(GalleryPressStyle()).galleryGlass(in: Circle(), interactive: true)
+            .disabled(!primary.enabled).opacity(primary.enabled ? 1 : 0.46)
+            .accessibilityLabel(Text(primary.accessibilityTitle ?? primary.title))
+            .accessibilityIdentifier(primary.identifier)
+            Spacer(minLength: 0)
+            Button(action: toggle) {
+                Text(showingSelected ? "Show All (\(count))" : "Show Selected (\(count))")
+                    .font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.70)
+                    .padding(.horizontal, 16).frame(minHeight: GalleryDockMetrics.bottomAnchorDiameter)
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(GalleryPressStyle()).galleryGlass(in: Capsule(), interactive: true)
+            .disabled(count == 0 || !canShowSelected).accessibilityValue("\(count) selected")
+            .accessibilityIdentifier("show-selected")
+            Spacer(minLength: 0)
+            GalleryToolsMenu(items: actions, context: "selected-\(primary.identifier)-\(count)-\(showingSelected)",
+                             accessibilityTitle: "Selection actions", queueCount: queueCount)
+        }.padding(.horizontal, 20).padding(.bottom, GalleryDockMetrics.bottomPhysicalInset)
+            .environment(\.galleryPhotoChrome, true)
+            .accessibilityElement(children: .contain).accessibilityIdentifier("library-selection-dock")
+    }
+}
+
+struct GalleryLibrarySelectionCancel: View {
+    let cancel: () -> Void
+    var body: some View {
+        Button(action: cancel) {
+            Image(systemName: "xmark").font(.body.weight(.medium)).frame(width: 44, height: 44)
+                .galleryGlass(in: Circle(), interactive: true)
+                .contentShape(Circle())
+        }.buttonStyle(GalleryPressStyle()).accessibilityLabel("Cancel selection")
+            .accessibilityIdentifier("cancel-library-selection")
+    }
+}
+
 struct GalleryView: View {
     @StateObject private var store = GalleryStore()
     @StateObject private var mediaCopyJob = ReviewMediaCopyJob()
@@ -100,6 +355,11 @@ struct GalleryView: View {
     @State private var keptPass: KeptReviewPass<PHAsset>?
     @State private var keptResumeID: String?
     @State private var selection: Set<String>?
+    @State private var bulkIntent: GalleryBulkIntent = .queue
+    @State private var carouselWindow = ReviewCarouselWindow<PHAsset>()
+    @State private var carouselScrubInvalidated = false
+    @State private var reviewDockHeight: CGFloat = 81
+
     @State private var selectionPreview = GallerySelectionPreview<String>()
 
     private var displayedSelection: Set<String>? {
@@ -107,10 +367,111 @@ struct GalleryView: View {
         return selectionPreview.selected ?? selection
     }
     private var canSubmitSelection: Bool {
-        route == .grid && !selectionPreview.isActive && !store.working && selection?.isEmpty == false
+        route == .grid && !selectionPreview.isActive && !store.working && !mediaCopyJob.isActive && bulkRotation == nil && selection?.isEmpty == false
     }
     @State private var scrollAnchor: String?
+    @State private var libraryFilter: GalleryLibraryFilter = .all
+    @State private var filteredLibrary: PHFetchResult<PHAsset>?
+    @State private var showingSelectedOnly = false
+    @State private var selectedLibrary: PHFetchResult<PHAsset>?
+    @State private var libraryAnchorBeforeSelection: String?
+    @State private var libraryJumpToken = UUID()
+    @State private var pendingLibraryInfoFingerprint: String?
+    @State private var reviewLayer = GalleryReviewLayerState()
+    @State private var trackedTileFrame: CGRect?
+    @State private var trackedTileIdentity: String?
+    @State private var pendingTileActivation: (String, CGRect)?
+    @State private var reviewLayerTask: Task<Void, Never>?
+    @State private var libraryHeaderOpacity: Double = 1
+    @StateObject private var libraryHeaderMotion = GalleryLibraryHeaderMotion()
+    @State private var libraryHeaderHeight: CGFloat = 88
+    @State private var libraryVisibleDates = ""
+
+    private var activeLibrary: PHFetchResult<PHAsset>? {
+        if showingSelectedOnly && selection != nil { return selectedLibrary }
+        return libraryFilter == .all ? store.library : filteredLibrary
+    }
+    private func refreshSelectedLibrary() {
+        guard showingSelectedOnly, let ids = selection, !ids.isEmpty else { return }
+        selectedLibrary = store.libraryForSelected(ids)
+        selectionPreview.invalidate(); libraryVisibleDates = ""
+        if let source = selectedLibrary, let currentAnchor = scrollAnchor,
+           let asset = store.assets(for: [currentAnchor]).first, source.index(of: asset) == NSNotFound {
+            scrollAnchor = source.count > 0 ? source.object(at: 0).localIdentifier : nil
+        }
+        libraryHeaderMotion.reset()
+    }
+    private func restoreFullSelectionView() {
+        guard showingSelectedOnly else { return }
+        showingSelectedOnly = false; selectedLibrary = nil
+        scrollAnchor = libraryAnchorBeforeSelection; libraryAnchorBeforeSelection = nil
+        libraryVisibleDates = ""; libraryHeaderMotion.reset()
+        if scrollAnchor == nil { libraryJumpToken = UUID() }
+    }
+    private func toggleSelectedLibrary() {
+        guard !store.working, !selectionPreview.isActive, let ids = selection, !ids.isEmpty else { return }
+        if showingSelectedOnly { restoreFullSelectionView() }
+        else {
+            libraryAnchorBeforeSelection = scrollAnchor; showingSelectedOnly = true
+            refreshSelectedLibrary()
+        }
+    }
+    private var selectionDock: some View {
+        let items = bulkItems
+        let primary = items.first(where: { $0.identifier == bulkIntent.rawValue }) ?? items[0]
+        let exit = GalleryActionItem(symbol: "xmark", title: "Exit selection", identifier: "bulk-exit", action: cancelLibrarySelection)
+        return GalleryLibrarySelectionDock(count: displayedSelection?.count ?? 0, showingSelected: showingSelectedOnly,
+                                    queueCount: store.ledger.pending.count.formatted(), primary: primary,
+                                    actions: items.filter { $0.identifier != primary.identifier } + [exit],
+                                    canShowSelected: canSubmitSelection, toggle: toggleSelectedLibrary)
+            .disabled(store.working || bulkRotation != nil)
+    }
+
+    private func cancelLibrarySelection() {
+        guard !store.working, bulkRotation == nil else { return }
+        animate {
+            selectionPreview.invalidate(); selection = nil
+            restoreFullSelectionView(); bulkIntent = .queue
+        }
+    }
+    private var libraryDateCaption: String {
+        if !libraryVisibleDates.isEmpty { return libraryVisibleDates }
+        guard let source = activeLibrary, source.count > 0 else { return "" }
+        let newest = source.object(at: 0).creationDate
+        let oldest = source.object(at: source.count - 1).creationDate
+        guard let first = oldest ?? newest, let last = newest ?? oldest else { return "" }
+        let formatter = DateIntervalFormatter(); formatter.dateStyle = .medium; formatter.timeStyle = .none
+        return formatter.string(from: first, to: last)
+    }
+    private func refreshLibraryProjection(resetAnchor: Bool = false) {
+        guard !demoPresented else { return }
+        selectionPreview.invalidate()
+        filteredLibrary = libraryFilter == .all ? nil : store.libraryForDisplay(libraryFilter)
+        if showingSelectedOnly { refreshSelectedLibrary() }
+        libraryVisibleDates = ""
+        if resetAnchor { scrollAnchor = nil; libraryJumpToken = UUID(); libraryHeaderMotion.reset(); libraryHeaderOpacity = 1 }
+        else if let id = scrollAnchor, let item = store.assets(for: [id]).first,
+                let activeLibrary, activeLibrary.index(of: item) == NSNotFound {
+            scrollAnchor = nil; libraryJumpToken = UUID(); libraryHeaderMotion.reset()
+        }
+    }
+    private func selectLibraryFilter(_ filter: GalleryLibraryFilter) {
+        guard !store.working, selection == nil, !fadePicking, libraryFilter != filter else { return }
+        libraryFilter = filter; refreshLibraryProjection(resetAnchor: true)
+    }
+    private func updateLibraryScroll(_ offset: CGFloat) {
+        if let next = libraryHeaderMotion.nextOpacity(offset: offset, current: libraryHeaderOpacity) {
+            libraryHeaderOpacity = next
+        }
+    }
+    private func jumpLibraryToLatest() {
+        guard route == .grid, selection == nil, !fadePicking, !store.working else { return }
+        libraryHeaderMotion.reset(); libraryHeaderOpacity = 1; libraryJumpToken = UUID()
+    }
     @State private var showBatchRating = false
+    @State private var pendingBulkRotation: [PHAsset] = []
+    @State private var confirmBulkRotation = false
+    @State private var bulkRotation: ReviewBulkRotation<PHAsset>?
     @State private var batch: CropBatch?
     @State private var crop: CropSession?
     @State private var cropInput: CropPreparation?
@@ -158,6 +519,8 @@ struct GalleryView: View {
     @State private var matchedAssetID: String?
     @State private var reviewPresentation = ReviewPresentationReceipt()
     @State private var browseArrival: (fingerprint: String, direction: ReviewBrowseDirection)?
+    @State private var reviewPositionText: String?
+    @State private var reviewRemainingText: Int?
     @Namespace private var mediaMotion
 
     private var displayedAsset: PHAsset? {
@@ -167,6 +530,26 @@ struct GalleryView: View {
         case .card: inspectedAsset
         case .kept: keptPass?.current
         }
+    }
+
+    private func updateReviewPosition() {
+        if route == .kept, let pass = keptPass, pass.current != nil {
+            reviewPositionText = "\((pass.position + 1).formatted()) of \(pass.count.formatted())"
+            reviewRemainingText = max(0, pass.count - pass.position)
+            return
+        }
+        reviewRemainingText = route == .review ? store.reviewRemaining : nil
+        if route == .review {
+            guard let asset = displayedAsset, let progress = store.reviewProgress(for: asset) else { reviewPositionText = nil; return }
+            reviewPositionText = "\(progress.position.formatted()) of \(progress.total.formatted())"
+            return
+        }
+        let source = route == .card ? activeLibrary : store.library
+        guard route != .grid, let asset = displayedAsset, let source, source.count > 0 else { reviewPositionText = nil; return }
+        let index = source.index(of: asset)
+        guard index != NSNotFound else { reviewPositionText = nil; return }
+        let position = route == .card ? source.count - index : index + 1
+        reviewPositionText = "\(position.formatted()) of \(source.count.formatted())"
     }
 
     @AppStorage(ComparisonPreferences.skipConfirmationKey) private var skipFadeConfirmation = false
@@ -222,25 +605,45 @@ struct GalleryView: View {
         !showingBestShot && (route == .grid ? selection != nil : displayedAsset != nil)
     }
 
-    private var showsNavigation: Bool {
-        !showingBestShot && store.canRead && (route == .grid || route == .review)
-    }
+    private var usesSurfaceChrome: Bool { !showingBestShot && !headerEditing && batch == nil }
 
-    private var navigationDock: some View {
-        GalleryRouteDock(selected: route == .review ? 0 : 1) { destination in
+    private func navigationDock(libraryUnderlay: Bool = false) -> some View {
+        GalleryRouteDock(selected: libraryUnderlay || route == .grid || route == .card ? 1 : 0, compact: true,
+                         onReselect: { destination in
+                             guard !store.working, !headerEditing, !mediaCopyJob.isActive else { return }
+                             if destination == 1 {
+                                 if route == .grid { jumpLibraryToLatest() } else if route == .card { openGrid() }
+                             } else if route == .kept { closeKeptReview() }
+                         }) { destination in
+            guard !store.working, !headerEditing, !mediaCopyJob.isActive else { return }
             if destination == 0 {
                 guard route != .review else { return }
+                if route == .kept { closeKeptReview(); return }
                 cancelFade()
-                animate { selectionPreview.invalidate(); selection = nil; route = .review }
-            } else if route != .grid {
-                openGrid()
-            }
+                animate { selectionPreview.invalidate(); selection = nil; inspectedAsset = nil; route = .review; panel = .none }
+            } else if route != .grid, store.canRead { openGrid() }
         }
-        .frame(maxWidth: 240)
-        .padding(.horizontal, 16)
-        .disabled(store.working)
+        .disabled(store.working || mediaCopyJob.isActive || !store.canRead)
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("gallery-navigation-dock")
+    }
+
+    private func surfaceChrome(for asset: PHAsset? = nil, mediaTools: [GalleryActionItem] = [], libraryUnderlay: Bool = false, bottomSafeArea: CGFloat? = nil) -> some View {
+        let review = asset.map(reviewItems) ?? []
+        let returnItem = review.first { $0.identifier == "undo" && $0.enabled }
+        let core = headerActions(gallery: route == .grid || libraryUnderlay, keptOnly: route == .kept)
+        let menu = route == .grid || libraryUnderlay ? core : core.filter { $0.identifier == "queue" }
+            + review.filter { $0.identifier == "rate" }
+            + mediaTools.filter { $0.identifier != "open-grid" }
+            + core.filter { $0.identifier != "queue" }
+        return GalleryReviewShell(showsActions: returnItem != nil, bottomSafeArea: bottomSafeArea) {
+            navigationDock(libraryUnderlay: libraryUnderlay)
+        } actions: {
+            if let returnItem { GalleryReturnButton(item: returnItem) }
+        } tools: {
+            GalleryToolsMenu(items: menu, context: "surface-\(route)-\(asset?.fingerprint ?? "none")-\(panel)-\(store.working)", accessibilityTitle: "Actions")
+                .disabled(store.working || headerEditing || mediaCopyJob.isActive)
+        }
     }
 
     private var showingBestShot: Bool {
@@ -262,7 +665,7 @@ struct GalleryView: View {
                 }
             }
             .fullScreenCover(isPresented: $demoPresented, onDismiss: resumeAfterDemo) {
-                DemoGalleryView(onClose: { demoPresented = false })
+                DemoGalleryView(skipConfirmation: skipFadeConfirmation, onClose: { demoPresented = false })
             }
             .sheet(item: $sheet, onDismiss: presentRequestedDemo) { route in
                 if route == .settings {
@@ -274,7 +677,11 @@ struct GalleryView: View {
                     GallerySheetView(route: route, store: store)
                 }
             }
-            .confirmationDialog("Rate selected items", isPresented: $showBatchRating, titleVisibility: .visible) {
+            .confirmationDialog("Rotate selected 90° clockwise?", isPresented: $confirmBulkRotation, titleVisibility: .visible) {
+                Button("Save \(pendingBulkRotation.count) rotated copies", action: startBulkRotation)
+                Button("Cancel", role: .cancel) { pendingBulkRotation = [] }
+            } message: { Text("Your originals will not change. Rotated copies are added to Photos one at a time.") }
+            .confirmationDialog("Rate Selected", isPresented: $showBatchRating, titleVisibility: .visible) {
                 ForEach(1...5, id: \.self) { stars in
                     Button(stars == 1 ? "1 star" : "\(stars) stars") { rateSelection(stars) }
                 }
@@ -289,55 +696,220 @@ struct GalleryView: View {
             .queueClearFeedback(store.deletionReceipt, active: sheet == nil)
     }
 
-    private var galleryLayout: some View {
-        VStack(spacing: 8) {
-            header.disabled(store.working)
-            if case .bestShot(let source) = inlineMode {
-                inlineBestShot(source)
-            } else if route == .grid {
-                PhotoGrid(library: store.library, decisions: store.ledger.decisions, selection: fadePicking ? Set(fadeAssets.map(\.localIdentifier)) : displayedSelection,
+    private var ordinaryReviewLayer: Bool { route != .grid && usesSurfaceChrome && displayedAsset != nil }
+
+    private var layeredLibrarySource: PHFetchResult<PHAsset>? {
+        if route != .grid, reviewLayer.phase == .dragging || reviewLayer.phase == .closing,
+           let asset = displayedAsset, let activeLibrary, activeLibrary.index(of: asset) == NSNotFound {
+            return store.library
+        }
+        return activeLibrary
+    }
+
+    private func libraryLayer(topInset: CGFloat) -> some View {
+PhotoGrid(library: layeredLibrarySource, decisions: store.ledger.decisions, selection: fadePicking ? Set(fadeAssets.map(\.localIdentifier)) : displayedSelection,
                           activate: { asset in if fadePicking { pickFadeAsset(asset) } else { activateGridItem(asset) } },
                           select: { asset in if fadePicking { pickFadeAsset(asset) } else { selectGridItem(asset) } },
                           dragSelection: { event, source in if !fadePicking { handleDraggedGridSelection(event, source: source) } }, scrollAnchor: $scrollAnchor,
-                          motion: reduceMotion ? nil : mediaMotion, matchedAssetID: matchedAssetID,
+                          motion: nil, matchedAssetID: matchedAssetID,
                           allowsDragSelection: !fadePicking,
-                          comparisonSelection: fadePicking ? fadeAssets.map(\.localIdentifier) : nil)
+                          comparisonSelection: fadePicking ? fadeAssets.map(\.localIdentifier) : nil,
+                          jumpToLatest: libraryJumpToken, onScrollOffset: updateLibraryScroll,
+                          onVisibleDateRange: { libraryVisibleDates = $0 },
+                          contextActions: libraryContextActions,
+                          backgroundLibrary: route != .grid,
+                          trackedTileID: carouselWindow.isActive ? nil : displayedAsset?.localIdentifier,
+                          onTrackedTileFrame: { id, frame in trackLibraryTile(id, frame: frame) },
+                          onTileActivation: { id, frame in pendingTileActivation = (id, frame) },
+                          automaticDensity: showingSelectedOnly && selection != nil && !fadePicking)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .disabled(store.working)
-                    // Inset the ordinary grid's scroll safe area, rather than
-                    // clipping its viewport above the glass navigation pill.
+                    .disabled(store.working || bulkRotation != nil || route != .grid)
+                    // Scroll content inherits the clear top inset, then travels under
+                    // translucent controls as title opacity changes. Layout is stable.
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        Color.clear.frame(height: libraryHeaderHeight).allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                    .overlay(alignment: .top) { libraryHeader(topInset: topInset).disabled(store.working || bulkRotation != nil) }
                     .safeAreaInset(edge: .bottom, spacing: 0) {
-                        if !fadePicking && !showsActions && showsNavigation {
-                            navigationDock.transition(dockTransition)
+                        if route == .grid && fadePicking {
+                            GalleryComparisonStartButton(enabled: fadeAssets.count == 2 && !store.working, action: presentFadePair).padding(.bottom, GalleryDockMetrics.bottomPhysicalInset)
+                        } else if route == .grid && selection != nil {
+                            selectionDock.transition(dockTransition)
+                        } else {
+                            surfaceChrome(libraryUnderlay: route != .grid, bottomSafeArea: 0).transition(dockTransition)
                         }
                     }
-            } else if let asset = displayedAsset {
-                ZStack {
-                    card(for: asset)
-                        .transition(dockTransition)
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                emptyState
-            }
+        .allowsHitTesting(route == .grid)
+        .accessibilityHidden(route != .grid)
 
-            if fadePicking && route == .grid {
-                GalleryComparisonStartButton(enabled: fadeAssets.count == 2 && !store.working, action: presentFadePair)
-            } else if showsActions {
-                footer
-                    .transition(dockTransition)
-            } else if showsNavigation && route != .grid {
-                navigationDock
-                    .transition(dockTransition)
+    }
+
+    private var galleryLayout: some View {
+        GeometryReader { screen in
+            let insets = screen.safeAreaInsets
+            ZStack {
+            // The one Library remains mounted throughout singular Review.
+            // Its selection/density/scroll identity never belongs to the cover.
+            if store.canRead {
+                libraryLayer(topInset: insets.top)
+                    .opacity(route == .grid || ordinaryReviewLayer ? 1 : 0)
+                    .accessibilityHidden(route != .grid)
+            }
+            if ordinaryReviewLayer, let asset = displayedAsset {
+                GalleryReviewMediaLayer(state: reviewLayer, reduceMotion: reduceMotion) {
+                    ZStack(alignment: .top) {
+                        GalleryTheme.stage
+                        card(for: asset)
+                        header.disabled(store.working)
+                            .padding(.top, insets.top)
+                            .opacity(reviewLayer.chromeOpacity)
+                            .background(alignment: .top) { GalleryHeaderMaterial(darkening: 0.08).opacity(reviewLayer.chromeOpacity) }
+                            .allowsHitTesting(reviewLayer.chromeOpacity > 0.98)
+                    }.overlay(alignment: .bottom) {
+                        if panel == .none {
+                            stableReviewCarousel
+                                .padding(.bottom, reviewDockHeight + 4)
+                                .opacity(reviewLayer.chromeOpacity)
+                                .allowsHitTesting(reviewLayer.phase == .settled)
+                        }
+                    }
+                }
+                .allowsHitTesting(reviewLayer.phase == .settled || reviewLayer.phase == .dragging)
+                .zIndex(1)
+            } else {
+                VStack(spacing: 8) {
+                    if route != .grid { header.disabled(store.working) }
+                    if case .bestShot(let source) = inlineMode {
+                        inlineBestShot(source)
+                    } else if route == .grid {
+                        Spacer(minLength: 0).allowsHitTesting(false).accessibilityHidden(true)
+                    } else if let asset = displayedAsset {
+                        card(for: asset).transition(dockTransition)
+                    } else { emptyState }
+                    if route == .grid {
+                        EmptyView()
+                    } else if showsActions && !(usesSurfaceChrome && route != .grid && displayedAsset != nil) {
+                        HStack(spacing: 8) {
+                            footer
+                            GalleryToolsMenu(items: headerActions(gallery: route == .grid), context: "mode-tools-\(route)-\(headerEditing)", accessibilityTitle: "Actions")
+                                .disabled(true)
+                        }.padding(.trailing, 12).transition(dockTransition)
+                    } else if usesSurfaceChrome && route != .grid && displayedAsset == nil {
+                        surfaceChrome(bottomSafeArea: insets.bottom + 5).transition(dockTransition)
+                    }
+                }.frame(maxWidth: route == .grid ? .infinity : 650, maxHeight: .infinity)
+                    .padding(.top, route == .grid ? 0 : insets.top)
+                    .padding(.bottom, route == .grid ? 0 : insets.bottom + 5)
+                    .background { if route != .grid { GalleryTheme.canvas.ignoresSafeArea() } }
             }
         }
-        .frame(maxWidth: route == .grid ? .infinity : 650, maxHeight: .infinity)
-        .padding(.bottom, route == .grid && selection == nil ? 0 : 5)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .ignoresSafeArea()
+        }
         .background(GalleryTheme.canvas.ignoresSafeArea())
         .foregroundStyle(GalleryTheme.ink)
-        // Saving feedback is not part of the layout: it must not move the canvas or dock.
         .overlay(alignment: .top) { copyStatus.padding(.top, 52) }
+    }
+
+    private func trackLibraryTile(_ id: String, frame: CGRect) {
+        guard displayedAsset?.localIdentifier == id else { return }
+        guard !frame.isEmpty else {
+            if trackedTileIdentity == id { trackedTileIdentity = nil; trackedTileFrame = nil }
+            if reviewLayer.phase == .dragging { reviewLayer.target = nil }
+            return
+        }
+        trackedTileIdentity = id; trackedTileFrame = frame
+        if reviewLayer.phase == .dragging { reviewLayer.target = frame }
+    }
+
+    private func anchorReviewLibrary(_ asset: PHAsset?) {
+        guard route != .grid, let asset else { return }
+        if trackedTileIdentity != asset.localIdentifier { trackedTileIdentity = nil; trackedTileFrame = nil }
+        guard let source = activeLibrary, source.index(of: asset) != NSNotFound, trackedTileIdentity != asset.localIdentifier else { return }
+        let fingerprint = asset.fingerprint
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(16))
+            guard route != .grid, displayedAsset?.fingerprint == fingerprint, trackedTileIdentity != asset.localIdentifier else { return }
+            scrollAnchor = asset.localIdentifier
+        }
+    }
+
+    private func resetReviewLayer(restoreAnchor: Bool = false) {
+        reviewLayerTask?.cancel(); reviewLayerTask = nil
+        if restoreAnchor { scrollAnchor = reviewLayer.previousAnchor }
+        reviewLayer.reset()
+    }
+
+    private func handleReviewDismiss(_ event: ReviewLibraryDismissEvent, asset: PHAsset) {
+        guard route != .grid, ordinaryReviewLayer, displayedAsset?.fingerprint == asset.fingerprint,
+              !store.working, !mediaCopyJob.isActive, panel == .none, scenePhase == .active else {
+            if reviewLayer.fingerprint == asset.fingerprint { resetReviewLayer() }
+            return
+        }
+        switch event {
+        case .changed(let translation, let progress):
+            guard reviewLayer.phase == .settled || reviewLayer.phase == .dragging else { return }
+            if reviewLayer.phase == .settled {
+                reviewLayer.begin(.dragging, fingerprint: asset.fingerprint,
+                                  target: trackedTileIdentity == asset.localIdentifier ? trackedTileFrame : nil, previousAnchor: scrollAnchor)
+                if reviewLayer.target == nil { scrollAnchor = asset.localIdentifier }
+            }
+            reviewLayer.track(translation: translation, progress: progress)
+        case .cancelled:
+            guard reviewLayer.phase == .dragging, reviewLayer.fingerprint == asset.fingerprint else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.20)) { resetReviewLayer(restoreAnchor: true) }
+        case .committed:
+            guard reviewLayer.phase == .settled || (reviewLayer.phase == .dragging && reviewLayer.fingerprint == asset.fingerprint) else { return }
+            dismissReviewLayer(to: asset)
+        }
+    }
+
+    private func dismissReviewLayer(to asset: PHAsset) {
+        let fingerprint = asset.fingerprint
+        if reviewLayer.phase == .settled {
+            reviewLayer.begin(.dragging, fingerprint: fingerprint,
+                              target: trackedTileIdentity == asset.localIdentifier ? trackedTileFrame : nil, previousAnchor: scrollAnchor)
+        }
+        if reviewLayer.target == nil { scrollAnchor = asset.localIdentifier }
+        let ticket = reviewLayer.ticket
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.24)) { reviewLayer.finish() }
+        reviewLayerTask?.cancel()
+        reviewLayerTask = Task { @MainActor in
+            if !reduceMotion { try? await Task.sleep(for: .milliseconds(260)) }
+            guard !Task.isCancelled, reviewLayer.ticket == ticket else { return }
+            guard displayedAsset?.fingerprint == fingerprint, route != .grid, !store.working, !mediaCopyJob.isActive else {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.20)) { resetReviewLayer(restoreAnchor: true) }
+                return
+            }
+            if let source = activeLibrary, source.index(of: asset) == NSNotFound {
+                libraryFilter = .all; filteredLibrary = nil; libraryVisibleDates = ""
+            }
+            openGrid(from: asset)
+            reviewLayer.reset(); reviewLayerTask = nil
+        }
+    }
+
+    private func openReviewLayer(from asset: PHAsset) {
+        let frame = pendingTileActivation?.0 == asset.localIdentifier ? pendingTileActivation?.1 : nil
+        pendingTileActivation = nil
+        inspectedAsset = asset
+        if let frame, !reduceMotion {
+            trackedTileIdentity = asset.localIdentifier; trackedTileFrame = frame
+            reviewLayer.begin(.opening, fingerprint: asset.fingerprint, target: frame, previousAnchor: scrollAnchor)
+            matchedAssetID = asset.localIdentifier; route = .card
+            let ticket = reviewLayer.ticket
+            reviewLayerTask = Task { @MainActor in
+                await Task.yield()
+                try? await Task.sleep(for: .milliseconds(16))
+                guard !Task.isCancelled, reviewLayer.ticket == ticket else { return }
+                withAnimation(.easeOut(duration: 0.24)) { reviewLayer.progress = 0 }
+                try? await Task.sleep(for: .milliseconds(260))
+                guard !Task.isCancelled, reviewLayer.ticket == ticket else { return }
+                reviewLayer.reset(); reviewLayerTask = nil
+            }
+        } else {
+            animate { matchedAssetID = asset.localIdentifier; route = .card }
+        }
     }
 
     @ViewBuilder private func inlineBestShot(_ source: BestShotSource) -> some View {
@@ -425,7 +997,20 @@ struct GalleryView: View {
     }
 
     @ViewBuilder private var copyStatus: some View {
-        if let receipt = visibleTransformReceipt {
+        if let progress = bulkRotation {
+            HStack(spacing: 8) {
+                ProgressView().accessibilityHidden(true)
+                Text("Rotating \(min(progress.saved + 1, progress.total)) of \(progress.total) · \(progress.saved) saved")
+                    .font(.footnote.weight(.medium))
+                    .accessibilityIdentifier("bulk-rotate-progress")
+                Spacer(minLength: 4)
+                Button(progress.stopRequested ? "Stopping…" : "Stop", action: stopBulkRotation)
+                    .frame(minHeight: 44).disabled(progress.stopRequested)
+                    .accessibilityIdentifier("bulk-rotate-stop")
+            }
+            .padding(.horizontal, 12).galleryPlate(in: RoundedRectangle(cornerRadius: 8), fill: GalleryTheme.surface)
+            .padding(.horizontal, 16)
+        } else if let receipt = visibleTransformReceipt {
             VStack(alignment: .leading, spacing: 2) {
                 Text("Photos didn’t confirm the prior copy. Check Photos before choosing. Your original is unchanged.")
                     .font(.footnote.weight(.medium))
@@ -550,12 +1135,12 @@ struct GalleryView: View {
         .task(id: demoPresented ? nil : comparisonAnchor?.fingerprint) {
             guard !demoPresented, let anchor = comparisonAnchor else { return }
             let group = await store.similar(to: anchor)
-            guard !Task.isCancelled, !demoPresented, comparisonAnchor?.fingerprint == anchor.fingerprint else { return }
+            guard !Task.isCancelled, !demoPresented, !carouselWindow.isActive, comparisonAnchor?.fingerprint == anchor.fingerprint else { return }
             animate { comparison = group }
         }
         .onChange(of: scenePhase) { _, phase in
             guard !demoPresented else { return }
-            if phase != .active { selectionPreview.invalidate() }
+            if phase != .active { selectionPreview.invalidate(); resetReviewLayer(); invalidateCarouselScrub() }
             if phase == .active && store.loaded {
                 store.open()
                 scheduleQuickRotation()
@@ -564,13 +1149,17 @@ struct GalleryView: View {
             }
         }
         .onChange(of: displayedAsset?.fingerprint, initial: true) { _, fingerprint in
+            updateReviewPosition()
+            if reviewLayer.fingerprint != nil && reviewLayer.fingerprint != fingerprint { resetReviewLayer() }
+            if !carouselWindow.isActive { anchorReviewLibrary(displayedAsset) }
             if browseArrival?.fingerprint != fingerprint { browseArrival = nil }
             comparison = []
-            comparisonAnchor = route == .review ? displayedAsset : nil
+            if !carouselWindow.isActive { comparisonAnchor = route == .review ? displayedAsset : nil }
             if let crop, crop.assetID != displayedAsset?.localIdentifier {
                 endCrop("asset changed")
             }
-            panel = .none
+            panel = pendingLibraryInfoFingerprint != nil && pendingLibraryInfoFingerprint == fingerprint ? .details : .none
+            pendingLibraryInfoFingerprint = nil
             if case .transform(let request) = inlineMode,
                request.asset.fingerprint != displayedAsset?.fingerprint { closeInlineMode() }
         }
@@ -579,10 +1168,29 @@ struct GalleryView: View {
             if comparison.count < 2 { comparison = [] }
         }
         .onChange(of: route) { _, destination in
+            invalidateCarouselScrub(); updateReviewPosition()
+            if destination != .grid { anchorReviewLibrary(displayedAsset) }
             if destination != .grid && fadePicking { cancelFade() }
         }
-        .onChange(of: store.library) { _, _ in selectionPreview.invalidate(); reconcileLibrary() }
-        .onChange(of: store.working) { _, working in if working { selectionPreview.invalidate() } }
+        .onChange(of: store.library) { _, _ in
+            invalidateCarouselScrub(); selectionPreview.invalidate(); refreshLibraryProjection(); reconcileLibrary(); updateReviewPosition()
+        }
+        .onChange(of: store.reviewRemaining) { _, _ in updateReviewPosition() }
+        .onChange(of: keptPass?.position) { _, _ in updateReviewPosition() }
+        .onChange(of: keptPass?.count) { _, _ in updateReviewPosition() }
+        .onChange(of: store.ledger.decisions) { _, _ in
+            invalidateCarouselScrub()
+            if libraryFilter == .queued || libraryFilter == .kept { refreshLibraryProjection() }
+        }
+        .onChange(of: store.ledger.ratings) { _, _ in
+            if libraryFilter == .rated { refreshLibraryProjection() }
+        }
+        .onChange(of: selection) { _, selected in
+            if selected?.isEmpty != false { restoreFullSelectionView(); if selected == nil { bulkIntent = .queue } }
+            else if showingSelectedOnly { refreshSelectedLibrary() }
+        }
+        .onChange(of: store.working) { _, working in if working { selectionPreview.invalidate(); invalidateCarouselScrub() } }
+        .onChange(of: panel) { _, value in if value != .none { invalidateCarouselScrub() } }
         .onChange(of: store.canRead) { _, allowed in
             if !allowed { reconcileLibrary() }
             else if route == .review { keptResumeID = store.validSavedKeptReviewID() }
@@ -625,6 +1233,86 @@ struct GalleryView: View {
             && reviewPresentation.isVisible(presentationKey: presentationKey(for: asset, practiceOnly: false))
     }
 
+    private func carouselAssets(for asset: PHAsset) -> [PHAsset] {
+        switch route {
+        case .kept: return keptPass?.nearby() ?? [asset]
+        case .review:
+            let items = store.deck
+            guard let index = items.firstIndex(where: { $0.fingerprint == asset.fingerprint }) else { return [asset] }
+            return Array(items[ReviewCarouselWindow<PHAsset>.indices(center: index, count: items.count)])
+        case .card:
+            guard let source = activeLibrary, source.count > 0 else { return [asset] }
+            let index = source.index(of: asset)
+            guard index != NSNotFound else { return [asset] }
+            return ReviewCarouselWindow<PHAsset>.indices(center: index, count: source.count).map { source.object(at: $0) }
+        case .grid: return []
+        }
+    }
+
+    private var carouselScope: String { "\(route)-\(route == .card ? libraryFilter.rawValue : "")" }
+
+    private func updateCarouselScrub(_ active: Bool) {
+        if active {
+            guard ordinaryReviewLayer, panel == .none, !store.working, !mediaCopyJob.isActive,
+                  let asset = displayedAsset else { carouselScrubInvalidated = true; return }
+            carouselScrubInvalidated = !carouselWindow.begin(scope: carouselScope, currentID: asset.localIdentifier,
+                items: carouselAssets(for: asset), identity: { $0.localIdentifier })
+        } else {
+            carouselWindow.end(); carouselScrubInvalidated = false
+            anchorReviewLibrary(displayedAsset)
+            comparisonAnchor = route == .review ? displayedAsset : nil
+        }
+    }
+
+    private func invalidateCarouselScrub() {
+        if carouselWindow.isActive { carouselScrubInvalidated = true }
+        carouselWindow.end()
+    }
+
+    private func selectCarouselAsset(_ id: String) {
+        guard !carouselScrubInvalidated, !store.working, !headerEditing, !mediaCopyJob.isActive, panel == .none,
+              reviewLayer.phase == .settled, let asset = displayedAsset,
+              let next = carouselWindow.target(id: id, scope: carouselScope, currentID: asset.localIdentifier,
+                  live: { carouselAssets(for: asset) }, identity: { $0.localIdentifier }),
+              let source = route == .card ? activeLibrary : store.library else { return }
+        let index = source.index(of: next)
+        guard index != NSNotFound else { return }
+        let latest = source.object(at: index)
+        guard latest.fingerprint == next.fingerprint else { return }
+        if route == .review { guard store.ledger.decisions[id] == nil else { return } }
+        let change = {
+            switch route {
+            case .review: store.select(latest)
+            case .card: inspectedAsset = latest
+            case .kept:
+                if keptPass?.select(matching: { $0.localIdentifier == id }) == true {
+                    keptPass?.replaceCurrent(with: latest)
+                }
+            case .grid: break
+            }
+        }
+        if carouselWindow.isActive { change() } else { animate(change) }
+    }
+
+    @ViewBuilder private var stableReviewCarousel: some View {
+        if let asset = displayedAsset {
+            let items = carouselWindow.items(scope: carouselScope, currentID: asset.localIdentifier,
+                live: { carouselAssets(for: asset) }, identity: { $0.localIdentifier })
+            GalleryThumbnailCarousel(items: items.map { .library($0) }, selectedID: asset.localIdentifier,
+                onSelect: selectCarouselAsset, onScrubChange: updateCarouselScrub, animateRemoval: route == .review)
+        }
+    }
+
+    private func reviewSurfaceChrome(for asset: PHAsset, mediaTools: [GalleryActionItem]) -> some View {
+        VStack(spacing: 4) {
+            if panel == .none { Color.clear.frame(height: 44).allowsHitTesting(false).accessibilityHidden(true) }
+            surfaceChrome(for: asset, mediaTools: mediaTools, bottomSafeArea: 0)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    if height > 0, abs(reviewDockHeight - height) > 0.5 { reviewDockHeight = height }
+                }
+        }.disabled(carouselWindow.isActive)
+    }
+
     private func card(for asset: PHAsset) -> some View {
         let photoCrop: ReviewCropBinding? = crop.flatMap { snapshot in
             guard snapshot.acceptsSource(assetID: asset.localIdentifier, fingerprint: asset.fingerprint) else { return nil }
@@ -662,7 +1350,7 @@ struct GalleryView: View {
                                  transformRequest?.asset.fingerprint == asset.fingerprint {
                                   transformPreviewReady = ready
                               }
-                          }, disabled: store.working, practiceOnly: practiceOnly,
+                          }, disabled: store.working || carouselWindow.isActive, practiceOnly: practiceOnly,
                           onPresentationAppeared: { token, visible in
                               guard displayedAsset?.fingerprint == asset.fingerprint,
                                     presentationKey(for: asset, practiceOnly: false) == presentedKey else { return }
@@ -679,15 +1367,17 @@ struct GalleryView: View {
                           browseDirection: browseArrival?.fingerprint == asset.fingerprint ? browseArrival?.direction : nil,
                           browse: { direction in browse(direction, from: asset) },
                           galleryNavigationAllowed: store.canRead && !store.working && !headerEditing && !mediaCopyJob.isActive,
-                          showGrid: { openGrid(from: asset) }, motion: reduceMotion ? nil : mediaMotion,
+                          showGrid: { if ordinaryReviewLayer { dismissReviewLayer(to: asset) } else { openGrid(from: asset) } }, motion: nil,
                           nudge: 0,
                           decide: { action, image in submit(action, asset: asset, image: image, practiceOnly: practiceOnly) },
                           rate: { stars in
                               if canDecideDisplayedAsset(asset, practiceOnly: false) { store.rate(stars, for: [asset.localIdentifier]) }
-                          })
+                          }, reviewChrome: usesSurfaceChrome ? { tools in AnyView(reviewSurfaceChrome(for: asset, mediaTools: tools)) } : nil,
+                          dismissToLibrary: { handleReviewDismiss($0, asset: asset) },
+                          reviewChromeVisibility: reviewLayer.chromeOpacity, scrubPreviewOnly: carouselWindow.isActive)
             .id(presentedKey)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .padding(.horizontal, 6)
+            .padding(.horizontal, usesSurfaceChrome ? 0 : 6)
     }
 
     private func cropFeedback(for crop: CropSession) -> String? {
@@ -743,7 +1433,7 @@ struct GalleryView: View {
                 }
                 .frame(maxWidth: .infinity)
                 .disabled(headerEditing)
-            } else if route == .kept, let keptPass {
+            } else if route == .kept, keptPass != nil {
                 if headerEditing {
                     editBackButton
                 } else {
@@ -751,85 +1441,121 @@ struct GalleryView: View {
                         .galleryGlass(in: Circle(), interactive: true)
                         .accessibilityIdentifier("end-kept-review")
                 }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("Review kept")
-                        .font(.title2.weight(.bold))
-                        .tracking(-0.45)
-                        .accessibilityAddTraits(.isHeader)
-                    Text("\(keptPass.position + 1) of \(keptPass.count)")
-                        .font(.caption.monospacedDigit())
-                        .foregroundStyle(GalleryTheme.secondary)
-                        .accessibilityIdentifier("kept-review-progress")
-                }
-                Spacer(minLength: 4)
-                GalleryControlGroup {
-                    GallerySlidingActions(items: headerActions(gallery: false, keptOnly: true), context: "kept-header-\(displayedAsset?.fingerprint ?? "none")", compact: true)
-                }
-                .disabled(headerEditing)
+                GalleryReviewDateTitle(date: displayedAsset?.creationDate, fallback: "Review kept",
+                                       counter: reviewPositionText, counterIdentifier: "kept-review-progress", remaining: reviewRemainingText)
             } else {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 5) { reviewHeaderTitle.fixedSize(horizontal: true, vertical: false); Spacer(minLength: 4); reviewHeaderControls }
-                    VStack(alignment: .leading, spacing: 4) {
-                        reviewHeaderTitle
-                        HStack(spacing: 5) { Spacer(minLength: 0); reviewHeaderControls }
-                    }
-                }
-                .frame(maxWidth: .infinity)
+                reviewHeaderTitle.frame(maxWidth: .infinity)
 
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.top, 5)
+        .padding(.horizontal, 20)
+        .padding(.top, 6)
     }
 
     private var gridHeaderTitle: some View {
-        Text(fadePicking ? (fadeAssets.isEmpty ? "Choose photo A" : fadeAssets.count == 1 ? "Choose photo B" : "Compare photos") : (displayedSelection.map { "\($0.count) selected" } ?? "Gallery"))
-            .font(.title2.weight(.bold).monospacedDigit())
-            .accessibilityIdentifier("gallery-selection-count")
-            .tracking(-0.45).lineLimit(1).minimumScaleFactor(0.58)
-            .accessibilityAddTraits(.isHeader)
+        let selecting = fadePicking || selection != nil
+        let title = fadePicking ? (fadeAssets.isEmpty ? "Choose photo A" : fadeAssets.count == 1 ? "Choose photo B" : "Compare photos") : "Library"
+        return VStack(alignment: .leading, spacing: 2) {
+            Text(title)
+                .font(fadePicking ? .title2.weight(.bold) : .largeTitle.weight(.bold))
+                .accessibilityIdentifier("gallery-selection-count")
+                .tracking(-0.55).lineLimit(1).minimumScaleFactor(0.58)
+                .accessibilityAddTraits(.isHeader)
+            if !fadePicking && !libraryDateCaption.isEmpty {
+                Text(libraryDateCaption).font(.subheadline.weight(.semibold))
+                    .lineLimit(1).minimumScaleFactor(0.75)
+                    .accessibilityIdentifier("library-visible-dates")
+            }
+        }
+        .opacity(selecting ? 1 : libraryHeaderOpacity)
+        .accessibilityHidden(!selecting && libraryHeaderOpacity <= 0.05)
+        .allowsHitTesting(false)
+    }
+
+    private func libraryHeader(topInset: CGFloat) -> some View {
+        HStack(alignment: .center, spacing: 10) {
+            gridHeaderTitle
+            Spacer(minLength: 4)
+            gridHeaderControls
+        }
+        .padding(.horizontal, 20).padding(.top, topInset + 6).padding(.bottom, 9)
+        .frame(maxWidth: .infinity)
+        .background(alignment: .top) { GalleryHeaderMaterial() }
+        .environment(\.galleryPhotoChrome, true)
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+            if height > 0 && abs(libraryHeaderHeight - height) > 0.5 { libraryHeaderHeight = height }
+        }
     }
 
     @ViewBuilder private var gridHeaderControls: some View {
         if fadePicking {
             headerTextButton("Cancel", action: cancelFade)
         } else if selection == nil {
-            GalleryControlGroup {
-                GallerySlidingActions(items: headerActions(gallery: true), context: "gallery-header", compact: true)
-            }
-            .fixedSize(horizontal: true, vertical: false)
-            headerTextButton("Select") { animate { selectionPreview.invalidate(); selection = [] } }
-                .disabled(store.library?.count == 0)
+            GalleryLibraryFilterMenu(selected: libraryFilter, select: selectLibraryFilter)
+                .disabled(!store.canRead || store.working)
+            headerTextButton("Select") { beginLibrarySelection(.queue) }
+                .disabled(activeLibrary?.count == 0)
         } else {
-            headerTextButton("Cancel") { animate { selectionPreview.invalidate(); selection = nil } }
+            GalleryLibraryFilterMenu(selected: libraryFilter, select: selectLibraryFilter)
+                .disabled(true).opacity(0.42).accessibilityHint("Finish selection to change the filter")
+            GalleryLibrarySelectionCancel(cancel: cancelLibrarySelection)
         }
     }
 
     private var reviewHeaderTitle: some View {
         HStack(spacing: 5) {
-            if headerEditing {
-                editBackButton
-            } else if route == .card {
-                iconButton("chevron.left", label: "Back to gallery", action: openGrid)
-                    .galleryGlass(in: Circle(), interactive: true).disabled(store.working)
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Review").font(.title2.weight(.bold)).tracking(-0.45).lineLimit(1)
-                    .minimumScaleFactor(0.6).accessibilityAddTraits(.isHeader)
-                if let asset = displayedAsset {
-                    Text(asset.creationLabel).font(.caption.monospacedDigit())
-                        .foregroundStyle(GalleryTheme.secondary).lineLimit(1).minimumScaleFactor(0.65)
-                }
-            }
+            if headerEditing { editBackButton }
+            GalleryReviewDateTitle(date: displayedAsset?.creationDate, counter: reviewPositionText, remaining: reviewRemainingText)
         }
     }
 
-    private var reviewHeaderControls: some View {
-        GalleryControlGroup {
-            GallerySlidingActions(items: headerActions(gallery: false), context: "review-header-\(displayedAsset?.fingerprint ?? "none")", compact: true)
+    private func openBlendPicker() {
+        guard fadePresentedAssets.isEmpty, !store.working, store.canRead, !headerEditing, !mediaCopyJob.isActive else { return }
+        if route != .grid { openGrid() }
+        // A videos-only view cannot pick two stills. Make the actual all-items
+        // Library available without changing Photos or the underlying Review deck.
+        if libraryFilter == .videos || (activeLibrary?.count ?? 0) < 2 { selectLibraryFilter(.all) }
+        selectionPreview.invalidate(); fadeAssets = []; fadePicking = true
+    }
+
+    private func libraryContextActions(_ source: GalleryMediaSource) -> [GalleryLibraryContextAction] {
+        guard let asset = source.libraryAsset, route == .grid, selection == nil, !fadePicking else { return [] }
+        let fingerprint = asset.fingerprint
+        // The native menu may remain visible after a PhotoKit refresh. Recheck
+        // the exact selected original and the current filtered source at dispatch.
+        func perform(_ action: (PHAsset) -> Void) {
+            guard route == .grid, selection == nil, !fadePicking, !store.working,
+                  let current = store.assets(for: [asset.localIdentifier]).first,
+                  current.fingerprint == fingerprint, let activeLibrary,
+                  activeLibrary.index(of: current) != NSNotFound else { return }
+            action(current)
         }
-        .fixedSize(horizontal: true, vertical: false)
-        .disabled(headerEditing)
+        var result: [GalleryLibraryContextAction] = [
+            .item(.init(symbol: "info.circle", title: "Information", identifier: "library-context-information") {
+                perform { current in
+                    pendingLibraryInfoFingerprint = displayedAsset?.fingerprint == current.fingerprint ? nil : current.fingerprint
+                    activateGridItem(current)
+                    panel = .details
+                }
+            })
+        ]
+        if asset.mediaType == .image {
+            result.append(.item(.init(symbol: "circle.lefthalf.filled", title: "Blend photos", identifier: "library-context-blend") {
+                perform { current in openBlendPicker(); pickFadeAsset(current) }
+            }))
+        }
+        let ratings = (1...5).map { stars in
+            GalleryActionItem(symbol: "star", title: LocalizedStringKey(stars == 1 ? "1 star" : "\(stars) stars"), identifier: "library-context-rating-\(stars)") {
+                perform { current in _ = store.rate(stars, for: [current.localIdentifier]) }
+            }
+        } + [.init(symbol: "star.slash", title: "Clear rating", identifier: "library-context-rating-0") {
+            perform { current in _ = store.rate(0, for: [current.localIdentifier]) }
+        }]
+        result.append(.menu(title: "Rating", symbol: "star", items: ratings))
+        result.append(.item(.init(symbol: "trash", title: "Queue for deletion", identifier: "library-context-queue", style: .delete) {
+            perform { current in Task { _ = await store.decide(.queued, ids: [current.localIdentifier]) } }
+        }))
+        return result
     }
 
     private func headerActions(gallery: Bool, keptOnly: Bool = false) -> [GalleryActionItem] {
@@ -837,26 +1563,30 @@ struct GalleryView: View {
         if !gallery && !keptOnly && store.status == .limited {
             result.append(.init(symbol: "photo.stack", title: "Manage selected photos", identifier: "manage-selected-photos", iconOnly: true, action: presentLimitedLibrary))
         }
-        if gallery {
-            result.append(.init(symbol: "circle.lefthalf.filled", title: "Blend photos", identifier: "open-fade-comparison", enabled: !store.working && store.canRead && store.library?.count != 0 && fadePresentedAssets.isEmpty, iconOnly: true) {
-                guard fadePresentedAssets.isEmpty, !store.working, store.canRead else { return }
-                selectionPreview.invalidate(); fadeAssets = []; fadePicking = true
-            })
-        } else if displayedAsset != nil {
-            result.append(.init(symbol: "info.circle", title: panel == .details ? "Hide information" : "Show information", identifier: "metadata", iconOnly: true) {
-                animate { panel = panel == .details ? .none : .details }
-            })
+        if gallery && store.canRead {
+            result.append(.init(symbol: "circle.lefthalf.filled", title: "Blend photos", identifier: "open-fade-comparison", enabled: !store.working && store.library?.count != 0 && fadePresentedAssets.isEmpty, iconOnly: true, action: openBlendPicker))
         }
         result.append(.init(symbol: "trash", title: "Deletion queue", identifier: "queue", style: store.ledger.pending.isEmpty ? .standard : .delete,
                             value: store.ledger.pending.count.formatted(), iconOnly: true,
                             badge: store.ledger.pending.isEmpty ? nil : store.ledger.pending.count.formatted()) {
             sheet = .queue
         })
-        if !keptOnly {
-            result.append(.init(symbol: "clock.arrow.circlepath", title: "Review history", identifier: "gallery-history", iconOnly: true) { sheet = .history })
-            result.append(.init(symbol: "gearshape", title: "Settings", identifier: "gallery-settings", iconOnly: true) { sheet = .settings })
+        result.append(.init(symbol: "clock.arrow.circlepath", title: "Review history", identifier: "gallery-history", iconOnly: true) { sheet = .history })
+        if gallery {
+            let enabled = store.canRead && (activeLibrary?.count ?? 0) > 0 && !store.working
+            result += [
+                .init(symbol: "crop", title: "Bulk Crop", identifier: "library-bulk-crop", enabled: enabled) { beginLibrarySelection(.crop) },
+                .init(symbol: "rotate.right", title: "Bulk Rotate", identifier: "library-bulk-rotate", enabled: enabled) { beginLibrarySelection(.rotate) },
+                .init(symbol: "star", title: "Bulk Rating", identifier: "library-bulk-rate", enabled: enabled) { beginLibrarySelection(.rate) }
+            ]
         }
+        result.append(.init(symbol: "gearshape", title: "Settings", identifier: "gallery-settings", iconOnly: true) { sheet = .settings })
         return result
+    }
+
+    private func beginLibrarySelection(_ intent: GalleryBulkIntent = .queue) {
+        guard route == .grid, selection == nil, !fadePicking, !store.working else { return }
+        animate { bulkIntent = intent; selectionPreview.invalidate(); selection = [] }
     }
 
     private func headerTextButton(_ title: LocalizedStringKey, action: @escaping () -> Void) -> some View {
@@ -977,9 +1707,10 @@ struct GalleryView: View {
 
     private var bulkItems: [GalleryActionItem] {
         [
-            .init(symbol: "xmark", title: "Remove", identifier: "bulk-delete", style: .delete, enabled: canSubmitSelection) { submitSelection(.queued) },
+            .init(symbol: "trash", title: "Queue selected for deletion", identifier: "bulk-delete", style: .delete, enabled: canSubmitSelection) { submitSelection(.queued) },
             .init(symbol: "crop", title: "Crop", identifier: "bulk-crop", enabled: canSubmitSelection, action: startBatch),
-            .init(symbol: "star", title: "Rate", identifier: "bulk-rate", style: .favourite, enabled: canSubmitSelection) { if canSubmitSelection { showBatchRating = true } },
+            .init(symbol: "rotate.right", title: "Rotate Selected", identifier: "bulk-rotate", enabled: canSubmitSelection && quickRotation.nextDeadline == nil, action: rotateSelection),
+            .init(symbol: "star", title: "Rate Selected", identifier: "bulk-rate", style: .standard, enabled: canSubmitSelection) { if canSubmitSelection { showBatchRating = true } },
             .init(symbol: "checkmark", title: "Keep", identifier: "bulk-keep", style: .keep, enabled: canSubmitSelection) { submitSelection(.kept) }
         ]
     }
@@ -987,20 +1718,25 @@ struct GalleryView: View {
     private func reviewItems(for asset: PHAsset) -> [GalleryActionItem] {
         let practiceOnly = false
         let canDecide = canDecideDisplayedAsset(asset, practiceOnly: practiceOnly)
-        let canUndo = store.canReturnLastDecision
+        let canUndo = route == .kept ? keptPass?.canBrowse(.previous) == true && !store.working : store.canReturnLastDecision
         let rated = store.ledger.ratings[asset.localIdentifier] != nil
         return [
-            .init(symbol: "xmark", title: "Delete", identifier: "delete", style: .delete, enabled: canDecide, accessibilityTitle: "Queue for deletion") {
+            .init(symbol: "xmark", title: "Queue for deletion", identifier: "delete", style: .delete, enabled: canDecide, accessibilityTitle: "Queue for deletion") {
                 submit(.queued, asset: asset, practiceOnly: practiceOnly)
             },
             .init(symbol: "arrow.uturn.backward", title: "Return", identifier: "undo", enabled: canUndo,
-                  accessibilityTitle: store.canUndoBestShotGroup ? "Return Best Shot group" : "Return last item") {
-                if let restored = store.undo() {
+                  accessibilityTitle: route == .kept ? "Return to previous kept item" : (store.canUndoBestShotGroup ? "Return Best Shot group" : "Return last item")) {
+                if route == .kept {
+                    // An already-kept item is a read-only second-pass position,
+                    // not the latest global journal decision to be undone.
+                    panel = .none
+                    _ = browse(.previous, from: asset)
+                } else if let restored = store.undo() {
+                    panel = .none
                     if route == .card { inspectedAsset = restored }
-                    if route == .kept { refreshKeptCurrent() }
                 }
             },
-            .init(symbol: rated || panel == .rating ? "star.fill" : "star", title: "Favourite", identifier: "rate", style: .favourite, enabled: canDecide) {
+            .init(symbol: rated || panel == .rating ? "star.fill" : "star", title: "Rating", identifier: "rate", style: .standard, enabled: canDecide) {
                 guard canDecideDisplayedAsset(asset, practiceOnly: practiceOnly) else { return }
                 animate { panel = panel == .rating ? .none : .rating }
             },
@@ -1132,7 +1868,7 @@ struct GalleryView: View {
     private func scheduleQuickRotation() {
         rotationWake?.cancel()
         rotationWake = nil
-        guard !demoPresented, !mediaCopyJob.isActive, crop == nil, transformRequest == nil,
+        guard !demoPresented, bulkRotation == nil, !mediaCopyJob.isActive, crop == nil, transformRequest == nil,
               let deadline = quickRotation.nextDeadline else { return }
         rotationWake = Task { @MainActor in
             let wait = deadline - rotationNow
@@ -1337,7 +2073,11 @@ struct GalleryView: View {
         }
     }
 
-    private func openGrid() { openGrid(from: displayedAsset) }
+    private func openGrid() {
+        if ordinaryReviewLayer, let asset = displayedAsset, reviewLayer.phase == .settled {
+            dismissReviewLayer(to: asset)
+        } else { openGrid(from: displayedAsset) }
+    }
 
     private func openGrid(from asset: PHAsset?) {
         guard !store.working else { return }
@@ -1345,7 +2085,10 @@ struct GalleryView: View {
         animate {
             browseArrival = nil
             matchedAssetID = asset?.localIdentifier
-            if let matchedAssetID { scrollAnchor = matchedAssetID }
+            if let matchedAssetID, let asset, let activeLibrary, activeLibrary.index(of: asset) != NSNotFound {
+                if trackedTileIdentity != matchedAssetID || trackedTileFrame == nil { scrollAnchor = matchedAssetID }
+            } else if scrollAnchor == nil { libraryJumpToken = UUID() }
+            libraryHeaderMotion.reset(); libraryHeaderOpacity = 1
             route = .grid
             keptPass = nil
             inspectedAsset = nil
@@ -1388,20 +2131,16 @@ struct GalleryView: View {
     }
 
     private func activateGridItem(_ asset: PHAsset) {
-        guard !store.working else { return }
+        guard !store.working, bulkRotation == nil else { return }
         if selection != nil {
             selectGridItem(asset)
         } else {
-            inspectedAsset = asset
-            animate {
-                matchedAssetID = asset.localIdentifier
-                route = .card
-            }
+            openReviewLayer(from: asset)
         }
     }
 
     private func selectGridItem(_ asset: PHAsset) {
-        guard !store.working else { return }
+        guard !store.working, bulkRotation == nil else { return }
         let id = asset.localIdentifier
         selectionPreview.invalidate()
         animate {
@@ -1418,8 +2157,8 @@ struct GalleryView: View {
             selectionPreview.cancel(token)
             return
         }
-        guard route == .grid, scenePhase == .active, !store.working, !showBatchRating,
-              let current = selection, let library = store.library,
+        guard route == .grid, scenePhase == .active, !store.working, bulkRotation == nil, !showBatchRating,
+              let current = selection, let library = activeLibrary,
               ObjectIdentifier(library) == source else {
             // Do not cancel a newer active preview on a stale update from a detached source.
             return
@@ -1469,6 +2208,71 @@ struct GalleryView: View {
         }
     }
 
+    private func rotateSelection() {
+        guard canSubmitSelection, quickRotation.nextDeadline == nil, let selection,
+              let accessible = store.exactAccessibleAssets(for: selection.sorted()) else { return }
+        guard accessible.allSatisfy({ $0.supportsTransformCopy && !transformCopyBlocked(for: $0) }) else {
+            store.message = "Select only supported photos or videos with no unresolved copy. No changes were saved."
+            return
+        }
+        pendingBulkRotation = accessible
+        confirmBulkRotation = true
+    }
+
+    private func startBulkRotation() {
+        let requested = pendingBulkRotation
+        pendingBulkRotation = []
+        guard canSubmitSelection, quickRotation.nextDeadline == nil, let selection, !requested.isEmpty,
+              Set(requested.map(\.localIdentifier)) == selection,
+              let accessible = store.exactAccessibleAssets(for: requested.map(\.localIdentifier)),
+              zip(requested, accessible).allSatisfy({ $0.0.fingerprint == $0.1.fingerprint && $0.1.supportsTransformCopy && !transformCopyBlocked(for: $0.1) }) else {
+            store.message = "The selection changed or a copy is unresolved. No changes were saved."
+            return
+        }
+        bulkRotation = ReviewBulkRotation(items: requested)
+        runNextBulkRotation()
+    }
+
+    private func runNextBulkRotation() {
+        guard let progress = bulkRotation else { return }
+        guard let asset = progress.current, store.canRead, route == .grid, scenePhase == .active else {
+            finishBulkRotation(detail: nil); return
+        }
+        var edit = ReviewMediaTransform(); edit.rotateClockwise()
+        let started = mediaCopyJob.start(asset: asset, selection: edit, prepare: { try await ReviewCopySource.prepare(asset) },
+            verifySource: store.verifyTransformSource, save: { asset, file, selection, willSubmit in
+                try await saveAssetCopy(asset, file, selection, willSubmit, quickRotation: false)
+            }, finished: { saved in
+                guard bulkRotation != nil else { return }
+                if saved { bulkRotation?.recordSaved(); runNextBulkRotation() }
+                else {
+                    let detail: String?
+                    if case .failed(let reason) = mediaCopyJob.status { detail = reason }
+                    else { detail = nil }
+                    finishBulkRotation(detail: detail)
+                }
+            })
+        if !started { finishBulkRotation(detail: "Another copy is in progress.") }
+    }
+
+    private func stopBulkRotation() {
+        guard bulkRotation != nil else { return }
+        bulkRotation?.stop()
+        mediaCopyJob.stopBeforeImport() // an already submitted Photos import is awaited
+    }
+
+    private func finishBulkRotation(detail: String?) {
+        guard let progress = bulkRotation else { return }
+        bulkRotation = nil
+        if route == .grid, let current = selection {
+            let remaining = current.subtracting(progress.completed.map(\.localIdentifier))
+            selection = remaining.isEmpty ? nil : remaining
+        }
+        mediaCopyJob.dismissStatus()
+        let summary = "\(progress.saved) of \(progress.total) rotated copies saved. Your originals are unchanged."
+        store.message = detail.map { summary + " " + $0 } ?? summary
+    }
+
     private func startBatch() {
         guard canSubmitSelection, let selection else { return }
         guard let accessible = store.exactAccessibleAssets(for: selection.sorted()) else {
@@ -1510,6 +2314,7 @@ struct GalleryView: View {
 
     private func reconcileLibrary() {
         if !store.canRead {
+            stopBulkRotation()
             cancelFade()
             if case .bestShot(.library) = inlineMode { closeInlineMode() }
             if case .transform = inlineMode { closeInlineMode() }
@@ -1959,16 +2764,18 @@ struct FadeComparisonScreen: View {
                 }
                 .padding(.horizontal, 12).padding(.top, 8)
                 Spacer(minLength: 0)
-                if demoMode && comparisonHint && ready && !hidesHUD {
-                    Text("Demo · Hold to see B, drag to blend, release for A. Use the Show or Hide controls button.")
-                        .font(.footnote.weight(.medium)).padding(8).galleryGlass(in: Capsule())
-                        .padding(.horizontal, 12).allowsHitTesting(false)
-                }
                 if ready && !hidesHUD {
                     bottomControls
                         .padding(.horizontal, 12).padding(.bottom, 8)
                         .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 }
+            }
+            if demoMode && comparisonHint && ready && !hidesHUD && !busy {
+                Text("Hold to see B. Drag to blend. Release for A.")
+                    .font(.footnote.weight(.semibold)).multilineTextAlignment(.center)
+                    .padding(12).galleryGlass(in: RoundedRectangle(cornerRadius: 18))
+                    .frame(maxWidth: 260).accessibilityIdentifier("demo-comparison-hint")
+                    .allowsHitTesting(false)
             }
         }
         .foregroundStyle(GalleryTheme.ink)

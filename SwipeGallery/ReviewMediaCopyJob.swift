@@ -327,6 +327,20 @@ struct ReviewQuickRotation<Snapshot> {
     }
 }
 
+/// A batch is an immutable list of exact selected snapshots. The single-copy
+/// owner remains responsible for source verification, rendering and receipts.
+struct ReviewBulkRotation<Snapshot> {
+    let items: [Snapshot]
+    private(set) var saved = 0
+    private(set) var stopRequested = false
+    init(items: [Snapshot]) { self.items = items }
+    var current: Snapshot? { !stopRequested && items.indices.contains(saved) ? items[saved] : nil }
+    var completed: ArraySlice<Snapshot> { items.prefix(saved) }
+    var total: Int { items.count }
+    mutating func recordSaved() { if saved < total { saved += 1 } }
+    mutating func stop() { stopRequested = true }
+}
+
 #if canImport(UIKit)
 
 enum ReviewCopySource {

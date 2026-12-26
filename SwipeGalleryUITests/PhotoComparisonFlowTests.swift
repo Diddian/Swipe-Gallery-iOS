@@ -14,7 +14,7 @@ final class PhotoComparisonFlowTests: XCTestCase {
 
     @MainActor
     private func openPair(_ app: XCUIApplication) throws -> (String?, String, String) {
-        let queue = app.buttons["queue"]
+        let queue = app.buttons["gallery-tools"]
         XCTAssertTrue(queue.waitForExistence(timeout: 10))
         let originalQueue = queue.value as? String
         // XCTest may use a cloned disposable app identity after the runner's
@@ -41,19 +41,16 @@ final class PhotoComparisonFlowTests: XCTestCase {
             XCTAssertEqual(app.buttons.matching(identifier: "skip-swipe-coach").count, 1)
             coach.tap()
         }
-        let reviewDock = app.descendants(matching: .any)["review-dock"]
-        XCTAssertTrue(reviewDock.waitForExistence(timeout: 10))
-        for id in ["delete", "undo", "rate", "keep"] {
-            XCTAssertEqual(app.buttons.matching(identifier: id).count, 1,
-                           "Review dock must retain the unique child identifier: \(id)")
-        }
+        let tools = app.buttons["gallery-tools"]
+        XCTAssertTrue(tools.waitForExistence(timeout: 10) && tools.isHittable)
+        XCTAssertFalse(app.buttons["delete"].exists || app.buttons["keep"].exists || app.buttons["rate"].exists)
+        assertNoReviewMenuDuplicates(app); inspectTool(app, "rate")
         let gallery = app.buttons["open-grid"]
         XCTAssertTrue(gallery.waitForExistence(timeout: 10) && gallery.isEnabled && gallery.isHittable,
                       "Real review tool gallery entry must be ready after loading fixture media")
         XCTAssertEqual(app.buttons.matching(identifier: "open-grid").count, 1)
         gallery.tap()
-        let open = app.buttons["open-fade-comparison"]
-        XCTAssertTrue(open.waitForExistence(timeout: 10) && open.isEnabled)
+        XCTAssertTrue(app.buttons["gallery-tools"].waitForExistence(timeout: 10))
         XCTAssertTrue(app.scrollViews["photo-grid"].exists, "Use the existing gallery")
         // In the grid (without bulk selection), the floating navigation dock
         // replaces the review action dock. The review tool gallery button is absent
@@ -74,7 +71,7 @@ final class PhotoComparisonFlowTests: XCTestCase {
         XCTAssertTrue(third.waitForExistence(timeout: 10) && third.isHittable)
         let entryA = first.label, entryB = second.label
         // Ordinal cells and explicit A/B values remain decisive even when date labels coincide.
-        open.tap()
+        tapTool(app, "open-fade-comparison")
         let start = app.buttons["start-fade-comparison"]
         XCTAssertTrue(start.waitForExistence(timeout: 5))
         XCTAssertFalse(start.isEnabled, "Zero choices cannot compare")
@@ -83,7 +80,7 @@ final class PhotoComparisonFlowTests: XCTestCase {
         // The disposable fixture includes a video newer than the stills.
         // Never silently omit the negative selection test if the gallery route is broken.
         let video = cells.matching(NSPredicate(format: "label BEGINSWITH 'Video,'")).firstMatch
-        if !video.waitForExistence(timeout: 5) || !video.isHittable { app.scrollViews["photo-grid"].swipeDown() }
+        if !video.waitForExistence(timeout: 5) || !video.isHittable { app.scrollViews["photo-grid"].swipeUp() }
         XCTAssertTrue(video.waitForExistence(timeout: 10) && video.isHittable, "Seeded video must be visible")
         XCTAssertFalse(video.isEnabled, "Video is explicitly unavailable for still comparison")
         video.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
@@ -198,19 +195,19 @@ final class PhotoComparisonFlowTests: XCTestCase {
         XCTAssertFalse(app.buttons["start-fade-comparison"].exists)
         // Re-enter picker, select only A, then cancel and navigate back to Review.
         // The Review dock is deliberately hidden while picking, so use visible Cancel.
-        app.buttons["open-fade-comparison"].tap()
+        tapTool(app, "open-fade-comparison")
         XCTAssertFalse(app.buttons["start-fade-comparison"].isEnabled)
         let photo = cells.matching(NSPredicate(format: "label BEGINSWITH 'Photo,'")).firstMatch
         photo.tap(); requireValue(photo,"Photo A")
         app.buttons["Cancel"].tap()
         XCTAssertFalse(app.buttons["start-fade-comparison"].exists)
         app.buttons["Back to review"].tap()
-        XCTAssertTrue(app.buttons["queue"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.buttons["gallery-tools"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["start-fade-comparison"].exists)
         XCTAssertFalse(app.buttons["comparison-export"].exists)
-        XCTAssertEqual(app.buttons["queue"].value as? String,queue,"No queue changes without review action")
+        XCTAssertEqual(app.buttons["gallery-tools"].value as? String,queue,"No queue changes without review action")
         app.buttons["open-grid"].tap()
-        app.buttons["open-fade-comparison"].tap()
+        tapTool(app, "open-fade-comparison")
         XCTAssertFalse(app.buttons["start-fade-comparison"].isEnabled)
         XCTAssertFalse(cells.matching(NSPredicate(format: "label BEGINSWITH 'Photo,'")).firstMatch.isSelected)
         app.buttons["Cancel"].tap()
@@ -252,15 +249,15 @@ final class PhotoComparisonFlowTests: XCTestCase {
         XCTAssertTrue(originalA.exists && originalB.exists, "Both original stills remain in Photos")
         XCTAssertFalse(originalA.isSelected || originalB.isSelected, "Both comparison selections clear")
         app.buttons["Back to review"].tap()
-        XCTAssertTrue(app.buttons["queue"].waitForExistence(timeout: 5))
-        XCTAssertEqual(app.buttons["queue"].value as? String,queue)
+        XCTAssertTrue(app.buttons["gallery-tools"].waitForExistence(timeout: 5))
+        XCTAssertEqual(app.buttons["gallery-tools"].value as? String,queue)
     }
 
     // Follow-up acceptance uses the same real permission and gallery route, without
     // duplicating the full inherited picker sequence in every independent case.
     @MainActor
     private func openFollowupGallery(_ app: XCUIApplication) -> String? {
-        let queue = app.buttons["queue"]
+        let queue = app.buttons["gallery-tools"]
         XCTAssertTrue(queue.waitForExistence(timeout: 10))
         let count = queue.value as? String
         let access = app.buttons["Allow Photos access"]
@@ -277,7 +274,8 @@ final class PhotoComparisonFlowTests: XCTestCase {
         XCTAssertTrue(gallery.waitForExistence(timeout: 10) && gallery.isEnabled && gallery.isHittable)
         gallery.tap()
         XCTAssertTrue(app.scrollViews["photo-grid"].waitForExistence(timeout: 10))
-        XCTAssertTrue(app.buttons["open-fade-comparison"].exists)
+        XCTAssertTrue(app.buttons["gallery-tools"].exists)
+        XCTAssertFalse(app.buttons["open-fade-comparison"].exists)
         return count
     }
 
@@ -285,9 +283,9 @@ final class PhotoComparisonFlowTests: XCTestCase {
     private func setComparisonAutoStart(_ app: XCUIApplication, enabled: Bool, initial: Bool? = nil) {
         let back = app.buttons["Back to review"]
         if back.exists { back.tap() }
-        let settings = app.buttons["gallery-settings"]
+        let settings = app.buttons["gallery-tools"]
         XCTAssertTrue(settings.waitForExistence(timeout: 5) && settings.isHittable)
-        settings.tap()
+        tapTool(app, "gallery-settings")
         let toggle = app.switches["gallery-settings-comparison-skip-confirmation"]
         for _ in 0..<3 where !toggle.exists || !toggle.isHittable { app.swipeUp() }
         XCTAssertTrue(toggle.waitForExistence(timeout: 5) && toggle.isHittable)
@@ -314,10 +312,10 @@ final class PhotoComparisonFlowTests: XCTestCase {
         let photos = cells.matching(NSPredicate(format: "label BEGINSWITH 'Photo,'"))
         let first = photos.element(boundBy: 0), second = photos.element(boundBy: 1)
         XCTAssertTrue(second.waitForExistence(timeout: 10) && second.isHittable)
-        app.buttons["open-fade-comparison"].tap()
+        tapTool(app, "open-fade-comparison")
         let stage = app.descendants(matching: .any)["hold-fade"].firstMatch
         let video = cells.matching(NSPredicate(format: "label BEGINSWITH 'Video,'")).firstMatch
-        if !video.waitForExistence(timeout: 5) || !video.isHittable { app.scrollViews["photo-grid"].swipeDown() }
+        if !video.waitForExistence(timeout: 5) || !video.isHittable { app.scrollViews["photo-grid"].swipeUp() }
         XCTAssertTrue(video.waitForExistence(timeout: 5) && video.isHittable && !video.isEnabled)
         video.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertFalse(stage.exists || video.isSelected)
@@ -344,6 +342,41 @@ final class PhotoComparisonFlowTests: XCTestCase {
         app.launch()
         let queue = openFollowupGallery(app)
         setComparisonAutoStart(app, enabled: true, initial: false)
+        // Demo reads the actual automatic comparison preference without
+        // writing it or changing the mounted live Gallery state.
+        tapTool(app, "gallery-settings")
+        let demoEntry = app.buttons["gallery-settings-demo"]
+        XCTAssertTrue(demoEntry.waitForExistence(timeout: 5) && demoEntry.isHittable)
+        demoEntry.tap()
+        let demo = app.descendants(matching: .any)["demo-gallery"].firstMatch
+        XCTAssertTrue(demo.waitForExistence(timeout: 10))
+        app.buttons["open-grid"].tap()
+        let demoGrid = app.scrollViews["photo-grid"]
+        XCTAssertTrue(demoGrid.waitForExistence(timeout: 5))
+        tapTool(app, "open-fade-comparison")
+        let demoPhotos = demoGrid.descendants(matching: .any).matching(identifier: "grid-item")
+        let demoA = demoPhotos.matching(NSPredicate(format: "label == %@", "Photo, Landscape before edit")).firstMatch
+        let demoB = demoPhotos.matching(NSPredicate(format: "label == %@", "Photo, Landscape after edit")).firstMatch
+        let demoHint = app.staticTexts["demo-gesture-hint"]
+        XCTAssertTrue(demoHint.waitForExistence(timeout: 5))
+        XCTAssertEqual(demoHint.label, "Choose photo A")
+        XCTAssertFalse(app.buttons["start-fade-comparison"].exists, "Skip setting removes the extra Demo CTA")
+        XCTAssertTrue(demoA.waitForExistence(timeout: 5) && demoA.isHittable && demoB.isHittable)
+        demoA.tap(); requireValue(demoA, "Photo A")
+        XCTAssertEqual(demoHint.label, "Choose photo B")
+        demoA.tap()
+        XCTAssertEqual(demoHint.label, "Choose photo A", "Changing an ordered pick updates instruction")
+        demoA.tap(); requireValue(demoA, "Photo A")
+        demoB.tap()
+        let demoStage = app.descendants(matching: .any)["hold-fade"].firstMatch
+        XCTAssertTrue(demoStage.waitForExistence(timeout: 15), "Automatic Demo starts when the second distinct still is picked")
+        XCTAssertFalse(app.buttons["start-fade-comparison"].exists)
+        requireValue(demoStage, "A")
+        closeComparison(app)
+        tapTool(app, "gallery-settings")
+        XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: demo)], timeout: 8), .completed)
+        XCTAssertTrue(app.scrollViews["photo-grid"].waitForExistence(timeout: 5), "Exit restores live Gallery")
+        XCTAssertEqual(app.buttons["gallery-tools"].value as? String, queue)
         openFollowupPair(app, auto: true)
         let stage = app.descendants(matching: .any)["hold-fade"].firstMatch
         let frame = stage.frame
@@ -374,7 +407,7 @@ final class PhotoComparisonFlowTests: XCTestCase {
         openFollowupPair(app, auto: false)
         closeComparison(app)
         app.buttons["Back to review"].tap()
-        XCTAssertEqual(app.buttons["queue"].value as? String, queue)
+        XCTAssertEqual(app.buttons["gallery-tools"].value as? String, queue)
     }
 
     private var timingIDs: [String] {
@@ -475,6 +508,6 @@ final class PhotoComparisonFlowTests: XCTestCase {
         XCTAssertEqual(try timingValues(app), defaults)
         closeComparison(app)
         app.buttons["Back to review"].tap()
-        XCTAssertEqual(app.buttons["queue"].value as? String, queue)
+        XCTAssertEqual(app.buttons["gallery-tools"].value as? String, queue)
     }
 }

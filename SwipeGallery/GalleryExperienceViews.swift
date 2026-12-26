@@ -100,6 +100,23 @@ extension View {
 enum GalleryDockMetrics {
     static let itemHeight: CGFloat = 50
     static let navigationPadding: CGFloat = 3
+    /// Photos bottom anchors share the same 61-point exterior diameter.
+    static let bottomAnchorDiameter: CGFloat = 61
+    static let bottomItemHeight = bottomAnchorDiameter - 2 * navigationPadding
+    // Measured native Photos reference (430pt-wide iPhone): the leading
+    // route capsule is 187pt wide, both outer anchors sit 20pt from edges.
+    static let bottomHorizontalInset: CGFloat = 20
+    static let bottomControlSpacing: CGFloat = 12
+    static let compactRouteItemWidth: CGFloat = 90.5
+    static let bottomPhysicalInset: CGFloat = 20
+
+    /// A root-captured system inset is the sole vertical placement authority.
+    /// 34pt safe area -> -14pt layout padding -> 20pt physical bottom.
+    /// No inset yet means keep the safe-area default rather than guessing.
+    static func bottomPadding(safeArea: CGFloat?) -> CGFloat {
+        guard let safeArea, safeArea.isFinite else { return 0 }
+        return bottomPhysicalInset - max(0, safeArea)
+    }
 }
 
 /// The chrome is one material. Buttons are content, never separate glass tiles.
@@ -128,16 +145,15 @@ struct GalleryHeaderTextButton: View {
     let title: LocalizedStringKey
     let action: () -> Void
     var body: some View {
-        GalleryControlGroup {
-            Button(action: action) {
-                Text(title)
-                    .font(.subheadline.weight(.semibold))
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: 44)
-                    .contentShape(Capsule())
-            }
-            .buttonStyle(GalleryPressStyle())
+        Button(action: action) {
+            Text(title)
+                .font(.subheadline.weight(.semibold))
+                .padding(.horizontal, 18)
+                .frame(minHeight: 44)
+                .contentShape(Capsule())
         }
+        .buttonStyle(GalleryPressStyle())
+        .galleryGlass(in: Capsule(), interactive: true)
     }
 }
 
@@ -149,7 +165,7 @@ struct GalleryComparisonStartButton: View {
             Button(action: action) {
                 Text("Compare A and B")
                     .font(.subheadline.weight(.semibold))
-                    .frame(maxWidth: .infinity, minHeight: GalleryDockMetrics.itemHeight)
+                    .frame(maxWidth: .infinity, minHeight: GalleryDockMetrics.bottomItemHeight)
                     .foregroundStyle(.white)
                     .background(Color.accentColor, in: Capsule())
                     .contentShape(Capsule())
@@ -176,15 +192,151 @@ struct ReviewDock<Content: View>: View {
     }
 }
 
+/// Ordinary Review and Library use the same bottom edge. Existing modes
+/// (crop, transform, batch and Best Shot) keep their own action layouts.
+/// Width fallback stacks the actions without shrinking any touch target.
+struct GalleryReviewShell<Routes: View, Actions: View, Tools: View>: View {
+    var showsActions = true
+    var bottomSafeArea: CGFloat? = nil
+    @ViewBuilder let routes: () -> Routes
+    @ViewBuilder let actions: () -> Actions
+    @ViewBuilder let tools: () -> Tools
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 0) {
+                routeGroup
+                Spacer(minLength: GalleryDockMetrics.bottomControlSpacing)
+                trailingGroup
+            }
+            // Only unusual compact widths require a second row. The route
+            // and Actions anchors stay at the same leading/trailing edges.
+            VStack(spacing: 8) {
+                if showsActions { actionGroup.frame(maxWidth: .infinity, alignment: .trailing) }
+                HStack(spacing: 0) {
+                    routeGroup
+                    Spacer(minLength: GalleryDockMetrics.bottomControlSpacing)
+                    tools().fixedSize(horizontal: true, vertical: false)
+                }
+            }
+        }
+        .padding(.horizontal, GalleryDockMetrics.bottomHorizontalInset)
+        .padding(.bottom, GalleryDockMetrics.bottomPadding(safeArea: bottomSafeArea))
+        .environment(\.galleryPhotoChrome, true)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: showsActions)
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("gallery-bottom-shell")
+    }
+
+    private var routeGroup: some View {
+        routes().fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var trailingGroup: some View {
+        HStack(spacing: GalleryDockMetrics.bottomControlSpacing) {
+            if showsActions { actionGroup }
+            tools().fixedSize(horizontal: true, vertical: false)
+        }
+    }
+
+    private var actionGroup: some View {
+        // A single conditional anchor, not a second glass group or a hidden
+        // disabled placeholder. The route and tools stay at opposite edges.
+        actions().fixedSize(horizontal: true, vertical: false)
+            .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(x: 6)))
+    }
+}
+
+/// The only ordinary-review decision control in the bottom shell.
+/// Its enabled state comes from the same existing Return action owner.
+struct GalleryReturnButton: View {
+    let item: GalleryActionItem
+
+    var body: some View {
+        Button {
+            guard item.enabled else { return }
+            UISelectionFeedbackGenerator().selectionChanged()
+            item.action()
+        } label: {
+            Image(systemName: item.symbol)
+                .font(.system(size: 24, weight: .semibold))
+                .foregroundStyle(Color.white)
+                .frame(width: GalleryDockMetrics.bottomAnchorDiameter,
+                       height: GalleryDockMetrics.bottomAnchorDiameter)
+                .contentShape(Circle())
+                .galleryGlass(in: Circle(), interactive: true)
+        }
+        .buttonStyle(GalleryPressStyle())
+        .disabled(!item.enabled)
+        .accessibilityLabel(Text(item.accessibilityTitle ?? item.title))
+        .accessibilityValue(item.value ?? "")
+        .accessibilityHint(item.hint ?? "")
+        .accessibilityIdentifier(item.identifier)
+    }
+}
+
+/// Photos-style title: date is real media metadata, in the user's locale.
+/// Missing timestamps are never replaced with an invented creation date.
+struct GalleryReviewDateTitle: View {
+    let date: Date?
+    var fallback: String = "Review"
+    var counter: String? = nil
+    var counterIdentifier = "review-position"
+    var caption: String? = nil
+    var remaining: Int? = nil
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(verbatim: fallback)
+                    .font(.largeTitle.weight(.bold)).tracking(-0.55)
+                    .accessibilityAddTraits(.isHeader).accessibilityIdentifier("review-title")
+                    .lineLimit(1).minimumScaleFactor(0.58)
+                if let date {
+                    Text(date, format: .dateTime.day().month(.abbreviated).year())
+                        .font(.subheadline.weight(.semibold)).foregroundStyle(GalleryTheme.ink)
+                        .lineLimit(1).minimumScaleFactor(0.75)
+                        .accessibilityIdentifier("review-date")
+                }
+                if let caption {
+                    Text(verbatim: caption).font(.caption.monospacedDigit()).foregroundStyle(GalleryTheme.secondary)
+                        .lineLimit(1).minimumScaleFactor(0.7).accessibilityIdentifier("demo-current-name")
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading)
+            if let counter {
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text(verbatim: counter)
+                        .font(.largeTitle.weight(.bold).monospacedDigit()).tracking(-0.55)
+                        .lineLimit(1).minimumScaleFactor(0.5)
+                        .multilineTextAlignment(.trailing)
+                        .accessibilityIdentifier(counterIdentifier)
+                    if let remaining, remaining >= 0 {
+                        Text("\(remaining.formatted()) remaining")
+                            .font(.subheadline.weight(.semibold).monospacedDigit())
+                            .foregroundStyle(GalleryTheme.ink)
+                            .lineLimit(1).minimumScaleFactor(0.65)
+                            .accessibilityIdentifier("review-remaining")
+                    }
+                }
+                .layoutPriority(1)
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
 /// One contextual navigation row, with the live route as its only selection
 /// owner. Preview geometry, touch lifecycle and lens motion stay local.
 struct GalleryRouteDock: View {
     let selected: Int
+    var compact = false
+    var onReselect: ((Int) -> Void)? = nil
     let onSelect: (Int) -> Void
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.galleryPhotoChrome) private var photoChrome
     @State private var rowSize: CGSize = .zero
     @GestureState private var touch: DragGesture.Value? = nil
     @State private var originSize: CGSize?
@@ -204,7 +356,11 @@ struct GalleryRouteDock: View {
     var body: some View {
         HStack(spacing: 0) {
             item("Review", symbol: "rectangle.stack.fill", identifier: "Back to review", index: 0)
-            item("Gallery", symbol: "square.grid.2x2.fill", identifier: "open-grid", index: 1)
+            if compact {
+                item("Library", symbol: "square.grid.2x2.fill", identifier: "open-grid", index: 1)
+            } else {
+                item("Gallery", symbol: "square.grid.2x2.fill", identifier: "open-grid", index: 1)
+            }
         }
         .background {
             GeometryReader { measured in
@@ -255,8 +411,13 @@ struct GalleryRouteDock: View {
                 Text(title).font(.caption.weight(preview == index ? .semibold : .medium))
                     .lineLimit(1).minimumScaleFactor(0.75)
             }
-            .foregroundStyle(preview == index ? Color(uiColor: .systemBlue) : GalleryTheme.secondary)
-            .frame(minWidth: 56, idealWidth: 72, maxWidth: .infinity, minHeight: GalleryDockMetrics.itemHeight)
+            .foregroundStyle(photoChrome
+                ? (preview == index ? Color.white : Color.white.opacity(0.92))
+                : (preview == index ? Color(uiColor: .systemBlue) : GalleryTheme.secondary))
+            .frame(minWidth: compact ? GalleryDockMetrics.compactRouteItemWidth : 56,
+                   idealWidth: compact ? GalleryDockMetrics.compactRouteItemWidth : 72,
+                   maxWidth: compact ? GalleryDockMetrics.compactRouteItemWidth : .infinity,
+                   minHeight: compact ? GalleryDockMetrics.bottomItemHeight : GalleryDockMetrics.itemHeight)
             .contentShape(Rectangle())
         }
         .buttonStyle(GalleryPressStyle())
@@ -289,7 +450,7 @@ struct GalleryRouteDock: View {
                     recordFixtureDrag(destination == nil ? .cancel : .commit)
                 }
                 clearTouch()
-                if let destination { select(destination) }
+                if let destination { select(destination, direct: !moved) }
             }
     }
 
@@ -306,8 +467,14 @@ struct GalleryRouteDock: View {
         #endif
     }
 
-    private func select(_ index: Int) {
-        guard isEnabled, scenePhase == .active, index != selected else { return }
+    private func select(_ index: Int, direct: Bool = true) {
+        guard isEnabled, scenePhase == .active else { return }
+        if index == selected {
+            // A stationary tap/accessibility action can scroll or exit an
+            // inspected item; sliding within the current route never does.
+            if direct { onReselect?(index) }
+            return
+        }
         UISelectionFeedbackGenerator().selectionChanged()
         onSelect(index)
     }
@@ -359,6 +526,77 @@ struct GalleryActionItem {
     }
 
     static var space: Self { .init(symbol: "circle", title: "", identifier: "placeholder", enabled: false, placeholder: true, action: {}) }
+}
+
+/// One native Photos-style tools menu, anchored by the same circular liquid
+/// glass on Review, Library and practice media. Menu rows remain real Buttons;
+/// opening, cancelling and scrolling the menu never dispatches an action.
+/// Asset and route identity are supplied by the owning view to discard stale menus.
+struct GalleryToolsMenu: View {
+    let items: [GalleryActionItem]
+    let context: String
+    var identifier = "gallery-tools"
+    var accessibilityTitle: LocalizedStringKey = "Tools"
+    var queueCount: String? = nil
+
+    private var availableItems: [GalleryActionItem] { items.filter { !$0.placeholder } }
+
+    var body: some View {
+        Menu {
+            ForEach(availableItems, id: \.identifier) { item in
+                Button(role: item.identifier == "delete" ? .destructive : nil) {
+                    guard item.enabled else { return }
+                    item.action()
+                } label: {
+                    Label {
+                        if let value = item.value, !value.isEmpty {
+                            // Include the current ratio/queue count in the visible
+                            // native label, not a second floating badge or tile.
+                            Text(item.title) + Text(verbatim: " · " + value)
+                        } else {
+                            Text(item.title)
+                        }
+                    } icon: {
+                        Image(systemName: item.symbol)
+                    }
+                }
+                .disabled(!item.enabled)
+                .accessibilityLabel(Text(item.accessibilityTitle ?? item.title))
+                .accessibilityValue(item.value ?? "")
+                .accessibilityHint(item.hint ?? "")
+                .accessibilityIdentifier(item.identifier)
+                if let title = item.alternateTitle, let action = item.alternateAction {
+                    Button(role: nil) {
+                        guard item.enabled else { return }
+                        action()
+                    } label: {
+                        Label(title, systemImage: "arrow.left.arrow.right")
+                    }
+                    .disabled(!item.enabled)
+                    .accessibilityIdentifier(item.identifier + "-alternate")
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis")
+                .font(.system(size: 20, weight: .semibold))
+                .foregroundStyle(GalleryTheme.ink)
+                .frame(width: GalleryDockMetrics.bottomAnchorDiameter, height: GalleryDockMetrics.bottomAnchorDiameter)
+                .contentShape(Circle())
+                .accessibilityHidden(true)
+        }
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
+        // Native system menus retain explicit contextual row order, including Settings last.
+        .menuOrder(.fixed)
+        .fixedSize(horizontal: true, vertical: true)
+        .tint(GalleryTheme.ink)
+        .galleryGlass(in: Circle(), interactive: true)
+        .disabled(availableItems.allSatisfy { !$0.enabled })
+        .accessibilityLabel(Text(accessibilityTitle))
+        .accessibilityValue(queueCount ?? availableItems.first(where: { $0.identifier == "queue" })?.value ?? "")
+        .accessibilityIdentifier(identifier)
+        .id(context)
+    }
 }
 
 /// The same lens, spring and touch geometry as GalleryRouteDock, but no
@@ -569,12 +807,13 @@ struct GallerySettingsView: View {
                     Text("Choose the fields and order shown after More. Basic photo information stays available.")
                 }
                 Section {
-                    NavigationLink {
-                        advanced
-                    } label: {
-                        Label("Advanced", systemImage: "slider.horizontal.3")
+                    Button(action: openDemo) {
+                        Label("Demo", systemImage: "rectangle.stack")
                     }
-                    .accessibilityIdentifier("gallery-settings-advanced")
+                    .disabled(!canOpenDemo)
+                    .accessibilityIdentifier("gallery-settings-demo")
+                } footer: {
+                    Text("Try Gallery and Review in an isolated sample library. The Settings gear exits Demo. Your photos and review history stay unchanged.")
                 }
                 Section("About") {
                     LabeledContent("Maintainer", value: "@Diddian")
@@ -597,19 +836,6 @@ struct GallerySettingsView: View {
         }
     }
 
-    private var advanced: some View {
-        List {
-            Section {
-                Button(action: openDemo) {
-                    Label("Demo", systemImage: "rectangle.stack")
-                }.disabled(!canOpenDemo).accessibilityIdentifier("gallery-settings-demo")
-            } footer: {
-                Text("Try the actual Gallery and Review controls in an isolated sample library. The Settings gear exits Demo. Your photos and review history stay unchanged.")
-            }
-        }
-        .navigationTitle("Advanced")
-        .navigationBarTitleDisplayMode(.inline)
-    }
 }
 
 /// Native List handles reorder accessibility, drag affordance and scrolling.
@@ -668,3 +894,150 @@ private struct GalleryMetadataSettingsView: View {
     }
 }
 
+
+// Bounded, local-only filmstrip. The caller supplies its authoritative route
+// window; this component does not fetch or enumerate Photos, or make decisions.
+struct GalleryThumbnailCarousel: View {
+    let items: [GalleryMediaSource]
+    let selectedID: String
+    let onSelect: (String) -> Void
+    var onScrubChange: ((Bool) -> Void)? = nil
+    var animateRemoval = false
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var scrollID: String?
+    @State private var userScrolling = false
+    @State private var widthAnchor: String?
+    @State private var lastSentID: String?
+    private let cellHeight: CGFloat = 44
+    private let gap: CGFloat = 2
+
+    // The parent freezes this exact route window until native scrolling settles.
+    private var bounded: [GalleryMediaSource] { Array(items.prefix(15)) }
+    private var visibleIDs: [String] { bounded.map(\.localIdentifier) }
+    private var anchorID: String { userScrolling ? (widthAnchor ?? selectedID) : selectedID }
+
+    private func beginScrub() {
+        guard !userScrolling else { return }
+        widthAnchor = selectedID
+        lastSentID = selectedID
+        userScrolling = true
+        onScrubChange?(true)
+    }
+
+    private func choose(_ id: String?) {
+        guard userScrolling, let id, visibleIDs.contains(id), id != lastSentID else { return }
+        lastSentID = id
+        if id != selectedID { onSelect(id) }
+    }
+
+    private func finishScrub() {
+        guard userScrolling else { return }
+        userScrolling = false
+        widthAnchor = nil
+        lastSentID = nil
+        onScrubChange?(false)
+    }
+
+    private func center(_ id: String) {
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: GalleryMotion.quickFadeSeconds)) { scrollID = id }
+    }
+
+    var body: some View {
+        if visibleIDs.contains(selectedID) {
+            GeometryReader { proxy in
+                let rail = ScrollView(.horizontal) {
+                    LazyHStack(spacing: gap) {
+                        ForEach(bounded, id: \.localIdentifier) { source in
+                            let selected = source.localIdentifier == selectedID
+                            // Keep the laid-out widths stable during a physical scrub.
+                            // The selected visual is wider at rest, and bright while moving.
+                            let width: CGFloat = source.localIdentifier == anchorID ? 30 : 20
+                            Button {
+                                finishScrub()
+                                if !selected { onSelect(source.localIdentifier) }
+                            } label: {
+                                GalleryCarouselThumbnail(source: source, selected: selected, width: width, height: 30)
+                                    .frame(width: width, height: cellHeight)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(GalleryPressStyle())
+                            .accessibilityLabel(Text(source.mediaType == .video ? "Video, \(source.creationLabel)" : "Photo, \(source.creationLabel)"))
+                            .accessibilityAddTraits(selected ? .isSelected : [])
+                            .accessibilityValue(selected ? "Current" : "")
+                            .accessibilityIdentifier("review-carousel-item")
+                            .id(source.localIdentifier)
+                            .transition(.opacity)
+                        }
+                    }
+                    .scrollTargetLayout()
+                    .animation(animateRemoval && !reduceMotion && !userScrolling ? .easeInOut(duration: GalleryMotion.quickFadeSeconds) : nil, value: visibleIDs)
+                }
+                .contentMargins(.horizontal, max(0, (proxy.size.width - 30) / 2), for: .scrollContent)
+                .scrollIndicators(.hidden)
+                .scrollTargetBehavior(.viewAligned)
+                .scrollPosition(id: $scrollID, anchor: .center)
+                .onAppear { scrollID = selectedID }
+                .onDisappear { finishScrub() }
+                .onChange(of: scrollID) { _, id in choose(id) }
+                .onChange(of: selectedID) { _, selected in
+                    // Parent selection changes continuously during scrub. Never
+                    // recenter in response, or the next physical target jumps.
+                    guard !userScrolling else { return }
+                    center(selected)
+                }
+                .onChange(of: visibleIDs) { _, ids in
+                    guard ids.contains(selectedID), !userScrolling else { return }
+                    scrollID = selectedID
+                }
+                if #available(iOS 18.0, *) {
+                    rail.onScrollPhaseChange { _, phase in
+                        if phase == .interacting { beginScrub() }
+                        guard phase == .idle, userScrolling else { return }
+                        choose(scrollID)
+                        finishScrub()
+                    }
+                } else {
+                    // Older systems support native scroll positioning plus taps.
+                    // Do not infer a review decision from an unfinished scroll.
+                    rail
+                }
+            }
+            .frame(height: cellHeight)
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Nearby media")
+            .accessibilityIdentifier("review-carousel")
+        }
+    }
+}
+
+private struct GalleryCarouselThumbnail: View {
+    let source: GalleryMediaSource
+    let selected: Bool
+    let width: CGFloat
+    let height: CGFloat
+    @State private var image: UIImage?
+
+    var body: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 5).fill(GalleryTheme.surface)
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else {
+                Image(systemName: source.mediaType == .video ? "video" : "photo")
+                    .font(.caption).foregroundStyle(GalleryTheme.secondary)
+            }
+        }
+        .frame(width: width, height: height)
+        .clipped()
+        .clipShape(RoundedRectangle(cornerRadius: 5))
+        .opacity(selected ? 1 : 0.85)
+        .accessibilityHidden(true)
+        .task(id: source.fingerprint) {
+            image = nil
+            let loaded = await source.image(edge: 144, download: false, fast: true)
+            guard !Task.isCancelled else { return }
+            image = loaded
+        }
+    }
+}

@@ -25,7 +25,7 @@ checks = [
      "let following" in decide and "current = deck[following]" in decide and "refill(minimum: max(24" in decide),
     ("undo focuses restored item using the same refreshed chronology",
      "refresh(preferredID: first.localIdentifier)" in undo and "deck.insert(contentsOf:" not in undo),
-    ("Photos access remains enforced", "guard canRead else { library = nil; deck = []; current = nil; return }" in refresh),
+    ("Photos access remains enforced", "guard canRead else { library = nil; deck = []; reviewDeckIDs.removeAll(); current = nil; reviewRemaining = nil; reviewDecidedIndices = []; return }" in refresh),
     ("already reviewed and duplicate media are not inserted",
      refresh.count("ledger.decisions[asset.localIdentifier] == nil") == 2 and refresh.count("included.insert(asset.localIdentifier).inserted") == 2),
     ("keep the original PhotoKit date order and include bursts",

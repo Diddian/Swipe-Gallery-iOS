@@ -7,6 +7,9 @@ read = lambda file: (root / "SwipeGallery" / (file + ".swift")).read_text()
 glass, dock, app, card = map(read, ["GalleryGlass", "GalleryExperienceViews", "SwipeGalleryApp", "ReviewCard"])
 nav = dock.partition("struct GalleryRouteDock:")[2].partition("struct GalleryActionItem")[0]
 lens = glass.partition("struct GalleryNavigationLens:")[2]
+shell = dock.partition("struct GalleryReviewShell<")[2].partition("struct GalleryReturnButton")[0]
+returned = dock.partition("struct GalleryReturnButton")[2].partition("struct GalleryReviewDateTitle")[0]
+tools = dock.partition("struct GalleryToolsMenu")[2].partition("struct GallerySlidingActions")[0]
 checks = {
     "one eligible iOS 26 effect owner": glass.count(".glassEffect(") == 1 and "if #available(iOS 26" in glass
         and ".glassEffect(" not in lens and "GalleryNavigationLens(lifted:" in nav
@@ -23,6 +26,13 @@ checks = {
     "no motion with Reduce Motion": "interactive(interactive && !reduceMotion)" in glass and "reduceMotion ? .identity : .opacity" in app
         and "lensAnimation: Animation? { reduceMotion ? nil :" in nav and "pressed && !reduceMotion" in nav,
     "stage has no glass": ".glassEffect(" not in card,
+    "ordinary surfaces all use the same native glass owner, no nested action group":
+        "actions().fixedSize(horizontal: true, vertical: false)" in shell and "GalleryControlGroup { actions() }" not in shell
+        and returned.count(".galleryGlass(in: Circle(), interactive: true)") == 1
+        and tools.count(".galleryGlass(in: Circle(), interactive: true)") == 1
+        and ".glassEffect(" not in dock and "foregroundStyle(Color.white)" in returned
+        and "static let bottomAnchorDiameter: CGFloat = 61" in dock,
+
 
 }
 for name, passed in checks.items():

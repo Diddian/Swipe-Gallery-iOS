@@ -12,7 +12,7 @@ fixed={"snapshotAvailable","ledgerUnchanged","archiveUnchanged","receiptFilesUnc
        "photosCountUnchanged","currentIdentityUnchanged","routeStateUnchanged","preferencesUnchanged"}
 events=["comparison.scrub.begin","comparison.scrub.blend","comparison.scrub.end","review.metadata-hold.began","review.pinch-zoom.ended",
         "navigation.drag.begin","navigation.drag.cancel","navigation.drag.begin","navigation.drag.commit"]
-for intent in ("tap","tap","cancel","tap","tap","drag","drag","tap","tap","drag","tap","drag","cancel"):
+for intent in ("tap","cancel","drag","drag","tap","cancel","tap"):
     events += {"tap":["action.slide.direct"],"drag":["action.slide.preview","action.slide.commit","action.slide.dispatch"],
                "cancel":["action.slide.preview","action.slide.cancel"]}[intent]
 with tempfile.TemporaryDirectory(prefix="swipe-demo-receipt-") as d:

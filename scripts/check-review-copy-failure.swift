@@ -6,6 +6,22 @@ import AVFoundation
 @main
 struct CheckReviewCopyFailure {
     static func main() throws {
+        // A stopped batch never yields a later source, including when Photos
+        // confirms the active submission after Stop was requested.
+        var batch = ReviewBulkRotation(items: ["first", "second", "third"])
+        precondition(batch.current == "first" && batch.saved == 0 && batch.total == 3)
+        batch.recordSaved()
+        precondition(batch.current == "second" && Array(batch.completed) == ["first"])
+        batch.stop()
+        precondition(batch.current == nil && batch.stopRequested)
+        batch.recordSaved() // late confirmed current Photos receipt
+        precondition(batch.current == nil && Array(batch.completed) == ["first", "second"])
+        var whole = ReviewBulkRotation(items: [1, 2])
+        whole.recordSaved(); precondition(whole.current == 2)
+        whole.recordSaved(); precondition(whole.current == nil && whole.saved == 2)
+        whole.recordSaved(); precondition(whole.saved == 2)
+        let empty = ReviewBulkRotation(items: [Int]())
+        precondition(empty.current == nil && empty.saved == 0)
         let diskFull = NSError(domain: NSCocoaErrorDomain,
             code: CocoaError.Code.fileWriteOutOfSpace.rawValue,
             userInfo: [NSLocalizedDescriptionKey: "PRIVATE_PATH/clip.mov"])

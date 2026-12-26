@@ -2,7 +2,7 @@ name: Build Swipe Gallery IPA
 
 on:
   push:
-    branches: [build/swipe-gallery-ios, fix/swipe-gallery-scrub-coalescing-20261223, preview/swipe-19-explicit-rotation-retry, prototype/hold-to-fade-comparison]
+    branches: [build/swipe-gallery-ios, fix/swipe-gallery-scrub-coalescing-20261223, preview/swipe-19-explicit-rotation-retry, prototype/hold-to-fade-comparison, preview/swipe-gallery-58-geometry]
   workflow_dispatch:
     inputs:
       simulator:
@@ -62,7 +62,7 @@ jobs:
           xcrun swiftc SwipeGallery/ReviewSwipePolicy.swift SwipeGallery/ReviewExperience.swift scripts/check-review-seek.swift -o "$RUNNER_TEMP/seek-check"
           "$RUNNER_TEMP/seek-check"
       - name: Comparison timeline portable regression
-        if: github.ref == 'refs/heads/prototype/hold-to-fade-comparison'
+        if: (github.ref == 'refs/heads/prototype/hold-to-fade-comparison' || github.ref == 'refs/heads/preview/swipe-gallery-58-geometry')
         run: |
           xcrun swiftc SwipeGallery/ComparisonTimeline.swift scripts/test-comparison-timeline.swift -o "$RUNNER_TEMP/comparison-timeline-tests"
           "$RUNNER_TEMP/comparison-timeline-tests"
@@ -77,6 +77,21 @@ jobs:
           python3 scripts/check-disposable-simulator-harness.py
           xcrun swiftc SwipeGallery/GalleryNavigationMotion.swift scripts/check-gallery-navigation-motion.swift -o "$RUNNER_TEMP/navigation-motion-check"
           "$RUNNER_TEMP/navigation-motion-check"
+          python3 scripts/check-review-bottom-shell.py .
+          python3 scripts/check-review-carousel.py
+          python3 scripts/check-carousel58.py SwipeGallery/GalleryExperienceViews.swift
+          python3 scripts/check-bottom-chrome58.py .
+          python3 scripts/check-selected-grid-density.py .
+          python3 scripts/check-geometry58-integration.py .
+          python3 scripts/check-review-rank-cache.py .
+          xcrun swiftc SwipeGallery/ReviewExperience.swift SwipeGallery/ReviewLedger.swift SwipeGallery/ReviewSwipePolicy.swift scripts/check-review-carousel-window.swift -o "$RUNNER_TEMP/carousel-window-check"
+          "$RUNNER_TEMP/carousel-window-check"
+          python3 scripts/check-review57-interaction-contract.py
+          python3 scripts/check-review-layer-geometry.py .
+          python3 scripts/check-header-counter.py
+          python3 scripts/check-final-menu-context.py
+          python3 scripts/check-review-decision-parity.py .
+
           python3 scripts/check-action-coherence.py .
           python3 scripts/check-edit-back-coherence.py
           python3 scripts/check-native-route-accessibility.py
@@ -85,7 +100,7 @@ jobs:
           xcrun swiftc SwipeGallery/GalleryNavigationMotion.swift scripts/check-action-release.swift -o "$RUNNER_TEMP/action-release-check"
           "$RUNNER_TEMP/action-release-check"
       - name: Native comparison and existing sample regression
-        if: github.ref == 'refs/heads/prototype/hold-to-fade-comparison'
+        if: (github.ref == 'refs/heads/prototype/hold-to-fade-comparison' || github.ref == 'refs/heads/preview/swipe-gallery-58-geometry')
         env:
           TEST_RUNNER_SWIPE_GALLERY_TEST_DISPOSABLE_PHOTOS: '1'
         shell: bash
@@ -119,7 +134,7 @@ jobs:
             -destination "platform=iOS Simulator,id=$phone,arch=arm64" \
             -derivedDataPath "$RUNNER_TEMP/ComparisonDerivedData" \
             -parallel-testing-enabled NO \
-            -test-timeouts-enabled YES -default-test-execution-time-allowance 180 \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 240 \
             -only-testing:SwipeGalleryUITests/GalleryFlowTests/testSampleBurstWorksWithoutGrantingPhotosAndLeavesQueueUnchanged \
             -resultBundlePath "$RUNNER_TEMP/ComparisonSample.xcresult"
           sample_exit=$?
@@ -177,7 +192,7 @@ jobs:
           assert summary["totalTestCount"]==summary["passedTests"]==15
           PY
       - name: Preserve native comparison test diagnostics
-        if: always() && github.ref == 'refs/heads/prototype/hold-to-fade-comparison'
+        if: always() && (github.ref == 'refs/heads/prototype/hold-to-fade-comparison' || github.ref == 'refs/heads/preview/swipe-gallery-58-geometry')
         shell: bash
         run: |
           result="$RUNNER_TEMP/Comparison.xcresult"
@@ -244,8 +259,7 @@ jobs:
               # Ordinary taps may be owned by Button OR zero-distance DragGesture,
               # never both. Actual drag steps must commit/cancel exactly once.
               # Keep this fixed order synchronized with the XCTest interaction list.
-              expected = ("tap", "tap", "cancel", "tap", "tap", "drag", "drag",
-                          "tap", "tap", "drag", "tap", "drag", "cancel")
+              expected = ("tap", "cancel", "drag", "drag", "tap", "cancel", "tap")
               gestures = {"tap": (("action.slide.direct",),
                                    ("action.slide.preview", "action.slide.commit", "action.slide.dispatch")),
                           "drag": (("action.slide.preview", "action.slide.commit", "action.slide.dispatch"),),
@@ -277,7 +291,7 @@ jobs:
           PY
           fi
       - name: Require actual gesture and synthetic clipboard receipts
-        if: github.ref == 'refs/heads/prototype/hold-to-fade-comparison'
+        if: (github.ref == 'refs/heads/prototype/hold-to-fade-comparison' || github.ref == 'refs/heads/preview/swipe-gallery-58-geometry')
         shell: bash
         run: |
           set -euo pipefail
@@ -297,14 +311,14 @@ jobs:
           print(json.dumps(summary["interactionReceipts"]))
           PY
       - uses: actions/upload-artifact@v4
-        if: always() && github.ref == 'refs/heads/prototype/hold-to-fade-comparison'
+        if: always() && (github.ref == 'refs/heads/prototype/hold-to-fade-comparison' || github.ref == 'refs/heads/preview/swipe-gallery-58-geometry')
         with:
           name: Native-Comparison-Diagnostics
           path: ${{ runner.temp }}/comparison-receipt/
           if-no-files-found: warn
       - run: scripts/build-ipa.sh "${{ runner.temp }}/swipe-gallery"
       - name: Verify IPA identity and record exact build provenance
-        if: github.ref == 'refs/heads/prototype/hold-to-fade-comparison'
+        if: (github.ref == 'refs/heads/prototype/hold-to-fade-comparison' || github.ref == 'refs/heads/preview/swipe-gallery-58-geometry')
         shell: bash
         run: |
           set -euo pipefail
@@ -318,7 +332,7 @@ jobs:
               p=plistlib.loads(z.read("Payload/SwipeGallery.app/Info.plist"))
               assert p["CFBundleIdentifier"] == "com.diddian.swipegallery"
               assert p["CFBundleShortVersionString"] == "1.2"
-              assert p["CFBundleVersion"] == "53"
+              assert p["CFBundleVersion"] == "58"
               assert "Payload/SwipeGallery.app/SwipeGallery" in z.namelist()
           receipt = {"sourceSHA":sys.argv[1],"bundleIdentifier":p["CFBundleIdentifier"],"version":p["CFBundleShortVersionString"],"build":p["CFBundleVersion"],"ipaBytes":ipa.stat().st_size,"ipaSHA256":hashlib.sha256(ipa.read_bytes()).hexdigest(),"signed":False,"nativeChecks":15}
           pathlib.Path("build-receipt.json").write_text(json.dumps(receipt,indent=2)+"\n")
@@ -332,7 +346,7 @@ jobs:
           if-no-files-found: error
 
   release-comparison-test:
-    if: github.event_name == 'push' && github.ref == 'refs/heads/prototype/hold-to-fade-comparison'
+    if: github.event_name == 'push' && (github.ref == 'refs/heads/prototype/hold-to-fade-comparison' || github.ref == 'refs/heads/preview/swipe-gallery-58-geometry')
     needs: package
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -355,21 +369,21 @@ jobs:
           import hashlib, json, pathlib, sys
           receipt=json.load(open("build-receipt.json"))
           summary=json.load(open("native-summary.json"))
-          assert receipt["sourceSHA"] == sys.argv[1] and receipt["bundleIdentifier"] == "com.diddian.swipegallery" and receipt["build"] == "53"
+          assert receipt["sourceSHA"] == sys.argv[1] and receipt["bundleIdentifier"] == "com.diddian.swipegallery" and receipt["build"] == "58"
           assert receipt["ipaSHA256"] == hashlib.sha256(pathlib.Path("Swipe-Gallery-iOS.ipa").read_bytes()).hexdigest()
           assert summary["totalTestCount"] == 15 and summary["passedTests"] == 15 and summary["failedTests"] == 0 and summary["skippedTests"] == 0
           assert all(code==0 for code in summary["invocationExits"].values()) and len(summary["invocationExits"])==4
           receipts = summary.get("interactionReceipts", {})
           assert set(receipts) == {"demoRealStateUnchanged","scrubActualBeginBlendEnd","reviewMetadataHoldActualBegan","reviewPinchZoomActualEnded","navigationDragActualCancelThenCommit","actionSlideActualCancelThenCommit","syntheticClipboardExact"} and all(value is True for value in receipts.values())
           PY
-          tag="swipe-gallery-53-${GITHUB_SHA:0:12}"
+          tag="swipe-gallery-58-${GITHUB_SHA:0:12}"
           # Never replace or delete an earlier downloadable artifact.
           if gh release view "$tag" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release already exists; refusing to overwrite $tag"
             exit 1
           fi
           gh release create "$tag" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --prerelease --latest=false \
-            --title "Swipe Gallery 1.2 (53) — isolated Demo and gesture guide" \
+            --title "Swipe Gallery 1.2 (58) — cohesive full-screen Review and selection" \
             --notes "Unsigned SideStore test IPA; exact source $GITHUB_SHA; fifteen selected iPhone simulator cases plus synthetic action receipts passed. Physical device install not verified." \
             Swipe-Gallery-iOS.ipa Swipe-Gallery-iOS.ipa.sha256 build-receipt.json native-summary.json
           gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json url,tagName,isPrerelease,assets

@@ -9,6 +9,9 @@ import UniformTypeIdentifiers
 final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserver {
     @Published private(set) var status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
     @Published private(set) var deck: [PHAsset] = []
+    @Published private(set) var reviewRemaining: Int?
+    private var reviewDecidedIndices: [Int] = []
+    private var reviewDeckIDs = Set<String>()
     @Published private(set) var current: PHAsset?
     @Published private(set) var ledger = ReviewLedger()
     @Published private(set) var working = false {
@@ -184,7 +187,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
 
     func select(_ asset: PHAsset) {
         guard !demoSuspended else { return }
-        guard deck.contains(where: { $0.localIdentifier == asset.localIdentifier }) else { return }
+        guard reviewDeckIDs.contains(asset.localIdentifier) else { return }
         current = asset
     }
 
@@ -252,7 +255,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         let following = currentWasDecided ? priorIndex.map { index in
             deck[..<index].filter { !decidedIDs.contains($0.localIdentifier) }.count
         } : nil
-        deck.removeAll { decidedIDs.contains($0.localIdentifier) }
+        deck.removeAll { decidedIDs.contains($0.localIdentifier) }; reviewDeckIDs.subtract(decidedIDs)
         refill(minimum: max(24, (following ?? -1) + 1))
         if let following {
             if deck.indices.contains(following) { current = deck[following] }
@@ -741,9 +744,37 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         return matches.isEmpty ? [] : [anchor] + matches
     }
 
+    /// Read-only, cheap PhotoKit result projection for Library. Never replaces
+    /// the canonical full library or review window. Identifier-backed filters
+    /// use only decisions already recorded by the current ledger.
+    func libraryForDisplay(_ filter: GalleryLibraryFilter) -> PHFetchResult<PHAsset>? {
+        guard !demoSuspended, canRead else { return nil }
+        if filter == .all { return library }
+        let options = PHFetchOptions()
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        options.includeAllBurstAssets = true
+        switch filter {
+        case .all: return library
+        case .photos: return PHAsset.fetchAssets(with: .image, options: options)
+        case .videos: return PHAsset.fetchAssets(with: .video, options: options)
+        case .rated:
+            return PHAsset.fetchAssets(withLocalIdentifiers: ledger.ratings.compactMap { $0.value > 0 ? $0.key : nil }, options: options)
+        case .queued: return PHAsset.fetchAssets(withLocalIdentifiers: ledger.pending, options: options)
+        case .kept: return PHAsset.fetchAssets(withLocalIdentifiers: ledger.keptIDs, options: options)
+        }
+    }
+
+    func libraryForSelected(_ ids: Set<String>) -> PHFetchResult<PHAsset>? {
+        guard !demoSuspended, canRead, !ids.isEmpty else { return nil }
+        let options = PHFetchOptions()
+        options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
+        options.includeAllBurstAssets = true
+        return PHAsset.fetchAssets(withLocalIdentifiers: Array(ids), options: options)
+    }
+
     private func refresh(preferredID: String? = nil) {
         guard !demoSuspended else { return }
-        guard canRead else { library = nil; deck = []; current = nil; return }
+        guard canRead else { library = nil; deck = []; reviewDeckIDs.removeAll(); current = nil; reviewRemaining = nil; reviewDecidedIndices = []; return }
         let preserve = preferredID ?? current?.localIdentifier
         let options = PHFetchOptions()
         options.sortDescriptors = [NSSortDescriptor(key: "creationDate", ascending: false)]
@@ -752,6 +783,8 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                                         PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
         let result = PHAsset.fetchAssets(with: options)
         library = result
+        reviewDecidedIndices = accessibleDecisionIndices(Array(ledger.decisions.keys), in: result).sorted()
+        reviewRemaining = max(0, result.count - reviewDecidedIndices.count)
         // Anchor at the asset's true index: a refresh must not temporarily move
         // a photo from deep in the review to the top of the date-ordered queue.
         let focusIndex = preserve.flatMap { id -> Int? in
@@ -761,7 +794,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         }
         let focus = focusIndex.map { result.object(at: $0) }
         window = ReviewLibraryWindow(anchor: focusIndex ?? 0, count: result.count)
-        deck = []
+        deck = []; reviewDeckIDs.removeAll()
         refill()
         if focus != nil { prependEarlier(minimum: 6, scanLimit: 24) }
         current = focus ?? deck.first
@@ -769,7 +802,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
 
     private func refill(minimum: Int = 24) {
         guard let library else { return }
-        var included = Set(deck.map(\.localIdentifier))
+        var included = reviewDeckIDs
         var accepted: [PHAsset] = []
         while deck.count + accepted.count < minimum, let index = window.take(.next) {
             let asset = library.object(at: index)
@@ -777,12 +810,12 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                 accepted.append(asset)
             }
         }
-        if !accepted.isEmpty { deck.append(contentsOf: accepted) }
+        if !accepted.isEmpty { deck.append(contentsOf: accepted); reviewDeckIDs = included }
     }
 
     private func prependEarlier(minimum: Int, scanLimit: Int = .max) {
         guard let library else { return }
-        var included = Set(deck.map(\.localIdentifier))
+        var included = reviewDeckIDs
         var accepted: [PHAsset] = []
         var scanned = 0
         while accepted.count < minimum, scanned < scanLimit, let index = window.take(.previous) {
@@ -792,7 +825,7 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
                 accepted.append(asset)
             }
         }
-        if !accepted.isEmpty { deck.insert(contentsOf: accepted.reversed(), at: 0) }
+        if !accepted.isEmpty { deck.insert(contentsOf: accepted.reversed(), at: 0); reviewDeckIDs = included }
     }
 
     private func find(_ ids: [String]) -> [PHAsset] {
@@ -801,14 +834,68 @@ final class GalleryStore: NSObject, ObservableObject, PHPhotoLibraryChangeObserv
         return (0..<result.count).map { result.object(at: $0) }
     }
 
+    private func accessibleDecisionIndices(_ ids: [String], in source: PHFetchResult<PHAsset>) -> [Int] {
+        guard !ids.isEmpty, canRead else { return [] }
+        let options = PHFetchOptions()
+        options.includeAllBurstAssets = true
+        options.predicate = NSPredicate(format: "mediaType == %d OR mediaType == %d",
+                                        PHAssetMediaType.image.rawValue, PHAssetMediaType.video.rawValue)
+        let result = PHAsset.fetchAssets(withLocalIdentifiers: ids, options: options)
+        var indices: [Int] = []; indices.reserveCapacity(result.count)
+        result.enumerateObjects { asset, _, _ in
+            let index = source.index(of: asset)
+            if index != NSNotFound { indices.append(index) }
+        }
+        return indices
+    }
+
+    private func lowerReviewBound(_ index: Int) -> Int {
+        var low = 0, high = reviewDecidedIndices.count
+        while low < high {
+            let middle = low + (high - low) / 2
+            if reviewDecidedIndices[middle] < index { low = middle + 1 } else { high = middle }
+        }
+        return low
+    }
+
+    func reviewProgress(for asset: PHAsset) -> (position: Int, total: Int)? {
+        guard canRead, let source = library, let total = reviewRemaining, total > 0,
+              ledger.decisions[asset.localIdentifier] == nil else { return nil }
+        let index = source.index(of: asset)
+        guard index != NSNotFound else { return nil }
+        let position = index + 1 - lowerReviewBound(index)
+        guard (1...total).contains(position) else { return nil }
+        return (position, total)
+    }
+
+    private func updateReviewRemaining(for update: ReviewLedger) {
+        guard reviewRemaining != nil, let library, ledger.decisions != update.decisions else { return }
+        let added = update.decisions.keys.filter { ledger.decisions[$0] == nil }
+        let removed = ledger.decisions.keys.filter { update.decisions[$0] == nil }
+        // Only changed ledger identities touch the cache during an ordinary swipe.
+        if !removed.isEmpty {
+            let removedIndices = Set(accessibleDecisionIndices(removed, in: library))
+            reviewDecidedIndices.removeAll { removedIndices.contains($0) }
+        }
+        for index in accessibleDecisionIndices(added, in: library) {
+            let insertion = lowerReviewBound(index)
+            if insertion == reviewDecidedIndices.count || reviewDecidedIndices[insertion] != index {
+                reviewDecidedIndices.insert(index, at: insertion)
+            }
+        }
+        reviewRemaining = max(0, library.count - reviewDecidedIndices.count)
+    }
+
     private func save(_ update: ReviewLedger, to file: URL, afterDeletion: Bool = false,
                       reportError: Bool = true) -> Bool {
         do {
             try JSONEncoder().encode(update).write(to: file, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            updateReviewRemaining(for: update)
             ledger = update
             return true
         } catch {
             if afterDeletion {
+                updateReviewRemaining(for: update)
                 ledger = update
                 message = "Photos moved the items to Recently Deleted, but review history could not be saved."
             } else if reportError {

@@ -31,10 +31,28 @@ class BrowseFeedback(unittest.TestCase):
 
     def test_header_back_and_hold_share_the_focused_grid_anchor(self):
         app = source("SwipeGalleryApp")
-        self.assertIn("private func openGrid() { openGrid(from: displayedAsset) }", app)
-        self.assertIn("showGrid: { openGrid(from: asset) }", app)
-        self.assertIn("if let matchedAssetID { scrollAnchor = matchedAssetID }", app)
-        self.assertIn("let asset = displayedAsset", app)
+        grid = source("PhotoGrid")
+        explicit = app.split("private func openGrid() {", 1)[1].split("private func openGrid(from", 1)[0]
+        self.assertIn("if ordinaryReviewLayer, let asset = displayedAsset", explicit)
+        self.assertIn("dismissReviewLayer(to: asset)", explicit)
+        self.assertIn("else { openGrid(from: displayedAsset) }", explicit)
+        self.assertIn("showGrid: { if ordinaryReviewLayer { dismissReviewLayer(to: asset) } else { openGrid(from: asset) } }", app)
+        self.assertIn("dismissToLibrary: { handleReviewDismiss($0, asset: asset) }", app)
+        anchor = app.split("private func openGrid(from asset:", 1)[1].split("private func browse(", 1)[0]
+        self.assertIn("matchedAssetID = asset?.localIdentifier", anchor)
+        self.assertIn("activeLibrary.index(of: asset) != NSNotFound", anchor)
+        self.assertIn("if trackedTileIdentity != matchedAssetID || trackedTileFrame == nil { scrollAnchor = matchedAssetID }", anchor)
+        self.assertIn("else if route == .card { openGrid() }", app)
+        self.assertIn("if trackedTileID == id { onTrackedTileFrame?(id, tileFrames.isVisible(frame) ? frame : .zero) }", grid)
+        self.assertIn("if trackedTileIdentity == id { trackedTileIdentity = nil; trackedTileFrame = nil }", app)
+        self.assertIn("if reviewLayer.phase == .dragging { reviewLayer.target = nil }", app)
+        self.assertIn("guard let frame = frames[id], isVisible(frame) else { return nil }", grid)
+        close = app.split("private func dismissReviewLayer(to asset:", 1)[1].split("private func openReviewLayer(", 1)[0]
+        self.assertIn("if reviewLayer.target == nil { scrollAnchor = asset.localIdentifier }", close)
+        self.assertIn("reviewLayer.ticket == ticket else { return }\n            guard displayedAsset?.fingerprint == fingerprint", close)
+        self.assertIn("resetReviewLayer(restoreAnchor: true)", close)
+        self.assertIn("openGrid(from: asset)", close)
+        self.assertIn("reduceMotion ? nil : .easeOut(duration: 0.24)", close)
 
     def test_local_thumbnail_never_comes_from_previous_asset(self):
         load = source("ReviewCard").split("private func load() async", 1)[1]

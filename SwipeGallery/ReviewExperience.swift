@@ -70,6 +70,68 @@ struct ReviewPresentationReceipt {
     func isVisible(presentationKey: String) -> Bool { key == presentationKey && visible }
 }
 
+/// A held carousel freezes its authoritative, bounded route window. Current
+/// changes may replace the displayed media immediately without shifting the
+/// items beneath the finger, re-enumerating the route, or touching the ledger.
+struct ReviewCarouselWindow<Item> {
+    static var maximumCount: Int { 15 }
+    private var frozen: (scope: String, items: [Item], byID: [String: Item])?
+    var isActive: Bool { frozen != nil }
+
+    static func indices(center: Int, count: Int, radius: Int = 7) -> Range<Int> {
+        guard count > 0, (0..<count).contains(center) else { return 0..<0 }
+        let boundedRadius = min(7, max(0, radius))
+        let before = min(center, boundedRadius)
+        let after = min(count - center - 1, boundedRadius)
+        return (center - before)..<(center + after + 1)
+    }
+
+    private static func normalized(_ items: [Item], currentID: String,
+                                   identity: (Item) -> String) -> [Item] {
+        guard let center = items.firstIndex(where: { identity($0) == currentID }) else { return [] }
+        // Callers already supply <=15 nearby route items. If one supplies a
+        // larger collection, retain the current item rather than prefixing it out.
+        let bounded = items.count <= maximumCount ? items : Array(items[indices(center: center, count: items.count)])
+        guard Set(bounded.map(identity)).count == bounded.count else { return [] }
+        return bounded
+    }
+
+    @discardableResult
+    mutating func begin(scope: String, currentID: String, items: [Item],
+                        identity: (Item) -> String) -> Bool {
+        if let frozen { return frozen.scope == scope && frozen.byID[currentID] != nil }
+        let bounded = Self.normalized(items, currentID: currentID, identity: identity)
+        guard !scope.isEmpty, !bounded.isEmpty else { return false }
+        frozen = (scope, bounded, Dictionary(uniqueKeysWithValues: bounded.map { (identity($0), $0) }))
+        return true
+    }
+
+    /// The provider is lazy: active scrub never recalculates PhotoKit indices
+    /// or walks the review pass just because the current photo changed.
+    func items(scope: String, currentID: String, live: () -> [Item],
+               identity: (Item) -> String) -> [Item] {
+        if let frozen {
+            guard frozen.scope == scope, frozen.byID[currentID] != nil else { return [] }
+            return frozen.items
+        }
+        return Self.normalized(live(), currentID: currentID, identity: identity)
+    }
+
+    /// The returned snapshot is an identity proof, not authorization to write.
+    /// Real routes revalidate source fingerprint/availability before browsing.
+    func target(id: String, scope: String, currentID: String, live: () -> [Item],
+                identity: (Item) -> String) -> Item? {
+        guard id != currentID else { return nil }
+        if let frozen {
+            guard frozen.scope == scope, frozen.byID[currentID] != nil else { return nil }
+            return frozen.byID[id]
+        }
+        return Self.normalized(live(), currentID: currentID, identity: identity).first { identity($0) == id }
+    }
+
+    mutating func end() { frozen = nil }
+}
+
 /// A second pass holds only positions in an ephemeral, already-filtered snapshot.
 /// Advancing, replacing stale display data or leaving does not touch the ledger.
 struct KeptReviewPass<Item> {
@@ -83,6 +145,21 @@ struct KeptReviewPass<Item> {
 
     var count: Int { items.count }
     var current: Item? { items.indices.contains(position) ? items[position] : nil }
+    func nearby(radius: Int = 7) -> [Item] {
+        guard current != nil else { return [] }
+        let radius = min(7, max(0, radius))
+        return Array(items[max(0, position - radius)..<min(items.count, position + radius + 1)])
+    }
+    mutating func select(matching: (Item) -> Bool) -> Bool {
+        guard let index = items.firstIndex(where: matching) else { return false }
+        position = index
+        return true
+    }
+
+    /// Keep a second-pass Return separate from historical decision undo.
+    func canBrowse(_ direction: ReviewBrowseDirection) -> Bool {
+        current != nil && direction.destination(from: position, count: count) != nil
+    }
 
     mutating func advance() {
         if current != nil { position += 1 }

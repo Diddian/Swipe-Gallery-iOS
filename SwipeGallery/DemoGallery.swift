@@ -12,6 +12,8 @@ struct DemoMedia {
     var duration: Double = 0
     var revision = 0
     var burst = false
+    // Fixed synthetic sample dates, never inferred from or stored in Photos.
+    var creationDate: Date? = nil
     var fingerprint: String { "\(id):\(revision)" }
 }
 
@@ -83,8 +85,20 @@ enum GalleryMediaSource {
 
 /// Actual practice actions update only the disposable local ledger.
 struct DemoGuide: Equatable {
+    enum Placement: Equatable { case center, leading, trailing, topTrailing, bottom, bottomLeading, bottomTrailing }
     enum Event: CaseIterable, Hashable {
-        case queue, keep, previous, next, zoom, pan, info, more, grid, select, rectangle, slide, burst, compare
+        case queue, keep, previous, next, zoom, pan, info, more, grid, select, rectangle, burst, compare
+        var placement: Placement {
+            switch self {
+            case .queue, .keep, .zoom, .pan, .info, .rectangle: .center
+            case .previous: .leading
+            case .next: .trailing
+            case .select: .topTrailing
+            case .more: .bottom
+            case .grid: .bottomLeading
+            case .burst, .compare: .bottomTrailing
+            }
+        }
         var hint: String {
             switch self {
             case .queue: "Swipe left to queue deletion"
@@ -95,18 +109,46 @@ struct DemoGuide: Equatable {
             case .pan: "Drag zoomed media to pan"
             case .info: "Hold the photo for information"
             case .more: "Swipe information upward for full metadata"
-            case .grid: "Use the grid icon for Gallery"
+            case .grid: "Tap Library in the bottom-left pill"
             case .select: "Tap Select to choose photos"
             case .rectangle: "Drag across a rectangle of thumbnails to select"
-            case .slide: "Press, slide and release across an action bar"
-            case .burst: "Find the Best Shot group and choose a keeper"
-            case .compare: "Choose two photos with the Blend icon"
+            case .burst: "Open Actions, choose Best Shot"
+            case .compare: "Open Actions, choose Blend photos"
             }
         }
+    }
+    struct MediaState: Equatable {
+        let zoomed: Bool
+        let ready: Bool
     }
     private(set) var attempted: Set<Event> = []
     var visible = true
     func hint(among events: [Event]) -> Event? { visible ? events.first(where: { !attempted.contains($0) }) : nil }
+    func showSwipeCue(_ event: Event) -> Bool {
+        visible && (event == .queue || event == .keep) && !attempted.contains(event)
+    }
+    /// Only teach a gesture that is usable on the actual current surface.
+    func reviewHint(media: MediaState, canPrevious: Bool, canNext: Bool, canBestShot: Bool) -> Event? {
+        guard media.ready else { return nil }
+        if media.zoomed { return hint(among: [.pan]) }
+        var events: [Event] = [.queue, .keep, .zoom]
+        if canPrevious { events.append(.previous) }
+        if canNext { events.append(.next) }
+        events.append(contentsOf: [.info, .grid])
+        if canBestShot { events.append(.burst) }
+        return hint(among: events)
+    }
+    func galleryHint(selecting: Bool, comparing: Bool, selectedCount: Int = 0, showsCTA: Bool = true) -> Event? {
+        if comparing { return selectedCount >= 2 && !showsCTA ? nil : hint(among: [.compare]) }
+        return hint(among: selecting ? [.rectangle] : [.select, .compare])
+    }
+    func comparisonInstruction(selectedCount: Int) -> (text: String, placement: Placement) {
+        switch selectedCount {
+        case ...0: ("Choose photo A", .center)
+        case 1: ("Choose photo B", .center)
+        default: ("Tap Compare A and B", .bottom)
+        }
+    }
     mutating func record(_ event: Event) { attempted.insert(event) }
     mutating func toggle() {
         if visible { visible = false }
@@ -158,7 +200,8 @@ struct DemoGuide: Equatable {
                 p.addLine(to: CGPoint(x: w, y: h)); p.addLine(to: CGPoint(x: 0, y: h)); p.close(); p.fill()
             }
         }
-        return .init(id: id, name: name, image: image, burst: burst)
+        return .init(id: id, name: name, image: image, burst: burst,
+                     creationDate: Date(timeIntervalSince1970: 1_767_225_600 + Double(index / 3) * 86_400 + Double(index) * 90))
     }
 
     func makeVideo() async {
@@ -175,7 +218,8 @@ struct DemoGuide: Equatable {
             let target = folder.appendingPathComponent("Demo-clip.mp4")
             try FileManager.default.moveItem(at: url, to: target)
             media.append(.init(id: "demo:video", name: "Demo clip", image: a, videoURL: target,
-                               duration: ComparisonTimeline(settings: settings).duration))
+                               duration: ComparisonTimeline(settings: settings).duration,
+                               creationDate: Date(timeIntervalSince1970: 1_767_484_800)))
         } catch { if !closed && !Task.isCancelled { videoError = true } }
     }
 
@@ -238,18 +282,41 @@ struct DemoGuide: Equatable {
 }
 
 struct DemoGalleryView: View {
+    // Read-only snapshot of the actual user preference; Demo never stores it.
+    let skipConfirmation: Bool
     let onClose: () -> Void
     @StateObject private var session = DemoSession()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @Namespace private var motion
     @State private var grid = false
     @State private var keptOnly = false
+    @State private var keptPass: KeptReviewPass<String>?
+    @State private var keptResumeID: String?
     @State private var inspecting = false
     @State private var reviewResumeID: String? = "demo:1"
     @State private var browseArrival: (fingerprint: String, direction: ReviewBrowseDirection)?
     @State private var selectedID: String? = "demo:1"
     @State private var scrollAnchor: String?
+    @State private var libraryFilter: GalleryLibraryFilter = .all
+    @State private var showingSelectedOnly = false
+    @State private var libraryAnchorBeforeSelection: String?
+    @State private var libraryJumpToken = UUID()
+    @State private var reviewLayer = GalleryReviewLayerState()
+    @State private var trackedTileFrame: CGRect?
+    @State private var trackedTileIdentity: String?
+    @State private var pendingTileActivation: (String, CGRect)?
+    @State private var reviewLayerTask: Task<Void, Never>?
+    @State private var libraryHeaderOpacity: Double = 1
+    @StateObject private var libraryHeaderMotion = GalleryLibraryHeaderMotion()
+    @State private var libraryHeaderHeight: CGFloat = 88
+    @State private var libraryVisibleDates = ""
     @State private var selection: Set<String>?
+    @State private var bulkIntent: GalleryBulkIntent = .queue
+    @State private var carouselWindow = ReviewCarouselWindow<DemoMedia>()
+    @State private var carouselScrubInvalidated = false
+    @State private var reviewDockHeight: CGFloat = 81
+
     @State private var selectionPreview = GallerySelectionPreview<String>()
     @State private var panel: CardPanel = .none
     @State private var crop: CropSession?
@@ -260,6 +327,9 @@ struct DemoGalleryView: View {
     @State private var copying = false
     @State private var copyTask: Task<Void, Never>?
     @State private var guide = DemoGuide()
+    // Projection of the actual ReviewCard zoom/media state, keyed so a stale
+    // card callback cannot select a lesson for its replacement.
+    @State private var guideMedia: (fingerprint: String, state: DemoGuide.MediaState)?
     @State private var burst = false
     @State private var fade: [String]? = nil
     @State private var pair: [DemoMedia] = []
@@ -269,13 +339,90 @@ struct DemoGalleryView: View {
     @State private var cropBatch: CropBatch?
     @State private var showHistory = false
     @State private var batchRate = false
+    @State private var pendingBulkRotation: [DemoMedia] = []
+    @State private var confirmBulkRotation = false
+    @State private var bulkRotation: ReviewBulkRotation<DemoMedia>?
     @State private var message: String?
 
     private var current: DemoMedia? { session.media.first { $0.id == selectedID } }
+    private var visibleSamples: [DemoMedia] {
+        if showingSelectedOnly, let selection { return session.media.filter { selection.contains($0.id) } }
+        return session.media.filter { libraryFilter.includes(.demo($0), ledger: session.ledger) }
+    }
+    private func restoreFullSelectionView() {
+        guard showingSelectedOnly else { return }
+        showingSelectedOnly = false; scrollAnchor = libraryAnchorBeforeSelection; libraryAnchorBeforeSelection = nil
+        libraryVisibleDates = ""; libraryHeaderMotion.reset()
+        if scrollAnchor == nil { libraryJumpToken = UUID() }
+    }
+    private func toggleSelectedLibrary() {
+        guard let selection, !selection.isEmpty, !selectionPreview.isActive else { return }
+        if showingSelectedOnly { restoreFullSelectionView() }
+        else {
+            libraryAnchorBeforeSelection = scrollAnchor; showingSelectedOnly = true
+            if !selection.contains(scrollAnchor ?? "") { scrollAnchor = visibleSamples.last?.id }
+            libraryVisibleDates = ""; libraryHeaderMotion.reset()
+        }
+    }
+    private func selectionDock(_ chosen: Set<String>) -> some View {
+        let enabled = !chosen.isEmpty && !selectionPreview.isActive && !copying
+        let items: [GalleryActionItem] = [
+            .init(symbol: "trash", title: "Queue selected for deletion", identifier: "bulk-delete", style: .delete, enabled: enabled) { batch(.queued, ids: chosen) },
+            .init(symbol: "crop", title: "Crop", identifier: "bulk-crop", enabled: enabled) { beginBatch(chosen) },
+            .init(symbol: "rotate.right", title: "Rotate Selected", identifier: "bulk-rotate", enabled: enabled, action: rotateSelection),
+            .init(symbol: "star", title: "Rate Selected", identifier: "bulk-rate", enabled: enabled) { batchRate = true },
+            .init(symbol: "checkmark", title: "Keep", identifier: "bulk-keep", style: .keep, enabled: enabled) { batch(.kept, ids: chosen) }
+        ]
+        let primary = items.first(where: { $0.identifier == bulkIntent.rawValue }) ?? items[0]
+        let exitSelection = GalleryActionItem(symbol: "xmark", title: "Exit selection", identifier: "bulk-exit", action: cancelLibrarySelection)
+        let exitDemo = GalleryActionItem(symbol: "gearshape", title: "Exit Demo", identifier: "gallery-settings", action: exit)
+        return GalleryLibrarySelectionDock(count: chosen.count, showingSelected: showingSelectedOnly,
+            queueCount: session.ledger.pending.count.formatted(), primary: primary,
+            actions: items.filter { $0.identifier != primary.identifier } + [exitSelection, exitDemo],
+            canShowSelected: enabled, toggle: toggleSelectedLibrary)
+            .disabled(copying)
+    }
+
+    private func cancelLibrarySelection() {
+        guard !copying else { return }
+        animate {
+            selectionPreview.invalidate(); selection = nil
+            restoreFullSelectionView(); bulkIntent = .queue
+        }
+    }
+
+    private func selectLibraryFilter(_ filter: GalleryLibraryFilter) {
+        guard selection == nil, fade == nil, filter != libraryFilter else { return }
+        libraryFilter = filter; selectionPreview.invalidate(); scrollAnchor = nil
+        libraryJumpToken = UUID(); libraryHeaderMotion.reset(); libraryHeaderOpacity = 1; libraryVisibleDates = ""
+    }
+    private func updateLibraryScroll(_ offset: CGFloat) {
+        if let next = libraryHeaderMotion.nextOpacity(offset: offset, current: libraryHeaderOpacity) {
+            libraryHeaderOpacity = next
+        }
+    }
+    private func jumpLibraryToLatest() {
+        guard grid, selection == nil, fade == nil else { return }
+        libraryHeaderMotion.reset(); libraryHeaderOpacity = 1; libraryJumpToken = UUID()
+    }
     private var editing: Bool { crop != nil || videoEdit != nil }
     private var displayedSelection: Set<String>? { selection == nil ? nil : selectionPreview.selected ?? selection }
     private var burstMedia: [DemoMedia] { session.media.filter { $0.burst && session.ledger.decisions[$0.id] == nil } }
-
+    private var currentGuideMedia: DemoGuide.MediaState {
+        guard let guideMedia, guideMedia.fingerprint == current?.fingerprint else { return .init(zoomed: false, ready: false) }
+        return guideMedia.state
+    }
+    private var reviewBrowseMedia: [DemoMedia] { session.media.filter { item in inspecting || session.ledger.decisions[item.id] == nil } }
+    private func canBrowseGuide(_ direction: ReviewBrowseDirection) -> Bool {
+        if keptOnly { return keptPass?.canBrowse(direction) == true }
+        let items = reviewBrowseMedia
+        guard let index = items.firstIndex(where: { $0.id == selectedID }) else { return false }
+        return direction.destination(from: index, count: items.count) != nil
+    }
+    private var primaryReviewHint: DemoGuide.Event? {
+        guide.reviewHint(media: currentGuideMedia, canPrevious: canBrowseGuide(.previous),
+                         canNext: canBrowseGuide(.next), canBestShot: current?.burst == true && burstMedia.count >= 2)
+    }
     private func animate(_ action: () -> Void) {
         withAnimation(reduceMotion ? nil : .easeInOut(duration: GalleryMotion.quickFadeSeconds), action)
     }
@@ -284,33 +431,173 @@ struct DemoGalleryView: View {
         guard !copying, !editing else { return }
         mark(.grid); animate {
             if !grid && !inspecting && !keptOnly { reviewResumeID = selectedID }
-            panel = .none; scrollAnchor = selectedID; grid = true; keptOnly = false; inspecting = false
+            if keptOnly { keptResumeID = keptPass?.current; keptPass = nil }
+            guideMedia = nil; panel = .none
+            if visibleSamples.contains(where: { $0.id == selectedID }) {
+                if trackedTileIdentity != selectedID || trackedTileFrame == nil { scrollAnchor = selectedID }
+            }
+            else if scrollAnchor == nil { libraryJumpToken = UUID() }
+            libraryHeaderMotion.reset(); libraryHeaderOpacity = 1
+            grid = true; keptOnly = false; inspecting = false
         }
     }
+    private func trackLibraryTile(_ id: String, frame: CGRect) {
+        guard current?.id == id else { return }
+        guard !frame.isEmpty else {
+            if trackedTileIdentity == id { trackedTileIdentity = nil; trackedTileFrame = nil }
+            if reviewLayer.phase == .dragging { reviewLayer.target = nil }
+            return
+        }
+        trackedTileIdentity = id; trackedTileFrame = frame
+        if reviewLayer.phase == .dragging { reviewLayer.target = frame }
+    }
+
+    private func anchorReviewLibrary() {
+        guard !grid, let item = current else { return }
+        if trackedTileIdentity != item.id { trackedTileIdentity = nil; trackedTileFrame = nil }
+        guard visibleSamples.contains(where: { $0.id == item.id }), trackedTileIdentity != item.id else { return }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(16))
+            guard !grid, current?.fingerprint == item.fingerprint, trackedTileIdentity != item.id else { return }
+            scrollAnchor = item.id
+        }
+    }
+
+    private func resetReviewLayer(restoreAnchor: Bool = false) {
+        reviewLayerTask?.cancel(); reviewLayerTask = nil
+        if restoreAnchor { scrollAnchor = reviewLayer.previousAnchor }
+        reviewLayer.reset()
+    }
+
+    private func handleReviewDismiss(_ event: ReviewLibraryDismissEvent, item: DemoMedia) {
+        guard ordinaryReviewLayer, current?.fingerprint == item.fingerprint, !copying,
+              panel == .none, scenePhase == .active else {
+            if reviewLayer.fingerprint == item.fingerprint { resetReviewLayer() }; return
+        }
+        switch event {
+        case .changed(let translation, let progress):
+            guard reviewLayer.phase == .settled || reviewLayer.phase == .dragging else { return }
+            if reviewLayer.phase == .settled {
+                reviewLayer.begin(.dragging, fingerprint: item.fingerprint,
+                                  target: trackedTileIdentity == item.id ? trackedTileFrame : nil, previousAnchor: scrollAnchor)
+                if reviewLayer.target == nil { scrollAnchor = item.id }
+            }
+            reviewLayer.track(translation: translation, progress: progress)
+        case .cancelled:
+            guard reviewLayer.phase == .dragging, reviewLayer.fingerprint == item.fingerprint else { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.20)) { resetReviewLayer(restoreAnchor: true) }
+        case .committed:
+            guard reviewLayer.phase == .settled || (reviewLayer.phase == .dragging && reviewLayer.fingerprint == item.fingerprint) else { return }
+            dismissReviewLayer(to: item)
+        }
+    }
+
+    private func dismissReviewLayer(to item: DemoMedia) {
+        guard ordinaryReviewLayer, current?.fingerprint == item.fingerprint, !copying else { return }
+        if reviewLayer.phase == .settled {
+            reviewLayer.begin(.dragging, fingerprint: item.fingerprint,
+                              target: trackedTileIdentity == item.id ? trackedTileFrame : nil, previousAnchor: scrollAnchor)
+        }
+        if reviewLayer.target == nil { scrollAnchor = item.id }
+        let ticket = reviewLayer.ticket
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.24)) { reviewLayer.finish() }
+        reviewLayerTask?.cancel()
+        reviewLayerTask = Task { @MainActor in
+            if !reduceMotion { try? await Task.sleep(for: .milliseconds(260)) }
+            guard !Task.isCancelled, reviewLayer.ticket == ticket else { return }
+            guard current?.fingerprint == item.fingerprint, !grid, !copying else {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.20)) { resetReviewLayer(restoreAnchor: true) }
+                return
+            }
+            if !visibleSamples.contains(where: { $0.id == item.id }) { libraryFilter = .all; libraryVisibleDates = "" }
+            openGrid()
+            reviewLayer.reset(); reviewLayerTask = nil
+        }
+    }
+
+    private func requestDemoLibrary() {
+        if ordinaryReviewLayer, let item = current, reviewLayer.phase == .settled { dismissReviewLayer(to: item) }
+        else { openGrid() }
+    }
+
+    private func openDemoReviewLayer(_ item: DemoMedia) {
+        let frame = pendingTileActivation?.0 == item.id ? pendingTileActivation?.1 : nil
+        pendingTileActivation = nil
+        if let frame, !reduceMotion {
+            trackedTileIdentity = item.id; trackedTileFrame = frame
+            reviewLayer.begin(.opening, fingerprint: item.fingerprint, target: frame, previousAnchor: scrollAnchor)
+            openReview(item, inspecting: true)
+            let ticket = reviewLayer.ticket
+            reviewLayerTask = Task { @MainActor in
+                await Task.yield()
+                try? await Task.sleep(for: .milliseconds(16))
+                guard !Task.isCancelled, reviewLayer.ticket == ticket else { return }
+                withAnimation(.easeOut(duration: 0.24)) { reviewLayer.progress = 0 }
+                try? await Task.sleep(for: .milliseconds(260))
+                guard !Task.isCancelled, reviewLayer.ticket == ticket else { return }
+                reviewLayer.reset(); reviewLayerTask = nil
+            }
+        } else { openReview(item, inspecting: true) }
+    }
+
     private func openReview(_ item: DemoMedia, inspecting nextInspection: Bool = false, direction: ReviewBrowseDirection? = nil) {
-        animate { panel = .none; crop = nil; videoEdit = nil; selectedID = item.id; browseArrival = direction.map { (item.fingerprint, $0) }; inspecting = nextInspection; grid = false; selection = nil; selectionPreview.invalidate() }
+        animate { guideMedia = nil; panel = .none; crop = nil; videoEdit = nil; selectedID = item.id; browseArrival = direction.map { (item.fingerprint, $0) }; inspecting = nextInspection; grid = false; selection = nil; selectionPreview.invalidate() }
+    }
+    private func openKeptReview() {
+        let eligible = session.media.filter { session.ledger.decisions[$0.id] == .kept }.map(\.id)
+        let resume = keptResumeID
+        let pass = KeptReviewPass(eligible, resumeMatching: { $0 == resume })
+        guard pass.current != nil else { return }
+        animate { keptPass = pass; keptOnly = true; inspecting = false; grid = false; selectedID = pass.current; panel = .none }
+    }
+    private func refreshKeptCurrent() {
+        while let id = keptPass?.current {
+            if session.ledger.decisions[id] == .kept, session.media.contains(where: { $0.id == id }) {
+                selectedID = id; return
+            }
+            keptPass?.removeCurrent()
+        }
+        keptPass = nil; keptOnly = false; keptResumeID = nil; selectedID = nil; panel = .none
     }
     private func decide(_ action: ReviewLedger.Action, id: String) {
         guard !editing, !copying, session.media.contains(where: { $0.id == id }) else { return }
         mark(action == .kept ? .keep : .queue)
+        if keptOnly {
+            guard keptPass?.current == id, session.ledger.decisions[id] == .kept else { refreshKeptCurrent(); return }
+            // Re-reviewing a kept item advances without another journal write.
+            if session.ledger.canAdvanceKeptWithoutWrite(action, for: id) { keptPass?.advance() }
+            else if action == .queued { session.ledger.record(action, for: id); keptPass?.removeCurrent() }
+            panel = .none; refreshKeptCurrent(); return
+        }
         if session.ledger.decisions[id] != action { session.ledger.record(action, for: id) }
         panel = .none
         if inspecting { openGrid(); return }
         if let position = session.media.firstIndex(where: { $0.id == id }) {
             let candidates = session.media.suffix(from: position + 1) + session.media.prefix(position)
-            selectedID = candidates.first { keptOnly ? session.ledger.decisions[$0.id] == .kept : session.ledger.decisions[$0.id] == nil }?.id
+            selectedID = candidates.first { session.ledger.decisions[$0.id] == nil }?.id
         }
     }
     private func undo() {
+        guard !editing, !copying else { return }
+        if keptOnly { _ = browse(.previous); return }
         guard let entry = session.ledger.undoTarget else { return }
         let ids = session.ledger.intactBestShotUndoIDs(for: entry) ?? [entry.assetID]
+        guard ids.allSatisfy({ id in session.media.contains(where: { $0.id == id }) }),
+              let first = ids.first, let item = session.media.first(where: { $0.id == first }) else { return }
         for id in ids { session.ledger.record(.returned, for: id) }
-        if let item = session.media.first(where: { $0.id == entry.assetID }) { keptOnly = false; openReview(item) }
+        openReview(item, inspecting: inspecting)
     }
     private func browse(_ direction: ReviewBrowseDirection) -> Bool {
-        let items = session.media.filter { item in
-            inspecting || (keptOnly ? session.ledger.decisions[item.id] == .kept : session.ledger.decisions[item.id] == nil)
+        if keptOnly {
+            guard var pass = keptPass else { return false }
+            let moved = pass.browse(direction, retaining: { id in
+                session.ledger.decisions[id] == .kept && session.media.contains(where: { $0.id == id })
+            })
+            keptPass = pass
+            guard moved, let id = pass.current, let item = session.media.first(where: { $0.id == id }) else { return false }
+            mark(direction == .next ? .next : .previous); openReview(item, direction: direction); return true
         }
+        let items = reviewBrowseMedia
         guard let index = items.firstIndex(where: { $0.id == selectedID }),
               let next = direction.destination(from: index, count: items.count) else { return false }
         mark(direction == .next ? .next : .previous); openReview(items[next], inspecting: inspecting, direction: direction); return true
@@ -347,6 +634,42 @@ struct DemoGalleryView: View {
         openReview(item); beginCrop(item)
     }
 
+    private func rotateSelection() {
+        guard grid, !copying, !selectionPreview.isActive, let selection, !selection.isEmpty else { return }
+        let requested = session.media.filter { selection.contains($0.id) }
+        guard Set(requested.map(\.id)) == selection else { return }
+        pendingBulkRotation = requested; confirmBulkRotation = true
+    }
+    private func startBulkRotation() {
+        let requested = pendingBulkRotation; pendingBulkRotation = []
+        guard grid, !copying, !selectionPreview.isActive, let selection, !requested.isEmpty,
+              Set(requested.map(\.id)) == selection,
+              requested.allSatisfy({ item in session.media.contains { $0.fingerprint == item.fingerprint } }) else { return }
+        copying = true; bulkRotation = ReviewBulkRotation(items: requested)
+        copyTask = Task { @MainActor in
+            while !Task.isCancelled, let item = bulkRotation?.current {
+                let saved: Bool
+                if item.videoURL != nil {
+                    var edit = ReviewMediaTransform(); edit.rotateClockwise()
+                    saved = await session.cropVideo(edit, id: item.id)
+                } else {
+                    session.rotatePhoto(item.id)
+                    saved = session.media.contains { $0.id == item.id && $0.revision == item.revision + 1 }
+                }
+                guard saved else { break }
+                bulkRotation?.recordSaved()
+                await Task.yield()
+            }
+            guard let progress = bulkRotation else { return }
+            bulkRotation = nil; copying = false; copyTask = nil
+            let remaining = (self.selection ?? []).subtracting(progress.completed.map(\.id))
+            self.selection = remaining.isEmpty ? nil : remaining
+            message = "\(progress.saved) of \(progress.total) demo samples rotated. Your Photos library is unchanged."
+        }
+    }
+    private func stopBulkRotation() {
+        bulkRotation?.stop(); copyTask?.cancel()
+    }
     private func rotate(_ item: DemoMedia) {
         if item.videoURL == nil { session.rotatePhoto(item.id) }
         else { beginCrop(item); videoEdit?.rotateClockwise() }
@@ -361,100 +684,163 @@ struct DemoGalleryView: View {
         }
     }
     private func choose(_ item: DemoMedia) {
+        guard !copying else { return }
         if var picks = fade {
             guard item.videoURL == nil else { return }
             if let index = picks.firstIndex(of: item.id) { picks.remove(at: index) }
             else if picks.count < 2 { picks.append(item.id) }
             fade = picks
+            if skipConfirmation && picks.count == 2 { startComparison() }
         } else if var items = selection {
             selectionPreview.invalidate()
             if !items.insert(item.id).inserted { items.remove(item.id) }
             selection = items
-        } else { openReview(item, inspecting: true) }
+        } else { openDemoReviewLayer(item) }
     }
     private func startComparison() {
-        guard let ids = fade, ids.count == 2, ids[0] != ids[1] else { return }
+        guard !showCompare, pair.isEmpty, let ids = fade, ids.count == 2, ids[0] != ids[1] else { return }
         pair = ids.compactMap { id in session.media.first { $0.id == id && $0.videoURL == nil } }
         guard pair.count == 2 else { return }
         mark(.compare); showCompare = true
     }
 
-    var body: some View {
-        let snapshots = session.media
-        VStack(spacing: 8) {
-            header
-            if copying {
-                ProgressView("Creating demo copy…").font(.caption).accessibilityIdentifier("demo-copy-progress")
-            } else if grid && session.preparingVideo {
-                Label("Preparing demo clip…", systemImage: "film").font(.caption).foregroundStyle(GalleryTheme.secondary)
-            } else if grid && session.videoError {
-                Text("Demo clip unavailable. Reopen Demo to retry.").font(.caption).foregroundStyle(GalleryTheme.secondary)
-            }
-            if burst {
-                BestShotView(source: .demo(burstMedia), onClose: { burst = false }) { decision, _ in
-                    guard session.ledger.recordBestShot(decision, resolvedIDs: burstMedia.map(\.id), thumbnails: [:]) else { return "The sample group changed." }
-                    mark(.burst)
-                    selectedID = session.media.first { session.ledger.decisions[$0.id] == nil }?.id
-                    return nil
-                }
-            } else if grid {
-                GalleryMediaGrid(items: GalleryMediaItems(count: snapshots.count, sourceID: ObjectIdentifier(session), element: { .demo(snapshots[$0]) }),
+    private var ordinaryReviewLayer: Bool { !grid && !burst && !editing && current != nil }
+    private var layeredSamples: [DemoMedia] {
+        if !grid, reviewLayer.phase == .dragging || reviewLayer.phase == .closing,
+           let item = current, !visibleSamples.contains(where: { $0.id == item.id }) { return session.media }
+        return visibleSamples
+    }
+
+    private func demoLibraryLayer(topInset: CGFloat) -> some View {
+        let snapshots = layeredSamples
+        return GalleryMediaGrid(items: GalleryMediaItems(count: snapshots.count, sourceID: ObjectIdentifier(session), element: { .demo(snapshots[$0]) }, creationDate: { snapshots[$0].creationDate }),
                     decisions: session.ledger.decisions, selection: fade.map { Set($0) } ?? displayedSelection,
                     activate: { if case .demo(let item) = $0 { choose(item) } }, select: { if case .demo(let item) = $0 {
                         if fade == nil && selection == nil { selection = [] }
                         choose(item)
                     } }, dragSelection: { event, source in
-                        guard fade == nil, let baseline = selection, source == ObjectIdentifier(session) else { return }
+                        guard !copying, fade == nil, let baseline = selection, source == ObjectIdentifier(session) else { return }
                         switch event {
                         case .began(let token): selectionPreview.begin(token, committed: baseline)
                         case .changed(let token, let adding, let removing): selectionPreview.change(token, adding: adding, removing: removing)
                         case .ended(let token): if let committed = selectionPreview.finish(token) { selection = committed; mark(.rectangle) }
                         case .cancelled(let token): selectionPreview.cancel(token)
                         }
-                    }, scrollAnchor: $scrollAnchor, motion: reduceMotion ? nil : motion, matchedAssetID: selectedID,
-                    allowsDragSelection: fade == nil, comparisonSelection: fade)
-                    .safeAreaInset(edge: .bottom, spacing: 0) { if fade == nil && selection == nil { navigation } }
-                    .overlay(alignment: .top) {
-                        if let event = guide.hint(among: [.select, .rectangle, .slide, .compare]) {
-                            Text(event.hint).font(.footnote.weight(.medium)).padding(8)
-                                .galleryGlass(in: Capsule()).padding(10).allowsHitTesting(false)
+                    }, scrollAnchor: $scrollAnchor, motion: nil, matchedAssetID: selectedID,
+                    allowsDragSelection: fade == nil, comparisonSelection: fade,
+                    jumpToLatest: libraryJumpToken, onScrollOffset: updateLibraryScroll,
+                    onVisibleDateRange: { libraryVisibleDates = $0 }, contextActions: libraryContextActions,
+                    backgroundLibrary: !grid, trackedTileID: carouselWindow.isActive ? nil : current?.id,
+                    onTrackedTileFrame: { id, frame in trackLibraryTile(id, frame: frame) },
+                    onTileActivation: { id, frame in pendingTileActivation = (id, frame) },
+                    automaticDensity: showingSelectedOnly && selection != nil && fade == nil)
+                    .disabled(copying || !grid)
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        Color.clear.frame(height: libraryHeaderHeight).allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                    .overlay(alignment: .top) { libraryHeader(topInset: topInset).disabled(copying) }
+                    .safeAreaInset(edge: .bottom, spacing: 0) {
+                        if grid, fade != nil {
+                            if !skipConfirmation { GalleryComparisonStartButton(enabled: fade?.count == 2, action: startComparison).padding(.bottom, GalleryDockMetrics.bottomPhysicalInset) }
+                        } else if grid, let chosen = displayedSelection { selectionDock(chosen) }
+                        else { surfaceChrome(libraryUnderlay: !grid, bottomSafeArea: 0) }
+                    }
+                    .overlay {
+                        if grid, let event = guide.galleryHint(selecting: selection != nil, comparing: fade != nil,
+                                                         selectedCount: fade?.count ?? 0, showsCTA: !skipConfirmation) {
+                            let comparison = fade.map { guide.comparisonInstruction(selectedCount: $0.count) }
+                            contextualHint(event, text: event == .compare ? comparison?.text : nil,
+                                           placement: event == .compare ? comparison?.placement : nil)
                         }
                     }
-            } else if let item = current {
-                card(item)
-                    .id(item.fingerprint)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(.horizontal, 6)
-                    .overlay { guideOverlay }
-            } else {
+        .allowsHitTesting(grid).accessibilityHidden(!grid)
+    }
+
+    var body: some View {
+        GeometryReader { screen in
+            let insets = screen.safeAreaInsets
+            ZStack {
+            // The same local-only grid view survives overlay review and returns.
+            demoLibraryLayer(topInset: insets.top).opacity(grid || ordinaryReviewLayer ? 1 : 0).accessibilityHidden(!grid)
+            if ordinaryReviewLayer, let item = current {
+                GalleryReviewMediaLayer(state: reviewLayer, reduceMotion: reduceMotion) {
+                    ZStack(alignment: .top) {
+                        GalleryTheme.stage
+                        card(item).id(item.fingerprint).frame(maxWidth: .infinity, maxHeight: .infinity)
+                        header.padding(.top, insets.top).opacity(reviewLayer.chromeOpacity)
+                            .background(alignment: .top) { GalleryHeaderMaterial(darkening: 0.08).opacity(reviewLayer.chromeOpacity) }
+                            .allowsHitTesting(reviewLayer.chromeOpacity > 0.98)
+                    }.overlay(alignment: .bottom) {
+                        if panel == .none {
+                            stableReviewCarousel
+                                .padding(.bottom, reviewDockHeight + 4)
+                                .opacity(reviewLayer.chromeOpacity)
+                                .allowsHitTesting(reviewLayer.phase == .settled)
+                        }
+                    }.overlay { guideOverlay.opacity(reviewLayer.chromeOpacity) }
+                }.allowsHitTesting(reviewLayer.phase == .settled || reviewLayer.phase == .dragging)
+                .zIndex(1)
+            } else if !grid {
+                VStack(spacing: 8) {
+                    header
+                    if burst {
+                BestShotView(source: .demo(burstMedia), onClose: { burst = false }) { decision, _ in
+                    guard session.ledger.recordBestShot(decision, resolvedIDs: burstMedia.map(\.id), thumbnails: [:]) else { return "The sample group changed." }
+                    mark(.burst)
+                    selectedID = session.media.first { session.ledger.decisions[$0.id] == nil }?.id
+                    return nil
+                }
+
+                    } else if let item = current {
+                        card(item).id(item.fingerprint).frame(maxWidth: .infinity, maxHeight: .infinity).padding(.horizontal, 6)
+                            .overlay { guideOverlay }
+                    } else {
                 VStack(spacing: 14) {
                     ContentUnavailableView("Demo complete", systemImage: "checkmark.circle",
                         description: Text("Only the sample library changed. Your photos are untouched."))
-                    GalleryCompletionAction(title: "Review kept", symbol: "checkmark", tint: GalleryTheme.keep) {
-                        keptOnly = true; inspecting = false; selectedID = session.ledger.keptIDs.first
-                    }.disabled(!session.ledger.hasKept)
+                    GalleryCompletionAction(title: keptResumeID == nil ? "Review kept" : "Continue kept review", symbol: "checkmark", tint: GalleryTheme.keep, action: openKeptReview)
+                        .disabled(!session.ledger.hasKept)
+                        .accessibilityIdentifier("review-kept")
+                    if session.ledger.undoTarget != nil {
+                        GalleryCompletionAction(title: "Return last item", symbol: "arrow.uturn.backward", tint: GalleryTheme.ink, action: undo)
+                            .accessibilityIdentifier("return-last-review")
+                    }
                     GalleryCompletionAction(title: "Open gallery", symbol: "square.grid.2x2", tint: GalleryTheme.ink, action: openGrid)
                 }.frame(maxHeight: .infinity)
             }
-            if grid && !burst {
-                if fade != nil {
-                    GalleryComparisonStartButton(enabled: fade?.count == 2, action: startComparison)
-                } else if let chosen = displayedSelection {
-                    ReviewDock {
-                        GallerySlidingActions(items: [
-                            .init(symbol: "xmark", title: "Remove", identifier: "bulk-delete", style: .delete, enabled: !chosen.isEmpty && !selectionPreview.isActive) { batch(.queued, ids: chosen) },
-                            .init(symbol: "crop", title: "Crop", identifier: "bulk-crop", enabled: !chosen.isEmpty && !selectionPreview.isActive) { beginBatch(chosen) },
-                            .init(symbol: "star", title: "Rate", identifier: "bulk-rate", style: .favourite, enabled: !chosen.isEmpty && !selectionPreview.isActive) { batchRate = true },
-                            .init(symbol: "checkmark", title: "Keep", identifier: "bulk-keep", style: .keep, enabled: !chosen.isEmpty && !selectionPreview.isActive) { batch(.kept, ids: chosen) }
-                        ], context: "demo-selection-\(chosen.sorted())", onSlide: { mark(.slide) })
-                    }
-                }
-            } else if !burst, let item = current {
-                ReviewDock { GallerySlidingActions(items: dockItems(item), context: "demo-review-\(item.fingerprint)-\(panel)-\(editing)", onSlide: { mark(.slide) }) }
+
+                    if !burst, let item = current, editing {
+                        HStack(spacing: 8) {
+                            ReviewDock { GallerySlidingActions(items: dockItems(item), context: "demo-edit-\(item.fingerprint)-\(editing)") }
+                            modeExitTools
+                        }.padding(.trailing, 12)
+                    } else if !burst && current == nil { surfaceChrome(bottomSafeArea: insets.bottom + 5) }
+                }.frame(maxWidth: 650, maxHeight: .infinity)
+                    .padding(.top, insets.top).padding(.bottom, insets.bottom + 5).background(GalleryTheme.canvas)
             }
         }
-        .frame(maxWidth: grid ? .infinity : 650, maxHeight: .infinity)
-        .padding(.bottom, grid ? 0 : 5)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .ignoresSafeArea()
+        }
+        .overlay(alignment: .top) {
+            VStack {
+            if let progress = bulkRotation {
+                HStack {
+                    ProgressView("Rotating \(min(progress.saved + 1, progress.total)) of \(progress.total) · \(progress.saved) saved")
+                        .font(.caption).accessibilityIdentifier("bulk-rotate-progress")
+                    Button(progress.stopRequested ? "Stopping…" : "Stop", action: stopBulkRotation)
+                        .frame(minHeight: 44).disabled(progress.stopRequested).accessibilityIdentifier("bulk-rotate-stop")
+                }
+            } else if copying {
+                ProgressView("Creating demo copy…").font(.caption).accessibilityIdentifier("demo-copy-progress")
+            } else if grid && session.preparingVideo {
+                Label("Preparing demo clip…", systemImage: "film").font(.caption).foregroundStyle(GalleryTheme.secondary)
+            } else if grid && session.videoError {
+                Text("Demo clip unavailable. Reopen Demo to retry.").font(.caption).foregroundStyle(GalleryTheme.secondary)
+            }
+
+            }.padding(.top, 58).allowsHitTesting(bulkRotation != nil)
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(GalleryTheme.canvas.ignoresSafeArea())
         .foregroundStyle(GalleryTheme.ink)
@@ -463,12 +849,30 @@ struct DemoGalleryView: View {
         .accessibilityIdentifier("demo-gallery")
         .interactiveDismissDisabled(true)
         .task { await session.makeVideo() }
+        .onChange(of: current?.fingerprint, initial: true) { _, fingerprint in
+            if reviewLayer.fingerprint != nil && reviewLayer.fingerprint != fingerprint { resetReviewLayer() }
+            if !carouselWindow.isActive { anchorReviewLibrary() }
+        }
+        .onChange(of: grid) { _, active in invalidateCarouselScrub(); if !active { anchorReviewLibrary() } }
+        .onChange(of: panel) { _, value in if value != .none { invalidateCarouselScrub() } }
+        .onChange(of: session.ledger.decisions) { _, _ in invalidateCarouselScrub() }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { resetReviewLayer(); invalidateCarouselScrub() } }
+        .onChange(of: selection) { _, selected in
+            if selected?.isEmpty != false { restoreFullSelectionView(); if selected == nil { bulkIntent = .queue } }
+            else if showingSelectedOnly && selected?.contains(scrollAnchor ?? "") != true {
+                scrollAnchor = visibleSamples.last?.id
+            }
+        }
         .fullScreenCover(isPresented: $showCompare, onDismiss: { fade = nil; pair = [] }) {
             if pair.count == 2 { FadeComparisonScreen(first: .demo(pair[0]), second: .demo(pair[1]), onClose: { showCompare = false }) }
         }
         .sheet(isPresented: $showQueue) { queueSheet }
         .sheet(isPresented: $showHistory) { historySheet }
-        .confirmationDialog("Rate selected demo items", isPresented: $batchRate) {
+        .confirmationDialog("Rotate selected 90° clockwise?", isPresented: $confirmBulkRotation) {
+            Button("Rotate \(pendingBulkRotation.count) demo samples", action: startBulkRotation)
+            Button("Cancel", role: .cancel) { pendingBulkRotation = [] }
+        } message: { Text("Only disposable demo samples will change. Your Photos library is untouched.") }
+        .confirmationDialog("Rate Selected", isPresented: $batchRate) {
             ForEach(0...5, id: \.self) { stars in Button(stars == 0 ? "Clear ratings" : "\(stars) stars") {
                 for id in selection ?? [] { session.ledger.rate(id, stars: stars) }; selection = nil
             } }
@@ -478,80 +882,265 @@ struct DemoGalleryView: View {
         } message: { Text(message ?? "") }
     }
 
+    private var demoPositionText: String? {
+        if keptOnly, let pass = keptPass, pass.current != nil { return "\(pass.position + 1) of \(pass.count)" }
+        let items = inspecting ? visibleSamples : reviewBrowseMedia
+        guard let index = items.firstIndex(where: { $0.id == selectedID }) else { return nil }
+        return "\(index + 1) of \(items.count)"
+    }
     private var header: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 5) { title.fixedSize(); Spacer(minLength: 4); headerControls }
-            VStack(alignment: .leading, spacing: 4) { title; HStack { Spacer(minLength: 0); headerControls } }
-        }.padding(.horizontal, 16).padding(.top, 5)
-    }
-    private var title: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            Text(grid ? (fade.map { $0.isEmpty ? "Choose photo A" : $0.count == 1 ? "Choose photo B" : "Compare photos" }
-                        ?? displayedSelection.map { "\($0.count) selected" } ?? "Gallery")
-                      : keptOnly ? "Review kept" : "Review").font(.title2.weight(.bold)).tracking(-0.45)
-                .accessibilityAddTraits(.isHeader)
-                .accessibilityIdentifier(grid ? "gallery-selection-count" : "demo-review-title")
-            Text("Demo · " + (grid ? "\(session.media.count) samples" : current?.name ?? "Complete"))
-                .font(.caption.monospacedDigit()).foregroundStyle(GalleryTheme.secondary)
-        }
-    }
-    private var headerControls: some View {
         HStack(spacing: 5) {
-            GalleryControlGroup {
-                GallerySlidingActions(items: headerItems, context: "demo-header-\(grid)-\(editing)-\(fade != nil)-\(selection != nil)", compact: true, onSlide: { mark(.slide) })
-            }.fixedSize(horizontal: true, vertical: false)
-            if grid && !burst {
-                if selection != nil || fade != nil {
-                    GalleryHeaderTextButton(title: "Cancel") { fade = nil; selection = nil; selectionPreview.invalidate() }
-                } else {
-                    GalleryHeaderTextButton(title: "Select") { selection = []; mark(.select) }
-                }
+            if editing {
+                Button(action: cancelEdit) { Image(systemName: "chevron.left").frame(width: 44, height: 44).galleryGlass(in: Circle()) }
+                    .disabled(copying).accessibilityLabel("Back").accessibilityIdentifier("edit-back")
             }
+            GalleryReviewDateTitle(date: current?.creationDate, fallback: keptOnly ? "Review kept" : "Review",
+                                   counter: demoPositionText, counterIdentifier: keptOnly ? "kept-review-progress" : "review-position",
+                                   caption: "Demo · " + (current?.name ?? "Complete"),
+                                   remaining: inspecting ? nil : (keptOnly ? keptPass.map { max(0, $0.count - $0.position) } : session.media.filter { session.ledger.decisions[$0.id] == nil }.count))
+        }.padding(.horizontal, 20).padding(.top, 6)
+    }
+    private func libraryHeader(topInset: CGFloat) -> some View {
+        let selecting = fade != nil || selection != nil
+        let title = fade.map { $0.isEmpty ? "Choose photo A" : $0.count == 1 ? "Choose photo B" : "Compare photos" } ?? "Library"
+        return HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(fade != nil ? .title2.weight(.bold) : .largeTitle.weight(.bold))
+                    .tracking(-0.55).lineLimit(1).minimumScaleFactor(0.58)
+                    .accessibilityAddTraits(.isHeader).accessibilityIdentifier("gallery-selection-count")
+                if fade == nil {
+                    Text(libraryVisibleDates.isEmpty ? "Demo · \(visibleSamples.count) samples" : libraryVisibleDates)
+                        .font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75)
+                        .accessibilityIdentifier("library-visible-dates")
+                }
+            }.opacity(selecting ? 1 : libraryHeaderOpacity)
+                .accessibilityHidden(!selecting && libraryHeaderOpacity <= 0.05).allowsHitTesting(false)
+            Spacer(minLength: 4)
+            if fade != nil {
+                GalleryHeaderTextButton(title: "Cancel") { fade = nil; selectionPreview.invalidate() }
+            } else if selection != nil {
+                GalleryLibraryFilterMenu(selected: libraryFilter, select: selectLibraryFilter)
+                    .disabled(true).opacity(0.42).accessibilityHint("Finish selection to change the filter")
+                GalleryLibrarySelectionCancel(cancel: cancelLibrarySelection)
+            } else {
+                GalleryLibraryFilterMenu(selected: libraryFilter, select: selectLibraryFilter)
+                GalleryHeaderTextButton(title: "Select") { beginLibrarySelection(.queue) }
+                    .disabled(visibleSamples.isEmpty)
+            }
+        }.padding(.horizontal, 20).padding(.top, topInset + 6).padding(.bottom, 9)
+            .background(alignment: .top) { GalleryHeaderMaterial() }
+            .environment(\.galleryPhotoChrome, true)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                if height > 0 && abs(libraryHeaderHeight - height) > 0.5 { libraryHeaderHeight = height }
+            }
+    }
+    private func openBlendPicker() {
+        guard !editing, !copying else { return }
+        if !grid { openGrid() }
+        if libraryFilter == .videos || visibleSamples.count < 2 { selectLibraryFilter(.all) }
+        fade = []
+    }
+    private func libraryContextActions(_ source: GalleryMediaSource) -> [GalleryLibraryContextAction] {
+        guard case .demo(let item) = source, grid, selection == nil, fade == nil else { return [] }
+        func perform(_ action: (DemoMedia) -> Void) {
+            guard grid, selection == nil, fade == nil, !editing, !copying,
+                  let current = visibleSamples.first(where: { $0.fingerprint == item.fingerprint }) else { return }
+            action(current)
         }
+        var result: [GalleryLibraryContextAction] = [
+            .item(.init(symbol: "info.circle", title: "Information", identifier: "library-context-information") {
+                perform { openReview($0, inspecting: true); panel = .details; mark(.info) }
+            })
+        ]
+        if item.videoURL == nil {
+            result.append(.item(.init(symbol: "circle.lefthalf.filled", title: "Blend photos", identifier: "library-context-blend") {
+                perform { current in openBlendPicker(); choose(current) }
+            }))
+        }
+        let ratings = (1...5).map { stars in
+            GalleryActionItem(symbol: "star", title: LocalizedStringKey(stars == 1 ? "1 star" : "\(stars) stars"), identifier: "library-context-rating-\(stars)") {
+                perform { session.ledger.rate($0.id, stars: stars) }
+            }
+        } + [.init(symbol: "star.slash", title: "Clear rating", identifier: "library-context-rating-0") {
+            perform { session.ledger.rate($0.id, stars: 0) }
+        }]
+        result.append(.menu(title: "Rating", symbol: "star", items: ratings))
+        result.append(.item(.init(symbol: "trash", title: "Queue for deletion", identifier: "library-context-queue", style: .delete) {
+            perform { if session.ledger.decisions[$0.id] != .queued { session.ledger.record(.queued, for: $0.id) } }
+        }))
+        return result
     }
     private var headerItems: [GalleryActionItem] {
         var items: [GalleryActionItem] = []
-        if editing { items.append(.init(symbol: "chevron.left", title: "Back", identifier: "edit-back", enabled: !copying, iconOnly: true, action: cancelEdit)) }
-        else if grid {
-            if fade == nil && selection == nil {
-                items.append(.init(symbol: "circle.lefthalf.filled", title: "Blend photos", identifier: "open-fade-comparison", iconOnly: true) { fade = [] })
-            }
-        } else if current != nil {
-            items.append(.init(symbol: "info.circle", title: "Show information", identifier: "metadata", iconOnly: true) {
-                panel = panel == .details ? .none : .details; mark(.info)
-            })
+        if grid {
+            items.append(.init(symbol: "circle.lefthalf.filled", title: "Blend photos", identifier: "open-fade-comparison", enabled: !session.media.isEmpty && !editing && !copying, iconOnly: true, action: openBlendPicker))
         }
         items.append(.init(symbol: "trash", title: "Deletion queue", identifier: "queue", style: session.ledger.pending.isEmpty ? .standard : .delete, enabled: !editing && !copying, value: session.ledger.pending.count.formatted(), iconOnly: true,
             badge: session.ledger.pending.isEmpty ? nil : String(session.ledger.pending.count)) { showQueue = true })
         items.append(.init(symbol: "clock.arrow.circlepath", title: "Review history", identifier: "gallery-history", enabled: !editing && !copying, iconOnly: true) { showHistory = true })
+        if grid {
+            let enabled = !visibleSamples.isEmpty && !copying
+            items += [
+                .init(symbol: "crop", title: "Bulk Crop", identifier: "library-bulk-crop", enabled: enabled) { beginLibrarySelection(.crop) },
+                .init(symbol: "rotate.right", title: "Bulk Rotate", identifier: "library-bulk-rotate", enabled: enabled) { beginLibrarySelection(.rotate) },
+                .init(symbol: "star", title: "Bulk Rating", identifier: "library-bulk-rate", enabled: enabled) { beginLibrarySelection(.rate) }
+            ]
+        }
         items.append(.init(symbol: "gearshape", title: "Exit Demo", identifier: "gallery-settings", iconOnly: true, action: exit))
         return items
     }
-    private var navigation: some View {
-        GalleryRouteDock(selected: grid ? 1 : 0) { destination in
+    private func beginLibrarySelection(_ intent: GalleryBulkIntent = .queue) {
+        guard grid, selection == nil, fade == nil, !copying else { return }
+        bulkIntent = intent; selectionPreview.invalidate(); selection = []; mark(.select)
+    }
+    private var modeExitTools: some View {
+        let items = headerItems.filter { $0.identifier == "queue" || $0.identifier == "gallery-settings" }.map { item in
+            var result = item
+            if result.identifier == "queue" { result.enabled = false }
+            return result
+        }
+        return GalleryToolsMenu(items: items, context: "demo-mode-exit-\(editing)-\(fade != nil)-\(selection != nil)", accessibilityTitle: "Actions")
+    }
+    private func surfaceChrome(for item: DemoMedia? = nil, mediaTools: [GalleryActionItem] = [], libraryUnderlay: Bool = false, bottomSafeArea: CGFloat? = nil) -> some View {
+        let review = item.map(dockItems) ?? []
+        let returnItem = review.first { $0.identifier == "undo" && $0.enabled }
+        let menu = grid || libraryUnderlay ? headerItems : headerItems.filter { $0.identifier == "queue" }
+            + review.filter { $0.identifier == "rate" }
+            + mediaTools.filter { $0.identifier != "open-grid" }
+            + headerItems.filter { $0.identifier != "queue" }
+        return GalleryReviewShell(showsActions: returnItem != nil, bottomSafeArea: bottomSafeArea) {
+            navigation(libraryUnderlay: libraryUnderlay)
+        } actions: {
+            if let returnItem { GalleryReturnButton(item: returnItem) }
+        } tools: {
+            GalleryToolsMenu(items: menu,
+                             context: "demo-surface-\(grid)-\(item?.fingerprint ?? "none")-\(panel)", accessibilityTitle: "Actions")
+        }
+    }
+    private func navigation(libraryUnderlay: Bool = false) -> some View {
+        GalleryRouteDock(selected: libraryUnderlay || grid || inspecting ? 1 : 0, compact: true, onReselect: { destination in
+            if destination == 1 { if grid { jumpLibraryToLatest() } else if inspecting { requestDemoLibrary() } }
+        }) { destination in
             if destination == 0 {
                 let eligible = session.media.filter { session.ledger.decisions[$0.id] == nil }
                 selectedID = eligible.first(where: { $0.id == reviewResumeID })?.id ?? eligible.first?.id
                 grid = false; inspecting = false; keptOnly = false; selection = nil; fade = nil
-            }
-            else { openGrid() }
-        }.frame(maxWidth: 240).padding(.horizontal, 16)
-            .accessibilityElement(children: .contain).accessibilityIdentifier("gallery-navigation-dock")
+            } else { requestDemoLibrary() }
+        }.accessibilityElement(children: .contain).accessibilityIdentifier("gallery-navigation-dock")
+    }
+
+    private func guidePlacement(_ placement: DemoGuide.Placement) -> Alignment {
+        switch placement {
+        case .center: .center
+        case .leading: .leading
+        case .trailing: .trailing
+        case .topTrailing: .topTrailing
+        case .bottom: .bottom
+        case .bottomLeading: .bottomLeading
+        case .bottomTrailing: .bottomTrailing
+        }
+    }
+
+    private func contextualHint(_ event: DemoGuide.Event, text: String? = nil, placement: DemoGuide.Placement? = nil) -> some View {
+        let anchor = placement ?? event.placement
+        return Text(text ?? event.hint)
+            .font(.footnote.weight(.semibold))
+            .multilineTextAlignment(.center)
+            .padding(.horizontal, 14).padding(.vertical, 10)
+            .galleryGlass(in: RoundedRectangle(cornerRadius: 18))
+            .frame(maxWidth: 260)
+            .accessibilityIdentifier("demo-gesture-hint")
+            .accessibilityAddTraits(.updatesFrequently)
+            .padding(.horizontal, 14)
+            .padding(.top, anchor == .topTrailing ? 12 : 0)
+            // The prompt sits clear of the tool rail and dock, never owns hits.
+            .padding(.bottom, anchor == .bottom || anchor == .bottomLeading || anchor == .bottomTrailing ? 70 : 0)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: guidePlacement(anchor))
+            .allowsHitTesting(false)
     }
 
     private var guideOverlay: some View {
-        VStack(spacing: 8) {
-            if let event = guide.hint(among: [.queue, .keep, .previous, .next, .zoom, .pan, .info, .more, .grid, .slide, .burst, .compare]) {
-                Text(event.hint).font(.footnote.weight(.medium)).padding(.horizontal, 12).padding(.vertical, 8)
-                    .galleryGlass(in: Capsule()).accessibilityIdentifier("demo-gesture-hint")
+        ZStack {
+            if !editing && !copying {
+                let event = panel == .details ? guide.hint(among: [.more]) : panel == .none ? primaryReviewHint : nil
+                if let event { contextualHint(event) }
             }
-            Spacer(minLength: 0)
-            if guide.visible && panel == .none && !editing {
-                HStack { Label("Queue", systemImage: "arrow.left"); Spacer(); Label("Keep", systemImage: "arrow.right") }
-                    .font(.caption.weight(.medium)).padding(8)
-                    .galleryGlass(in: Capsule()).padding(.bottom, 60)
+            if panel == .none && !editing && !copying && currentGuideMedia.ready && !currentGuideMedia.zoomed {
+                HStack {
+                    if guide.showSwipeCue(.queue) {
+                        Label("Queue", systemImage: "arrow.left")
+                            .accessibilityIdentifier("demo-queue-cue")
+                            .padding(9).galleryGlass(in: Capsule())
+                    }
+                    Spacer(minLength: 0)
+                    if guide.showSwipeCue(.keep) {
+                        Label("Keep", systemImage: "arrow.right")
+                            .accessibilityIdentifier("demo-keep-cue")
+                            .padding(9).galleryGlass(in: Capsule())
+                    }
+                }
+                .font(.caption.weight(.medium)).padding(.horizontal, 16)
+                .padding(.bottom, 64)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
             }
-        }.frame(maxWidth: 350, maxHeight: .infinity).padding(10).allowsHitTesting(false)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .allowsHitTesting(false)
+    }
+
+    private func carouselItems(for item: DemoMedia) -> [DemoMedia] {
+        if keptOnly { return keptPass?.nearby().compactMap { id in session.media.first(where: { $0.id == id }) } ?? [item] }
+        let items = inspecting ? visibleSamples : reviewBrowseMedia
+        guard let index = items.firstIndex(where: { $0.id == item.id }) else { return [item] }
+        return Array(items[ReviewCarouselWindow<DemoMedia>.indices(center: index, count: items.count)])
+    }
+    private var carouselScope: String { "\(keptOnly ? "kept" : inspecting ? "card-\(libraryFilter.rawValue)" : "review")" }
+
+    private func updateCarouselScrub(_ active: Bool) {
+        if active {
+            guard ordinaryReviewLayer, panel == .none, !copying, let item = current else { carouselScrubInvalidated = true; return }
+            carouselScrubInvalidated = !carouselWindow.begin(scope: carouselScope, currentID: item.id,
+                items: carouselItems(for: item), identity: { $0.id })
+        } else {
+            carouselWindow.end(); carouselScrubInvalidated = false; anchorReviewLibrary()
+        }
+    }
+
+    private func invalidateCarouselScrub() {
+        if carouselWindow.isActive { carouselScrubInvalidated = true }
+        carouselWindow.end()
+    }
+
+    private func selectCarouselItem(_ id: String) {
+        guard !carouselScrubInvalidated, ordinaryReviewLayer, let item = current, panel == .none, !copying,
+              reviewLayer.phase == .settled, let next = carouselWindow.target(id: id, scope: carouselScope, currentID: item.id,
+                live: { carouselItems(for: item) }, identity: { $0.id }),
+              let latest = session.media.first(where: { $0.fingerprint == next.fingerprint }) else { return }
+        if keptOnly { guard keptPass?.select(matching: { $0 == id }) == true else { return } }
+        if !keptOnly && !inspecting { guard session.ledger.decisions[id] == nil else { return } }
+        if carouselWindow.isActive {
+            // Do not call openReview's animated full route reset at every tick.
+            guideMedia = nil; panel = .none; selectedID = latest.id; browseArrival = nil
+        } else { openReview(latest, inspecting: inspecting) }
+    }
+
+    @ViewBuilder private var stableReviewCarousel: some View {
+        if let item = current {
+            let items = carouselWindow.items(scope: carouselScope, currentID: item.id,
+                live: { carouselItems(for: item) }, identity: { $0.id })
+            GalleryThumbnailCarousel(items: items.map { .demo($0) }, selectedID: item.id,
+                onSelect: selectCarouselItem, onScrubChange: updateCarouselScrub, animateRemoval: !keptOnly && !inspecting)
+        }
+    }
+
+    private func reviewSurfaceChrome(for item: DemoMedia, mediaTools: [GalleryActionItem]) -> some View {
+        VStack(spacing: 4) {
+            if panel == .none { Color.clear.frame(height: 44).allowsHitTesting(false).accessibilityHidden(true) }
+            surfaceChrome(for: item, mediaTools: mediaTools, bottomSafeArea: 0)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                    if height > 0, abs(reviewDockHeight - height) > 0.5 { reviewDockHeight = height }
+                }
+        }.disabled(carouselWindow.isActive)
     }
 
     private func card(_ item: DemoMedia) -> some View {
@@ -565,15 +1154,20 @@ struct DemoGalleryView: View {
             onRotateVideoCrop: videoEdit == nil ? nil : { videoEdit?.rotateClockwise() },
             onVideoFreeform: videoEdit == nil ? nil : { videoEdit?.setFreeformRect($0) },
             videoCropReady: videoReady && !copying, transformCopyBlocked: copying, quickRotationTurns: 0,
-            onPreviewReady: { videoReady = $0 }, disabled: copying, practiceOnly: false,
+            onPreviewReady: { videoReady = $0 }, disabled: copying || carouselWindow.isActive, practiceOnly: false,
             onPresentationAppeared: { _, _ in }, onPresentationChanged: { _, _ in }, onPresentationDeparted: { _ in },
             stars: session.ledger.ratings[item.id, default: 0], panel: $panel,
             crop: { beginCrop(item) }, transformCopy: { rotate(item) },
             bestShot: item.burst && burstMedia.count >= 2 ? { burst = true } : nil,
             browseDirection: browseArrival?.fingerprint == item.fingerprint ? browseArrival?.direction : nil, browse: browse, galleryNavigationAllowed: !copying && !editing,
-            showGrid: openGrid, motion: reduceMotion ? nil : motion, nudge: 0,
+            showGrid: requestDemoLibrary, motion: nil, nudge: 0,
             decide: { action, _ in decide(action, id: item.id) }, rate: { session.ledger.rate(item.id, stars: $0) },
-            demoGuide: { guide.toggle() }, demoGesture: mark)
+            demoGuide: { guide.toggle() }, demoGesture: mark,
+            demoMediaState: { state in
+                guard current?.fingerprint == item.fingerprint else { return }
+                guideMedia = (item.fingerprint, state)
+            }, reviewChrome: !editing ? { tools in AnyView(reviewSurfaceChrome(for: item, mediaTools: tools)) } : nil,
+            dismissToLibrary: { handleReviewDismiss($0, item: item) }, reviewChromeVisibility: reviewLayer.chromeOpacity, scrubPreviewOnly: carouselWindow.isActive)
     }
 
     private func dockItems(_ item: DemoMedia) -> [GalleryActionItem] {
@@ -600,9 +1194,11 @@ struct DemoGalleryView: View {
             ]
         }
         return [
-            .init(symbol: "xmark", title: "Delete", identifier: "delete", style: .delete, accessibilityTitle: "Queue for deletion") { decide(.queued, id: item.id) },
-            .init(symbol: "arrow.uturn.backward", title: "Return", identifier: "undo", enabled: session.ledger.undoTarget != nil, action: undo),
-            .init(symbol: session.ledger.ratings[item.id] != nil || panel == .rating ? "star.fill" : "star", title: "Favourite", identifier: "rate", style: .favourite) { panel = panel == .rating ? .none : .rating },
+            .init(symbol: "xmark", title: "Queue for deletion", identifier: "delete", style: .delete, accessibilityTitle: "Queue for deletion") { decide(.queued, id: item.id) },
+            .init(symbol: "arrow.uturn.backward", title: "Return", identifier: "undo",
+                  enabled: keptOnly ? keptPass?.canBrowse(.previous) == true : session.ledger.undoTarget != nil,
+                  accessibilityTitle: keptOnly ? "Return to previous kept item" : "Return last item", action: undo),
+            .init(symbol: session.ledger.ratings[item.id] != nil || panel == .rating ? "star.fill" : "star", title: "Rating", identifier: "rate", style: .standard) { panel = panel == .rating ? .none : .rating },
             .init(symbol: "checkmark", title: "Keep", identifier: "keep", style: .keep) { decide(.kept, id: item.id) }
         ]
     }

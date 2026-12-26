@@ -111,6 +111,71 @@ struct GalleryDragSelectionChecks {
                 }
             }
         }
+        // A second independent oracle for every density, including partial last
+        // rows. Rectangular identity still maps to the reversed PhotoKit index.
+        for columns in 1...5 {
+            for count in 1...17 {
+                let grid = GalleryDragGrid(width: CGFloat(columns * 100), itemCount: count, columns: columns)
+                for original in 0..<count {
+                    let col = original % columns, row = original / columns
+                    let origin = p(CGFloat(col * 100 + 50), CGFloat(row * 100 + 50))
+                    precondition(grid.index(at: origin) == original)
+                    var box = GallerySelectionRectangle(start: origin)
+                    var previous = Set<Int>()
+                    for x in [-10, 50, 150, 250, 350, 450, 510] {
+                        for y in [-10, 50, 150, 250, 450, 850, 1810] {
+                            let cx = max(0, min(columns - 1, x / 100))
+                            let cy = max(0, min((count - 1) / columns, y / 100))
+                            let expected = Set((0..<count).filter { id in
+                                (min(col,cx)...max(col,cx)).contains(id % columns) &&
+                                (min(row,cy)...max(row,cy)).contains(id / columns)
+                            })
+                            let delta = box.extend(to: p(CGFloat(x), CGFloat(y)), in: grid)
+                            precondition(Set(delta.added) == expected.subtracting(previous))
+                            precondition(Set(delta.removed) == previous.subtracting(expected))
+                            previous = expected
+                            comparisons += 1
+                        }
+                    }
+                }
+            }
+        }
+        let count = 2_000_000
+        precondition(GalleryGridChronology.sourceIndex(displayIndex: 0, count: count) == count - 1)
+        precondition(GalleryGridChronology.sourceIndex(displayIndex: count - 1, count: count) == 0)
+        precondition(GalleryGridChronology.sourceIndex(displayIndex: 999_999, count: count) == 1_000_000)
+        for baseline in 1...5 {
+            precondition(GalleryGridChronology.columns(from: baseline, magnification: 1) == baseline)
+            precondition(GalleryGridChronology.columns(from: baseline, magnification: 100) == 1)
+            precondition(GalleryGridChronology.columns(from: baseline, magnification: 0.001) == 5)
+            precondition(GalleryGridChronology.columns(from: baseline, magnification: .nan) == baseline)
+        }
+        var densityCases = 0
+        for saved in 1...5 {
+            var preferred = saved
+            for count in [0, 1, 2, 3, 4, 5, 6, 2_000_000] {
+                let shown = GalleryGridChronology.presentationColumns(preferred: preferred, selectedCount: count)
+                let expected = count == 0 ? 1 : (count > 5 ? 5 : count)
+                precondition(shown == expected)
+                precondition(GalleryGridChronology.presentationColumns(preferred: preferred, selectedCount: nil) == saved)
+                densityCases += 2
+            }
+            // Normal pinch remains an independent preference owner.
+            preferred = GalleryGridChronology.columns(from: preferred, magnification: 1.4)
+            precondition(GalleryGridChronology.presentationColumns(preferred: preferred, selectedCount: 1) == 1)
+            precondition(GalleryGridChronology.presentationColumns(preferred: preferred, selectedCount: nil) == preferred)
+            densityCases += 2
+        }
+        print("PASS \(densityCases) selected-only density, empty/few/large projection and exact saved density restoration checks")
+        precondition(GalleryGridChronology.columns(from: 3, magnification: 1.4) == 2)
+        precondition(GalleryGridChronology.columns(from: 3, magnification: 0.7) == 4)
+        precondition(GalleryGridChronology.focusedIndex(anchor: p(0.5, 0.5), offset: 300, viewport: CGSize(width: 500,height: 400), columns: 5, count: 100) == 27)
+        precondition(GalleryGridChronology.focusedIndex(anchor: p(1, 0), offset: 0, viewport: CGSize(width: 500,height: 400), columns: 5, count: 100) == 4)
+        precondition(GalleryGridChronology.focusedIndex(anchor: p(0.5, 0), offset: -50, viewport: CGSize(width: 500,height: 400), columns: 5, count: 100) == nil)
+        precondition(GalleryGridChronology.focusedIndex(anchor: p(0.99, 0.99), offset: 2000, viewport: CGSize(width: 500,height: 400), columns: 5, count: 100) == nil)
+        precondition(GalleryGridChronology.visibleIndices(offset: 100, viewport: CGSize(width: 500,height: 100), columns: 5, count: 48) == 5...9)
+        precondition(GalleryGridChronology.visibleIndices(offset: 980, viewport: CGSize(width: 500,height: 300), columns: 5, count: 48) == 45...47)
+        precondition(GalleryGridChronology.visibleIndices(offset: 0, viewport: CGSize(width: 0, height: 0), columns: 5, count: 48) == nil)
         precondition(GalleryDragGrid.yieldsToScroll(translation: p(3, -5)))
         precondition(GalleryDragGrid.yieldsToScroll(translation: p(-5, 5)))
         precondition(!GalleryDragGrid.yieldsToScroll(translation: p(0, -4.9)), "Do not classify touch-down jitter")

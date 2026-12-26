@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
-"""Native run 51775672350 regression: avoid AX parent ID propagation and lazy ordinals."""
+"""Native run 51775672350 regression: avoid AX parent ID propagation and lazy ordinals.
+#56 physically opens the native menu; do not require a fictitious closed-menu Crop icon.
+"""
 from pathlib import Path
 import sys
 root = Path(sys.argv[1]) if len(sys.argv)>1 else Path.cwd()
-review = (root/'SwipeGallery/ReviewCard.swift').read_text()
-ui = (root/'SwipeGalleryUITests/GalleryFlowTests.swift').read_text()
-tools = review.split('private var toolRail:',1)[1].split('private var toolItems:',1)[0]
-crop = ui.split('private func openSyntheticStillAndCrop',1)[1].split('private func countCropHistory',1)[0]
-navigation = ui.split('func testGalleryNavigationDragCommitCancelAndOrdinaryTap()',1)[1].split('func testEditBackCancelsSameAssetAndPreservesCopySafety()',1)[0]
-checks = {
- 'tool group preserves real child AX identifiers': '.accessibilityElement(children: .contain)\n        .accessibilityIdentifier("review-tool-rail")' in tools,
- 'crop test requires unique hittable actual 44-point target': 'crop.isHittable' in crop and 'app.buttons.matching(identifier: "crop").count, 1' in crop and 'crop.frame.width, 44' in crop and 'crop.frame.height, 44' in crop,
- 'fixed fixture identity, viewport and queue required (not a lazy ordinal)': all(s in navigation for s in ['oldestMatches.count, 1','oldestDate.formatted','oldestStill.frame.maxY, dock.frame.minY + 1','oldestStill.frame.minY, grid.frame.minY - 1','currentSyntheticMedia(in: app).first, "SwipeQA-000.jpg"','Same fixture remains anchored in Gallery','app.buttons["queue"].value as? String, queue']) and 'element(boundBy: 71)' not in navigation
+review=(root/'SwipeGallery/ReviewCard.swift').read_text(); ui=(root/'SwipeGalleryUITests/GalleryFlowTests.swift').read_text(); glass=(root/'SwipeGallery/GalleryExperienceViews.swift').read_text();app=(root/'SwipeGallery/SwipeGalleryApp.swift').read_text()
+tools=review.split('private var toolRail:',1)[1].split('private var toolItems:',1)[0]
+menu=glass.split('struct GalleryToolsMenu:',1)[1].split('struct GallerySlidingActions:',1)[0]
+shell=glass.split('struct GalleryReviewShell',1)[1].split('struct GalleryReturnButton',1)[0]
+crop=ui.split('private func openSyntheticStillAndCrop',1)[1].split('private func countCropHistory',1)[0]
+helper=ui.split('func toolsItem(',1)[1].split('final class GalleryFlowTests',1)[0]
+navigation=ui.split('func testGalleryNavigationDragCommitCancelAndOrdinaryTap()',1)[1].split('func testEditBackCancelsSameAssetAndPreservesCopySafety()',1)[0]
+checks={
+ 'physical tool groups retain real AX child identifiers in editor and native ordinary menu': '.accessibilityElement(children: .contain)\n        .accessibilityIdentifier("review-tool-rail")' in tools and '.accessibilityElement(children: .contain)' in shell and '.accessibilityIdentifier(item.identifier)' in menu and '.accessibilityIdentifier(identifier)' in menu and 'ForEach(availableItems, id: \\.identifier)' in menu,
+ 'ordinary Crop uses one actual native menu row after unique ≥44pt trigger and enabled hittable row': 'tapTool(app, "crop")' in crop and 'crop-frame' in crop and all(s in helper for s in ['app.buttons["gallery-tools"]','trigger.isEnabled && trigger.isHittable','trigger.frame.width, 44','trigger.frame.height, 44','XCTAssertFalse(app.buttons[id].exists','trigger.tap()','app.buttons.matching(identifier: id).count, 1','matched.count, 1','item.isEnabled && item.isHittable','item.frame.width, 44','item.frame.height, 44','item.tap()']),
+ 'fixed fixture identity, viewport and queue required (not a lazy ordinal)': all(s in navigation for s in ['oldestMatches.count, 1','oldestDate.formatted','oldestStill.frame.maxY, dock.frame.minY + 1','oldestStill.frame.minY, grid.frame.minY - 1','currentSyntheticMedia(in: app).first, "SwipeQA-000.jpg"','Same fixture remains anchored in Gallery','app.buttons["gallery-tools"].value as? String, queue','grid.swipeDown()','latestVideo.waitForExistence','gallery.tap()']) and 'element(boundBy: 71)' not in navigation,
 }
-for title, passed in checks.items():
- print(('PASS ' if passed else 'FAIL ')+title)
+for title, passed in checks.items():print(('PASS ' if passed else 'FAIL ')+title)
 print(f'{sum(checks.values())}/{len(checks)} native route source contracts')
 raise SystemExit(0 if all(checks.values()) else 1)

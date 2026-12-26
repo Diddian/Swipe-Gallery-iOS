@@ -1,19 +1,62 @@
 import Foundation
 
+/// The library fetch remains descending for the Review queue. The Library
+/// displays the inverse lazily: no second materialized or sorted collection.
+enum GalleryGridChronology {
+    static func sourceIndex(displayIndex: Int, count: Int) -> Int {
+        precondition(displayIndex >= 0 && displayIndex < count)
+        return count - displayIndex - 1
+    }
+
+    /// Selected-only is a presentation projection, not a saved pinch preference.
+    /// Use the actual displayed count (accessible items may differ from picks).
+    static func presentationColumns(preferred: Int, selectedCount: Int?) -> Int {
+        min(5, max(1, selectedCount ?? preferred))
+    }
+
+    static func columns(from baseline: Int, magnification: CGFloat) -> Int {
+        guard magnification.isFinite, magnification > 0 else { return min(5, max(1, baseline)) }
+        let steps = min(4, max(-4, log(Double(magnification)) / log(1.30)))
+        return min(5, max(1, baseline - Int(steps.rounded(.towardZero))))
+    }
+
+    /// Map the recognizer's normalized touch origin onto the same flush
+    /// contact sheet geometry as rectangular selection.
+    static func focusedIndex(anchor: CGPoint, offset: CGFloat, viewport: CGSize, columns: Int, count: Int) -> Int? {
+        guard anchor.x.isFinite, anchor.y.isFinite, offset.isFinite,
+              anchor.x >= 0, anchor.x <= 1, anchor.y >= 0, anchor.y <= 1,
+              viewport.width > 0, viewport.height > 0 else { return nil }
+        let x = min(viewport.width.nextDown, anchor.x * viewport.width)
+        let y = offset + anchor.y * viewport.height
+        return GalleryDragGrid(width: viewport.width, itemCount: count, columns: columns).index(at: CGPoint(x: x, y: y))
+    }
+
+    static func visibleIndices(offset: CGFloat, viewport: CGSize, columns: Int, count: Int) -> ClosedRange<Int>? {
+        guard (1...5).contains(columns), count > 0, viewport.width > 0, viewport.height > 0,
+              viewport.width.isFinite, viewport.height.isFinite, offset.isFinite else { return nil }
+        let side = viewport.width / CGFloat(columns)
+        let rows = (count - 1) / columns
+        let first = min(rows, max(0, Int(min(CGFloat(rows), max(0, offset) / side))))
+        let end = min(rows, max(first, Int(min(CGFloat(rows), max(0, offset + viewport.height - 0.5) / side))))
+        return first * columns ... min(count - 1, (end + 1) * columns - 1)
+    }
+}
+
 /// Converts two corner hit cells into a rectangle on a flush contact sheet.
 struct GalleryDragGrid {
     static let columnCount = 3
     let width: CGFloat
     let itemCount: Int
+    var columns: Int = Self.columnCount
 
-    private var side: CGFloat { width / CGFloat(Self.columnCount) }
-    private var rows: Int { itemCount > 0 ? (itemCount - 1) / Self.columnCount + 1 : 0 }
+    private var side: CGFloat { width / CGFloat(max(1, columns)) }
+    private var rows: Int { itemCount > 0 ? (itemCount - 1) / max(1, columns) + 1 : 0 }
 
     func index(at point: CGPoint) -> Int? {
-        guard width.isFinite, side > 0, point.x.isFinite, point.y.isFinite,
+        guard (1...5).contains(columns), width.isFinite, side > 0, point.x.isFinite, point.y.isFinite,
               point.x >= 0, point.x < width, point.y >= 0, point.y < CGFloat(rows) * side else { return nil }
-        let column = min(Self.columnCount - 1, Int(point.x / side))
-        let index = Int(point.y / side) * Self.columnCount + column
+        let column = min(columns - 1, Int(point.x / side))
+        let index = Int(point.y / side) * columns + column
         return index < itemCount ? index : nil
     }
 
@@ -21,12 +64,12 @@ struct GalleryDragGrid {
         let left, right, top, bottom: Int
 
         // Add at most four uncovered edge strips, not the whole active rectangle.
-        func indices(excluding other: Self?, itemCount: Int) -> [Int] {
+        func indices(excluding other: Self?, itemCount: Int, columns: Int = GalleryDragGrid.columnCount) -> [Int] {
             var result: [Int] = []
             func append(_ x0: Int, _ x1: Int, _ y0: Int, _ y1: Int) {
                 guard x0 <= x1, y0 <= y1 else { return }
                 for row in y0...y1 {
-                    let rowStart = row * GalleryDragGrid.columnCount
+                    let rowStart = row * columns
                     let end = min(x1, itemCount - 1 - rowStart)
                     if x0 <= end {
                         for column in x0...end { result.append(rowStart + column) }
@@ -54,8 +97,8 @@ struct GalleryDragGrid {
             if coordinate >= CGFloat(count) * side { return count - 1 }
             return min(count - 1, Int(coordinate / side))
         }
-        let x1 = cell(start.x, count: Self.columnCount)
-        let x2 = cell(corner.x, count: Self.columnCount)
+        let x1 = cell(start.x, count: columns)
+        let x2 = cell(corner.x, count: columns)
         let y1 = cell(start.y, count: rows)
         let y2 = cell(corner.y, count: rows)
         return Region(left: min(x1, x2), right: max(x1, x2), top: min(y1, y2), bottom: max(y1, y2))
@@ -100,8 +143,8 @@ struct GallerySelectionRectangle {
     mutating func extend(to corner: CGPoint, in grid: GalleryDragGrid) -> Delta {
         guard let next = grid.region(from: start, to: corner), next != region else { return .init() }
         let diff = Delta(
-            added: next.indices(excluding: region, itemCount: grid.itemCount),
-            removed: region?.indices(excluding: next, itemCount: grid.itemCount) ?? []
+            added: next.indices(excluding: region, itemCount: grid.itemCount, columns: grid.columns),
+            removed: region?.indices(excluding: next, itemCount: grid.itemCount, columns: grid.columns) ?? []
         )
         region = next
         return diff
@@ -216,6 +259,7 @@ private final class GalleryAxisSelectionPan: UIPanGestureRecognizer {
 struct GallerySelectionPan: UIViewRepresentable {
     let sourceID: ObjectIdentifier
     let itemCount: Int
+    var columns: Int = GalleryDragGrid.columnCount
     let selection: Set<String>?
     let enabled: Bool
     let publish: (GallerySelectionEvent<Int>) -> Void
@@ -269,7 +313,7 @@ struct GallerySelectionPan: UIViewRepresentable {
         }()
 
         func update(_ configuration: GallerySelectionPan, marker: Marker) {
-            if let old = self.configuration, old.sourceID != configuration.sourceID || old.itemCount != configuration.itemCount || !configuration.enabled {
+            if let old = self.configuration, old.sourceID != configuration.sourceID || old.itemCount != configuration.itemCount || old.columns != configuration.columns || !configuration.enabled {
                 self.interruptSelection()
                 if self.pan.isEnabled { self.pan.isEnabled = false }
             }
@@ -305,7 +349,7 @@ struct GallerySelectionPan: UIViewRepresentable {
             let move = self.pan.translation(in: marker)
             let current = self.pan.location(in: marker)
             let start = CGPoint(x: current.x - move.x, y: current.y - move.y)
-            let grid = GalleryDragGrid(width: marker.bounds.width, itemCount: config.itemCount)
+            let grid = GalleryDragGrid(width: marker.bounds.width, itemCount: config.itemCount, columns: config.columns)
             return grid.index(at: start) != nil
                 && GalleryDragGrid.startsSelection(translation: move, velocity: self.pan.velocity(in: marker))
         }
@@ -349,7 +393,7 @@ struct GallerySelectionPan: UIViewRepresentable {
                 self.interruptSelection()
                 return
             }
-            let grid = GalleryDragGrid(width: marker.bounds.width, itemCount: config.itemCount)
+            let grid = GalleryDragGrid(width: marker.bounds.width, itemCount: config.itemCount, columns: config.columns)
             let delta = rectangle.extend(to: point, in: grid)
             self.rectangle = rectangle
             if !delta.isEmpty { config.publish(.changed(token, adding: Set(delta.added), removing: Set(delta.removed))) }
