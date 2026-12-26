@@ -15,14 +15,36 @@ navigation=ui.split('func testGalleryNavigationDragCommitCancelAndOrdinaryTap()'
 demo=(root/'SwipeGallery/DemoGallery.swift').read_text()
 routes=glass.split('struct GalleryRouteDock:',1)[1].split('struct GalleryActionItem',1)[0]
 filtermenu=app.split('struct GalleryLibraryFilterMenu:',1)[1].split('final class GalleryLibraryHeaderMotion',1)[0]
+grid=(root/'SwipeGallery/PhotoGrid.swift').read_text()
 checks={
+ 'run33 cover owns foreground AX and persistent grid no live accessibility while backdrop':
+    'private var coverOwnsInteraction: Bool { demoPresented || fadePresented }' in app
+    and 'let passive = libraryUnderlay || coverOwnsInteraction' in app
+    and 'completionContent\n            .allowsHitTesting(!coverOwnsInteraction)\n            .accessibilityHidden(coverOwnsInteraction)' in app
+    and '.accessibilityHidden(showCompare)\n        .fullScreenCover' in demo
+    and 'backgroundLibrary: route != .grid || coverOwnsInteraction' in app
+    and 'backgroundLibrary: !grid || showCompare' in demo
+    and '.accessibilityIdentifier(backgroundLibrary ? "library-backdrop" : "photo-grid")' in grid
+    and '.accessibilityIdentifier(backgroundLibrary ? "" : "grid-item")' in grid
+    and grid.count('.accessibilityHidden(backgroundLibrary)') >= 2
+    and 'if backgroundLibrary {\n            content.allowsHitTesting(false)' in grid,
+ 'run33 actual route, comparison CTA and action hit size 61 with unchanged outer lens dimensions':
+    'minHeight: compact ? GalleryDockMetrics.bottomAnchorDiameter : GalleryDockMetrics.itemHeight' in routes
+    and '.padding(.vertical, compact ? 0 : GalleryDockMetrics.navigationPadding)' in routes
+    and 'compact ? 2 * GalleryDockMetrics.navigationPadding : 0' in routes
+    and 'GalleryControlGroup(fullHeight: true)' in glass
+    and 'minHeight: GalleryDockMetrics.bottomAnchorDiameter' in glass
+    and 'minHeight: fullHeight ? GalleryDockMetrics.bottomAnchorDiameter : (compact ? 44 : GalleryDockMetrics.itemHeight)' in glass
+    and 'GalleryControlGroup(fullHeight: true)' in app and 'fullHeight: true)' in app
+    and 'XCTAssertEqual(routes.frame.height, tools.frame.height, accuracy: 2)' in helper,
  'run32 persistent underlay is visual only, foreground has sole actual Menu and route Buttons':
     all(x in menu for x in ['if passive {','triggerLabel.galleryGlass(in: Circle(), interactive: false)','else {','activeMenu','private var activeMenu: some View','Menu {'])
     and 'if passive {' in shell and 'shell.allowsHitTesting(false).accessibilityHidden(true)' in shell
     and 'if passive {' in routes and 'itemLabel(title, symbol: symbol, index: index)' in routes
     and 'guard isEnabled, !passive, scenePhase == .active' in routes
     and 'if passive {' in filtermenu and 'filterLabel.galleryGlass(in: Circle(), interactive: false)' in filtermenu
-    and all('passive: libraryUnderlay' in s and 'passive: true' in s and 'if libraryUnderlay { dock.accessibilityHidden(true).allowsHitTesting(false) }' in s for s in (app,demo))
+    and 'passive: passive' in app and 'passive: libraryUnderlay' in demo and all('passive: true' in s for s in (app,demo))
+    and 'if passive { dock.accessibilityHidden(true).allowsHitTesting(false) }' in app and 'if libraryUnderlay { dock.accessibilityHidden(true).allowsHitTesting(false) }' in demo
     and 'libraryLayer(topInset: insets.top)' in app and 'demoLibraryLayer(topInset: insets.top)' in demo
     and 'if ordinaryReviewLayer' in app and 'if ordinaryReviewLayer' in demo
     and 'XCTAssertEqual(app.buttons.matching(identifier: "gallery-tools").count, 1' in helper,

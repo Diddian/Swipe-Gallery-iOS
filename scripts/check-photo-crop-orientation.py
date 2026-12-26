@@ -19,7 +19,7 @@ checks = [
     ("optional orientation stays left of the adjacent ratio/Rotate pair", "canFlip ? .init" in photo_branch and ": .space" in photo_branch and 'identifier: "crop-orientation"' in photo_branch and 'identifier: "crop-template"' in photo_branch and 'identifier: "rotate-crop"' in photo_branch
      and photo_branch.index('identifier: "crop-orientation"') < photo_branch.index('identifier: "crop-template"') < photo_branch.index('identifier: "rotate-crop"')),
     ("orientation is not a pixel rotation or a different editor", "placement.landscape.toggle()" in crop.partition("mutating func flipOrientation()")[2].partition("mutating func move")[0] and "quarterTurns" not in crop.partition("mutating func flipOrientation()")[2].partition("mutating func move")[0] and "NavigationStack" not in photo_branch),
-    ("accessible 44pt controls use the shared existing visual style", 'minWidth: 44, maxWidth: compact ? 44 : .infinity, minHeight: compact ? 44' in button and 'GalleryControlGroup' in rail and 'GallerySlidingActions(items: toolItems' in rail and '.accessibilityLabel(Text(item.accessibilityTitle ?? item.title))' in button),
+    ("accessible 44pt controls use the shared existing visual style", 'minWidth: 44, maxWidth: compact ? 44 : .infinity, minHeight: fullHeight ? GalleryDockMetrics.bottomAnchorDiameter : (compact ? 44' in button and 'GalleryControlGroup' in rail and 'GallerySlidingActions(items: toolItems' in rail and '.accessibilityLabel(Text(item.accessibilityTitle ?? item.title))' in button),
     ("video ratio and explicit Rotate action are retained", 'identifier: "video-copy-ratio"' in rail and 'identifier: "rotate-media-copy"' in rail),
 ]
 for name, passed in checks:

@@ -21,7 +21,7 @@ checks = {
     "one stable footer surface outside mode crossfade": "ReviewDock {\n            ZStack" in app
         and "GallerySlidingActions(items: editorItems" in read("ReviewMediaEditor"),
     "contextual controls use one row and consistent geometry":
-        "HStack(spacing: 0, content: content)" in dock and "static let itemHeight: CGFloat = 50" in dock and "minWidth: 44, maxWidth: compact ? 44 : .infinity, minHeight: compact ? 44 : GalleryDockMetrics.itemHeight" in dock,
+        "HStack(spacing: 0, content: content)" in dock and "static let itemHeight: CGFloat = 50" in dock and "minWidth: 44, maxWidth: compact ? 44 : .infinity, minHeight: fullHeight ? GalleryDockMetrics.bottomAnchorDiameter : (compact ? 44 : GalleryDockMetrics.itemHeight)" in dock,
     "contrast and reduced transparency use solid fallback": "accessibilityReduceTransparency" in glass and "contrast != .increased" in glass and "fill: GalleryTheme.surface" in glass,
     "no motion with Reduce Motion": "interactive(interactive && !reduceMotion)" in glass and "reduceMotion ? .identity : .opacity" in app
         and "lensAnimation: Animation? { reduceMotion ? nil :" in nav and "pressed && !reduceMotion" in nav,

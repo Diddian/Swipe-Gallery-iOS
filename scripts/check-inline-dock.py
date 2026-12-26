@@ -16,7 +16,7 @@ ordinary = dock.partition("struct GalleryReviewShell<")[2].partition("struct Gal
 checks = {
     "navigation group has explicit container and route-specific child IDs":
         '.accessibilityElement(children: .contain).accessibilityIdentifier("gallery-navigation-dock")' in navigation
-        and 'GalleryRouteDock(selected: libraryUnderlay || route == .grid || route == .card ? 1 : 0, compact: true,' in navigation
+        and 'GalleryRouteDock(selected: libraryUnderlay || route == .grid || route == .card ? 1 : 0, compact: true, passive: passive,' in navigation
         and 'item("Library", symbol: "square.grid.2x2.fill", identifier: "open-grid", index: 1)' in navigation_component
         and 'item("Gallery", symbol: "square.grid.2x2.fill", identifier: "open-grid", index: 1)' in navigation_component
         and navigation_component.count('identifier: "Back to review", index: 0') == 1
@@ -24,8 +24,8 @@ checks = {
         and '.accessibilityAddTraits(selected == index ? .isSelected : [])' in navigation_component
         and app.count('identifier: "open-grid"') == 0 and 'accessibilityAction(named: Text("Open gallery grid")) { presentGrid() }' in card
         and 'surfaceChrome(libraryUnderlay: route != .grid, bottomSafeArea: 0).transition(dockTransition)' in app
-        and '.allowsHitTesting(route == .grid)' in app.partition('private func libraryLayer(topInset:')[2].partition('private var galleryLayout:')[0]
-        and '.accessibilityHidden(route != .grid)' in app.partition('private func libraryLayer(topInset:')[2].partition('private var galleryLayout:')[0]
+        and '.allowsHitTesting(route == .grid && !coverOwnsInteraction)' in app.partition('private func libraryLayer(topInset:')[2].partition('private var galleryLayout:')[0]
+        and '.accessibilityHidden(route != .grid || coverOwnsInteraction)' in app.partition('private func libraryLayer(topInset:')[2].partition('private var galleryLayout:')[0]
         and 'reviewChrome: usesSurfaceChrome ? { tools in AnyView(reviewSurfaceChrome(for: asset, mediaTools: tools)) } : nil' in app
         and 'if let reviewChrome, !editing' in card and 'reviewChrome(toolItems)' in card,
     "live review never intercepts with a separate practice surface; Demo has explicit guide":
@@ -53,7 +53,7 @@ checks = {
         'if route != .kept' not in app[app.find("private func reviewItems(for"):app.find("private func cropItems")]
         and all(f'identifier: "{x}"' in app for x in ["delete", "undo", "rate", "keep"])
         and 'review.first { $0.identifier == "undo" && $0.enabled }' in surface
-        and 'GalleryReviewShell(showsActions: returnItem != nil, bottomSafeArea: bottomSafeArea, passive: libraryUnderlay)' in surface
+        and 'GalleryReviewShell(showsActions: returnItem != nil, bottomSafeArea: bottomSafeArea, passive: passive)' in surface
         and 'if let returnItem { GalleryReturnButton(item: returnItem) }' in surface
         and 'review.filter { $0.identifier == "rate" }' in surface
         and 'identifier == "delete"' not in surface and 'identifier == "keep"' not in surface
@@ -70,7 +70,7 @@ checks = {
     "photo crop framing control no longer overlays photo": "CropControl" not in crop and 'identifier: "crop-ratio"' in app and "GallerySlidingActions(items: cropItems(for: asset)" in app,
     "inline compare and explicit queue review": "ReviewDock {" in best and "NavigationStack" not in best and ".confirmationDialog" not in best and "review = selection.decision" in best and "commit(decision)" in best,
     "sample does not read or commit real assets": "guard case .library(let assets) = source" in best and "if case .demo = source { images = [:] }" in best and "decision == selection.decision, decision == review, ready" in best,
-    "44+ point dock and quiet rail": "static let itemHeight: CGFloat = 50" in dock and "minWidth: 44, maxWidth: compact ? 44 : .infinity, minHeight: compact ? 44 : GalleryDockMetrics.itemHeight" in dock and "ReviewDock {" in app and "width: 44, height: 44" in card,
+    "44+ point dock and quiet rail": "static let itemHeight: CGFloat = 50" in dock and "minWidth: 44, maxWidth: compact ? 44 : .infinity, minHeight: fullHeight ? GalleryDockMetrics.bottomAnchorDiameter : (compact ? 44 : GalleryDockMetrics.itemHeight)" in dock and "ReviewDock {" in app and "width: 44, height: 44" in card,
     "store queue confirmation and prior gesture route preserved": ".confirmQueueDeletion($deletionIntent)" in app and "ReviewStageGesture(" in card and "reviewEnd:" in card,
 }
 for name, passed in checks.items():

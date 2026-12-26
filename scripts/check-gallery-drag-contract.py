@@ -68,11 +68,11 @@ entries = {
         and "LongPressGesture" not in grid.partition("if selection == nil && comparisonSelection == nil")[2].partition("} else {\n            content.gesture")[0],
     "normal tap and assistive selection remain": "case .second: activateTile(asset)" in grid and "selectGridItem(asset)" in app
         and 'Text("Toggle selection")' in grid and "!UIAccessibility.isVoiceOverRunning" in gesture
-        and "content.onTapGesture { activateTile(asset) }" in grid and ".accessibilityAction { if !comparisonUnavailable { activateTile(asset) } }" in grid
+        and "content.onTapGesture { activateTile(asset) }" in grid and ".accessibilityAction { if !backgroundLibrary && !comparisonUnavailable { activateTile(asset) } }" in grid
         and "if selection == nil, comparisonSelection == nil, let frame = tileFrames.frame(asset.localIdentifier)" in grid
         and "onTileActivation?(asset.localIdentifier, frame)" in grid and "activate(asset)" in grid.partition("private func activateTile(")[2].partition("private func cell(")[0]
         and "pendingTileActivation?.0 == asset.localIdentifier" in app and "openReviewLayer(from: asset)" in app
-        and ".allowsHitTesting(route == .grid)" in app and ".accessibilityHidden(route != .grid)" in app,
+        and ".allowsHitTesting(route == .grid && !coverOwnsInteraction)" in app and ".accessibilityHidden(route != .grid || coverOwnsInteraction)" in app,
     "app target includes new source": "GalleryDragSelection.swift in Sources" in build,
 }
 for name, passed in entries.items():

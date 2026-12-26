@@ -65,12 +65,6 @@ final class PhotoComparisonFlowTests: XCTestCase {
         let normalPillHeight = navigation.frame.height
         let normalDockHeight = app.buttons["Back to review"].frame.height
         XCTAssertGreaterThanOrEqual(normalDockHeight, 44)
-        let cells = app.descendants(matching: .any).matching(identifier: "grid-item")
-        let photos = cells.matching(NSPredicate(format: "label BEGINSWITH 'Photo,'"))
-        let first = photos.element(boundBy: 0), second = photos.element(boundBy: 1), third = photos.element(boundBy: 2)
-        XCTAssertTrue(third.waitForExistence(timeout: 10) && third.isHittable)
-        let entryA = first.label, entryB = second.label
-        // Ordinal cells and explicit A/B values remain decisive even when date labels coincide.
         tapTool(app, "open-fade-comparison")
         let start = app.buttons["start-fade-comparison"]
         XCTAssertTrue(start.waitForExistence(timeout: 5))
@@ -79,12 +73,18 @@ final class PhotoComparisonFlowTests: XCTestCase {
                        "Compare uses the same native action height as the existing gallery dock")
         // The disposable fixture includes a video newer than the stills.
         // Never silently omit the negative selection test if the gallery route is broken.
-        let video = cells.matching(NSPredicate(format: "label BEGINSWITH 'Video,'")).firstMatch
-        if !video.waitForExistence(timeout: 5) || !video.isHittable { app.scrollViews["photo-grid"].swipeUp() }
+        let video = try visibleFixtureCells(app, prefix: "Video,", count: 1)[0]
         XCTAssertTrue(video.waitForExistence(timeout: 10) && video.isHittable, "Seeded video must be visible")
         XCTAssertFalse(video.isEnabled, "Video is explicitly unavailable for still comparison")
         video.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertFalse(start.isEnabled); XCTAssertFalse(video.isSelected, "No videos in still comparison")
+        // The persistent Library preserves its scroll anchor. Resolve three distinct
+        // visible seeded stills by label *after* entering the picker and testing
+        // the video, not by arbitrary ordinal in the offscreen lazy AX tree.
+        let visiblePhotos = try visibleFixtureCells(app, prefix: "Photo,", count: 3)
+        let first = visiblePhotos[0], second = visiblePhotos[1], third = visiblePhotos[2]
+        let entryA = first.label, entryB = second.label
+        XCTAssertEqual(Set([entryA, entryB, third.label]).count, 3)
         first.tap()
         XCTAssertTrue(first.isSelected)
         requireValue(first,"Photo A")
@@ -133,6 +133,48 @@ final class PhotoComparisonFlowTests: XCTestCase {
         XCTAssertFalse(app.buttons["bulk-keep"].exists)
         XCTAssertFalse(app.buttons["transform-media-copy"].exists)
         return (originalQueue,entryA,entryB)
+    }
+
+    @MainActor
+    private func visibleFixtureCells(_ app: XCUIApplication, prefix: String, count: Int,
+                                     exactLabel: String? = nil) throws -> [XCUIElement] {
+        let grid = app.scrollViews["photo-grid"]
+        XCTAssertTrue(grid.waitForExistence(timeout: 10) && grid.isHittable,
+                      "The actual foreground Library must be reachable")
+        XCTAssertEqual(app.scrollViews.matching(identifier: "photo-grid").count, 1)
+        // The 72 date-stamped stills have distinct date labels. A persistent
+        // scroll anchor can expose AX elements outside the visible viewport.
+        // Scroll bounded in both directions; never choose a hidden ordinal
+        // or fall back to a different media source.
+        let cells = grid.descendants(matching: .any).matching(identifier: "grid-item")
+        let predicate = exactLabel.map { NSPredicate(format: "label == %@", $0) }
+            ?? NSPredicate(format: "label BEGINSWITH %@", prefix)
+        let matching = cells.matching(predicate)
+        for pass in 0...9 {
+            var labels = Set<String>()
+            var visible: [XCUIElement] = []
+            let viewport = grid.frame
+            for candidate in matching.allElementsBoundByIndex {
+                let frame = candidate.frame
+                let center = CGPoint(x: frame.midX, y: frame.midY)
+                guard !frame.isEmpty, viewport.contains(center), candidate.isHittable else { continue }
+                let label = candidate.label
+                guard labels.insert(label).inserted else { continue }
+                let stableCell = cells.matching(NSPredicate(format: "label == %@", label))
+                // No ambiguous identity: the exact date label resolves to
+                // one fixture and remains valid when the picker adds A/B.
+                guard stableCell.count == 1 else { continue }
+                let cell = stableCell.element
+                guard cell.isHittable else { continue }
+                visible.append(cell)
+                if visible.count == count { return visible }
+            }
+            if pass < 3 { grid.swipeDown() }
+            else if pass < 9 { grid.swipeUp() }
+        }
+        let message = "Expected \(count) distinct hittable seeded \(prefix) cells in foreground Library, label=\(exactLabel ?? "any")"
+        XCTFail(message)
+        return try XCTUnwrap(nil as [XCUIElement]?, message)
     }
 
     @MainActor
@@ -187,17 +229,17 @@ final class PhotoComparisonFlowTests: XCTestCase {
         app.buttons["comparison-toggle"].tap(); requireValue(stage,"B")
         XCUIDevice.shared.press(.home); app.activate(); requireValue(stage,"A")
         closeComparison(app)
-        let cells = app.descendants(matching: .any).matching(identifier: "grid-item")
-        let originalA = cells.matching(NSPredicate(format:"label == %@",a)).firstMatch
-        let originalB = cells.matching(NSPredicate(format:"label == %@",b)).firstMatch
-        XCTAssertTrue(originalA.exists && originalB.exists, "Both original stills remain in Photos")
-        XCTAssertFalse(originalA.isSelected || originalB.isSelected, "Both comparison selections clear")
+        for label in [a, b] {
+            let original = try visibleFixtureCells(app, prefix: "Photo,", count: 1, exactLabel: label)[0]
+            XCTAssertEqual(original.label, label, "Original still remains in Photos")
+            XCTAssertFalse(original.isSelected, "Both comparison selections clear")
+        }
         XCTAssertFalse(app.buttons["start-fade-comparison"].exists)
         // Re-enter picker, select only A, then cancel and navigate back to Review.
         // The Review dock is deliberately hidden while picking, so use visible Cancel.
         tapTool(app, "open-fade-comparison")
         XCTAssertFalse(app.buttons["start-fade-comparison"].isEnabled)
-        let photo = cells.matching(NSPredicate(format: "label BEGINSWITH 'Photo,'")).firstMatch
+        let photo = try visibleFixtureCells(app, prefix: "Photo,", count: 1)[0]
         photo.tap(); requireValue(photo,"Photo A")
         app.buttons["Cancel"].tap()
         XCTAssertFalse(app.buttons["start-fade-comparison"].exists)
@@ -209,7 +251,8 @@ final class PhotoComparisonFlowTests: XCTestCase {
         app.buttons["open-grid"].tap()
         tapTool(app, "open-fade-comparison")
         XCTAssertFalse(app.buttons["start-fade-comparison"].isEnabled)
-        XCTAssertFalse(cells.matching(NSPredicate(format: "label BEGINSWITH 'Photo,'")).firstMatch.isSelected)
+        let unselectedPhoto = try visibleFixtureCells(app, prefix: "Photo,", count: 1)[0]
+        XCTAssertFalse(unselectedPhoto.isSelected)
         app.buttons["Cancel"].tap()
     }
 
@@ -243,11 +286,11 @@ final class PhotoComparisonFlowTests: XCTestCase {
         XCTAssertTrue(export.exists, "The same comparison export control remains visible")
         XCTAssertFalse(export.isEnabled, "Confirmed save prevents duplicate export")
         closeComparison(app)
-        let cells = app.descendants(matching: .any).matching(identifier: "grid-item")
-        let originalA = cells.matching(NSPredicate(format:"label == %@",a)).firstMatch
-        let originalB = cells.matching(NSPredicate(format:"label == %@",b)).firstMatch
-        XCTAssertTrue(originalA.exists && originalB.exists, "Both original stills remain in Photos")
-        XCTAssertFalse(originalA.isSelected || originalB.isSelected, "Both comparison selections clear")
+        for label in [a, b] {
+            let original = try visibleFixtureCells(app, prefix: "Photo,", count: 1, exactLabel: label)[0]
+            XCTAssertEqual(original.label, label, "Original still remains in Photos")
+            XCTAssertFalse(original.isSelected, "Both comparison selections clear")
+        }
         app.buttons["Back to review"].tap()
         XCTAssertTrue(app.buttons["gallery-tools"].waitForExistence(timeout: 5))
         XCTAssertEqual(app.buttons["gallery-tools"].value as? String,queue)
@@ -307,18 +350,16 @@ final class PhotoComparisonFlowTests: XCTestCase {
     }
 
     @MainActor
-    private func openFollowupPair(_ app: XCUIApplication, auto: Bool) {
-        let cells = app.descendants(matching: .any).matching(identifier: "grid-item")
-        let photos = cells.matching(NSPredicate(format: "label BEGINSWITH 'Photo,'"))
-        let first = photos.element(boundBy: 0), second = photos.element(boundBy: 1)
-        XCTAssertTrue(second.waitForExistence(timeout: 10) && second.isHittable)
+    private func openFollowupPair(_ app: XCUIApplication, auto: Bool) throws {
         tapTool(app, "open-fade-comparison")
         let stage = app.descendants(matching: .any)["hold-fade"].firstMatch
-        let video = cells.matching(NSPredicate(format: "label BEGINSWITH 'Video,'")).firstMatch
-        if !video.waitForExistence(timeout: 5) || !video.isHittable { app.scrollViews["photo-grid"].swipeUp() }
+        let video = try visibleFixtureCells(app, prefix: "Video,", count: 1)[0]
         XCTAssertTrue(video.waitForExistence(timeout: 5) && video.isHittable && !video.isEnabled)
         video.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
         XCTAssertFalse(stage.exists || video.isSelected)
+        let visiblePhotos = try visibleFixtureCells(app, prefix: "Photo,", count: 2)
+        let first = visiblePhotos[0], second = visiblePhotos[1]
+        XCTAssertNotEqual(first.label, second.label)
         first.tap()
         requireValue(first, "Photo A")
         XCTAssertFalse(stage.exists, "A single still must never open the stage")
@@ -350,7 +391,11 @@ final class PhotoComparisonFlowTests: XCTestCase {
         demoEntry.tap()
         let demo = app.descendants(matching: .any)["demo-gallery"].firstMatch
         XCTAssertTrue(demo.waitForExistence(timeout: 10))
-        app.buttons["open-grid"].tap()
+        XCTAssertEqual(app.buttons.matching(identifier: "open-grid").count, 1,
+                       "Only the foreground Demo Library action is accessible")
+        let demoOpenGrid = demo.buttons["open-grid"]
+        XCTAssertTrue(demoOpenGrid.waitForExistence(timeout: 5) && demoOpenGrid.isHittable)
+        demoOpenGrid.tap()
         let demoGrid = app.scrollViews["photo-grid"]
         XCTAssertTrue(demoGrid.waitForExistence(timeout: 5))
         tapTool(app, "open-fade-comparison")
@@ -377,7 +422,7 @@ final class PhotoComparisonFlowTests: XCTestCase {
         XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "exists == false"), object: demo)], timeout: 8), .completed)
         XCTAssertTrue(app.scrollViews["photo-grid"].waitForExistence(timeout: 5), "Exit restores live Gallery")
         XCTAssertEqual(app.buttons["gallery-tools"].value as? String, queue)
-        openFollowupPair(app, auto: true)
+        try openFollowupPair(app, auto: true)
         let stage = app.descendants(matching: .any)["hold-fade"].firstMatch
         let frame = stage.frame
         let hud = app.buttons["comparison-toggle-hud"]
@@ -404,7 +449,7 @@ final class PhotoComparisonFlowTests: XCTestCase {
         // Reopening Settings verifies the preference really persisted; then restore
         // manual mode so the inherited explicit-confirmation tests remain strict.
         setComparisonAutoStart(app, enabled: false, initial: true)
-        openFollowupPair(app, auto: false)
+        try openFollowupPair(app, auto: false)
         closeComparison(app)
         app.buttons["Back to review"].tap()
         XCTAssertEqual(app.buttons["gallery-tools"].value as? String, queue)
@@ -456,7 +501,7 @@ final class PhotoComparisonFlowTests: XCTestCase {
         app.launch()
         let queue = openFollowupGallery(app)
         setComparisonAutoStart(app, enabled: false)
-        openFollowupPair(app, auto: false)
+        try openFollowupPair(app, auto: false)
         app.buttons["comparison-options"].tap()
         let reset = app.buttons["comparison-reset-timing"]
         revealTiming(app, reset); reset.tap()
@@ -477,7 +522,7 @@ final class PhotoComparisonFlowTests: XCTestCase {
         // New process, fresh comparison stage: the preferences are not session-only.
         app.terminate(); app.launch()
         _ = openFollowupGallery(app)
-        openFollowupPair(app, auto: false)
+        try openFollowupPair(app, auto: false)
         app.buttons["comparison-options"].tap()
         XCTAssertEqual(try timingValues(app), changed, "All seven exact values must survive relaunch")
         revealTiming(app, reset); reset.tap()

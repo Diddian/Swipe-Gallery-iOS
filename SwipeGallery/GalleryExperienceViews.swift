@@ -121,11 +121,13 @@ enum GalleryDockMetrics {
 
 /// The chrome is one material. Buttons are content, never separate glass tiles.
 struct GalleryControlGroup<Content: View>: View {
+    var fullHeight = false
     @ViewBuilder let content: () -> Content
 
     var body: some View {
         HStack(spacing: 0, content: content)
-            .padding(GalleryDockMetrics.navigationPadding)
+            .padding(.horizontal, GalleryDockMetrics.navigationPadding)
+            .padding(.vertical, fullHeight ? 0 : GalleryDockMetrics.navigationPadding)
             .galleryGlass(in: Capsule(), interactive: true)
     }
 }
@@ -168,11 +170,11 @@ struct GalleryComparisonStartButton: View {
     let enabled: Bool
     let action: () -> Void
     var body: some View {
-        GalleryControlGroup {
+        GalleryControlGroup(fullHeight: true) {
             Button(action: action) {
                 Text("Compare A and B")
                     .font(.subheadline.weight(.semibold))
-                    .frame(maxWidth: .infinity, minHeight: GalleryDockMetrics.bottomItemHeight)
+                    .frame(maxWidth: .infinity, minHeight: GalleryDockMetrics.bottomAnchorDiameter)
                     .foregroundStyle(.white)
                     .background(Color.accentColor, in: Capsule())
                     .contentShape(Capsule())
@@ -386,7 +388,7 @@ struct GalleryRouteDock: View {
                     ? visibleGeometry.center(for: preview)
                     : sample?.center ?? visibleGeometry.center(for: selected)
                 GalleryNavigationLens(lifted: pressed && !reduceMotion)
-                    .frame(width: max(0, visibleGeometry.slotWidth - 2), height: max(0, measured.size.height - 2))
+                    .frame(width: max(0, visibleGeometry.slotWidth - 2), height: max(0, measured.size.height - 2 - (compact ? 2 * GalleryDockMetrics.navigationPadding : 0)))
                     .scaleEffect(x: pressed && !reduceMotion ? 1.04 : 1,
                                  y: pressed && !reduceMotion ? 1.12 : 1)
                     .position(x: center, y: measured.size.height / 2)
@@ -415,7 +417,8 @@ struct GalleryRouteDock: View {
             if phase != .active && originSize != nil { invalidated = true }
         }
         .onDisappear { cancelTouchIfNeeded() }
-        .padding(GalleryDockMetrics.navigationPadding)
+        .padding(.horizontal, GalleryDockMetrics.navigationPadding)
+        .padding(.vertical, compact ? 0 : GalleryDockMetrics.navigationPadding)
         .galleryGlass(in: Capsule(), interactive: !passive && !reduceMotion)
     }
 
@@ -444,7 +447,7 @@ struct GalleryRouteDock: View {
         .frame(minWidth: compact ? GalleryDockMetrics.compactRouteItemWidth : 56,
                idealWidth: compact ? GalleryDockMetrics.compactRouteItemWidth : 72,
                maxWidth: compact ? GalleryDockMetrics.compactRouteItemWidth : .infinity,
-               minHeight: compact ? GalleryDockMetrics.bottomItemHeight : GalleryDockMetrics.itemHeight)
+               minHeight: compact ? GalleryDockMetrics.bottomAnchorDiameter : GalleryDockMetrics.itemHeight)
         .contentShape(Rectangle())
     }
 
@@ -638,6 +641,7 @@ struct GallerySlidingActions: View {
     let items: [GalleryActionItem]
     let context: String
     var compact = false
+    var fullHeight = false
     var onSlide: (() -> Void)? = nil
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.scenePhase) private var scenePhase
@@ -668,7 +672,7 @@ struct GallerySlidingActions: View {
             ForEach(items.indices, id: \.self) { index in
                 let item = items[index]
                 if item.placeholder {
-                    Color.clear.frame(minWidth: 44, maxWidth: .infinity, minHeight: GalleryDockMetrics.itemHeight)
+                    Color.clear.frame(minWidth: 44, maxWidth: .infinity, minHeight: fullHeight ? GalleryDockMetrics.bottomAnchorDiameter : GalleryDockMetrics.itemHeight)
                         .allowsHitTesting(false).accessibilityHidden(true)
                 } else {
                     withAlternateAction(item) {
@@ -693,7 +697,7 @@ struct GallerySlidingActions: View {
                         }
                         .foregroundStyle(item.style.tint)
                         .opacity(item.enabled && isEnabled ? 1 : 0.38)
-                        .frame(minWidth: 44, maxWidth: compact ? 44 : .infinity, minHeight: compact ? 44 : GalleryDockMetrics.itemHeight)
+                        .frame(minWidth: 44, maxWidth: compact ? 44 : .infinity, minHeight: fullHeight ? GalleryDockMetrics.bottomAnchorDiameter : (compact ? 44 : GalleryDockMetrics.itemHeight))
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(GalleryPressStyle())

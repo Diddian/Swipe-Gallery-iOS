@@ -619,8 +619,11 @@ struct GalleryView: View {
 
     private var usesSurfaceChrome: Bool { !showingBestShot && !headerEditing && batch == nil }
 
+    private var coverOwnsInteraction: Bool { demoPresented || fadePresented }
+
     private func navigationDock(libraryUnderlay: Bool = false) -> some View {
-        let dock = GalleryRouteDock(selected: libraryUnderlay || route == .grid || route == .card ? 1 : 0, compact: true, passive: libraryUnderlay,
+        let passive = libraryUnderlay || coverOwnsInteraction
+        let dock = GalleryRouteDock(selected: libraryUnderlay || route == .grid || route == .card ? 1 : 0, compact: true, passive: passive,
                          onReselect: { destination in
                              guard !store.working, !headerEditing, !mediaCopyJob.isActive else { return }
                              if destination == 1 {
@@ -637,25 +640,26 @@ struct GalleryView: View {
         }
         .disabled(store.working || mediaCopyJob.isActive || !store.canRead)
         return Group {
-            if libraryUnderlay { dock.accessibilityHidden(true).allowsHitTesting(false) }
+            if passive { dock.accessibilityHidden(true).allowsHitTesting(false) }
             else { dock.accessibilityElement(children: .contain).accessibilityIdentifier("gallery-navigation-dock") }
         }
     }
 
     private func surfaceChrome(for asset: PHAsset? = nil, mediaTools: [GalleryActionItem] = [], libraryUnderlay: Bool = false, bottomSafeArea: CGFloat? = nil) -> some View {
-        let review = asset.map(reviewItems) ?? []
+        let passive = libraryUnderlay || coverOwnsInteraction
+        let review = passive ? [] : (asset.map(reviewItems) ?? [])
         let returnItem = review.first { $0.identifier == "undo" && $0.enabled }
         let core = headerActions(gallery: route == .grid || libraryUnderlay, keptOnly: route == .kept)
         let menu = route == .grid || libraryUnderlay ? core : core.filter { $0.identifier == "queue" }
             + review.filter { $0.identifier == "rate" }
             + mediaTools.filter { $0.identifier != "open-grid" }
             + core.filter { $0.identifier != "queue" }
-        return GalleryReviewShell(showsActions: returnItem != nil, bottomSafeArea: bottomSafeArea, passive: libraryUnderlay) {
+        return GalleryReviewShell(showsActions: returnItem != nil, bottomSafeArea: bottomSafeArea, passive: passive) {
             navigationDock(libraryUnderlay: libraryUnderlay)
         } actions: {
             if let returnItem { GalleryReturnButton(item: returnItem) }
         } tools: {
-            GalleryToolsMenu(items: menu, context: "surface-\(route)-\(asset?.fingerprint ?? "none")-\(panel)-\(store.working)", accessibilityTitle: "Actions", passive: libraryUnderlay)
+            GalleryToolsMenu(items: menu, context: "surface-\(route)-\(asset?.fingerprint ?? "none")-\(panel)-\(store.working)", accessibilityTitle: "Actions", passive: passive)
                 .disabled(store.working || headerEditing || mediaCopyJob.isActive)
         }
     }
@@ -672,6 +676,8 @@ struct GalleryView: View {
 
     var body: some View {
         completionContent
+            .allowsHitTesting(!coverOwnsInteraction)
+            .accessibilityHidden(coverOwnsInteraction)
             .fullScreenCover(isPresented: $fadePresented, onDismiss: finishCloseFade) {
                 if fadePresentedAssets.count == 2 {
                     FadeComparisonScreen(first: .library(fadePresentedAssets[0]), second: .library(fadePresentedAssets[1]),
@@ -731,7 +737,7 @@ PhotoGrid(library: layeredLibrarySource, decisions: store.ledger.decisions, sele
                           jumpToLatest: libraryJumpToken, onScrollOffset: updateLibraryScroll,
                           onVisibleDateRange: { libraryVisibleDates = $0 },
                           contextActions: libraryContextActions,
-                          backgroundLibrary: route != .grid,
+                          backgroundLibrary: route != .grid || coverOwnsInteraction,
                           trackedTileID: carouselWindow.isActive ? nil : displayedAsset?.localIdentifier,
                           onTrackedTileFrame: { id, frame in trackLibraryTile(id, frame: frame) },
                           onTileActivation: { id, frame in pendingTileActivation = (id, frame) },
@@ -745,7 +751,9 @@ PhotoGrid(library: layeredLibrarySource, decisions: store.ledger.decisions, sele
                     }
                     .overlay(alignment: .top) { libraryHeader(topInset: topInset).disabled(store.working || bulkRotation != nil) }
                     .safeAreaInset(edge: .bottom, spacing: 0) {
-                        if route == .grid && fadePicking {
+                        if coverOwnsInteraction {
+                            surfaceChrome(libraryUnderlay: true, bottomSafeArea: 0)
+                        } else if route == .grid && fadePicking {
                             GalleryComparisonStartButton(enabled: fadeAssets.count == 2 && !store.working, action: presentFadePair).padding(.bottom, GalleryDockMetrics.bottomPhysicalInset)
                         } else if route == .grid && selection != nil {
                             selectionDock.transition(dockTransition)
@@ -753,8 +761,8 @@ PhotoGrid(library: layeredLibrarySource, decisions: store.ledger.decisions, sele
                             surfaceChrome(libraryUnderlay: route != .grid, bottomSafeArea: 0).transition(dockTransition)
                         }
                     }
-        .allowsHitTesting(route == .grid)
-        .accessibilityHidden(route != .grid)
+        .allowsHitTesting(route == .grid && !coverOwnsInteraction)
+        .accessibilityHidden(route != .grid || coverOwnsInteraction)
 
     }
 
@@ -767,20 +775,22 @@ PhotoGrid(library: layeredLibrarySource, decisions: store.ledger.decisions, sele
             if store.canRead {
                 libraryLayer(topInset: insets.top)
                     .opacity(route == .grid || ordinaryReviewLayer ? 1 : 0)
-                    .accessibilityHidden(route != .grid)
+                    .accessibilityHidden(route != .grid || coverOwnsInteraction)
             }
             if ordinaryReviewLayer, let asset = displayedAsset {
                 GalleryReviewMediaLayer(state: reviewLayer, reduceMotion: reduceMotion) {
                     ZStack(alignment: .top) {
                         GalleryTheme.stage
                         card(for: asset)
-                        header.disabled(store.working)
-                            .padding(.top, insets.top)
-                            .opacity(reviewLayer.chromeOpacity)
-                            .background(alignment: .top) { GalleryHeaderMaterial(darkening: 0.08).opacity(reviewLayer.chromeOpacity) }
-                            .allowsHitTesting(reviewLayer.chromeOpacity > 0.98)
+                        if !coverOwnsInteraction {
+                            header.disabled(store.working)
+                                .padding(.top, insets.top)
+                                .opacity(reviewLayer.chromeOpacity)
+                                .background(alignment: .top) { GalleryHeaderMaterial(darkening: 0.08).opacity(reviewLayer.chromeOpacity) }
+                                .allowsHitTesting(reviewLayer.chromeOpacity > 0.98)
+                        }
                     }.overlay(alignment: .bottom) {
-                        if panel == .none {
+                        if panel == .none && !coverOwnsInteraction {
                             stableReviewCarousel
                                 .padding(.bottom, reviewDockHeight + 4)
                                 .opacity(reviewLayer.chromeOpacity)
@@ -792,7 +802,7 @@ PhotoGrid(library: layeredLibrarySource, decisions: store.ledger.decisions, sele
                 .zIndex(1)
             } else {
                 VStack(spacing: 8) {
-                    if route != .grid { header.disabled(store.working) }
+                    if route != .grid && !coverOwnsInteraction { header.disabled(store.working) }
                     if case .bestShot(let source) = inlineMode {
                         inlineBestShot(source)
                     } else if route == .grid {
@@ -1324,7 +1334,7 @@ PhotoGrid(library: layeredLibrarySource, decisions: store.ledger.decisions, sele
                 .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
                     if height > 0, abs(reviewDockHeight - height) > 0.5 { reviewDockHeight = height }
                 }
-        }.disabled(carouselWindow.isActive)
+        }.disabled(carouselWindow.isActive || coverOwnsInteraction)
     }
 
     private func card(for asset: PHAsset) -> some View {
@@ -1364,7 +1374,7 @@ PhotoGrid(library: layeredLibrarySource, decisions: store.ledger.decisions, sele
                                  transformRequest?.asset.fingerprint == asset.fingerprint {
                                   transformPreviewReady = ready
                               }
-                          }, disabled: store.working || carouselWindow.isActive, practiceOnly: practiceOnly,
+                          }, disabled: store.working || carouselWindow.isActive || coverOwnsInteraction, practiceOnly: practiceOnly,
                           onPresentationAppeared: { token, visible in
                               guard displayedAsset?.fingerprint == asset.fingerprint,
                                     presentationKey(for: asset, practiceOnly: false) == presentedKey else { return }
@@ -1380,7 +1390,7 @@ PhotoGrid(library: layeredLibrarySource, decisions: store.ledger.decisions, sele
                           bestShot: canCompare ? openBestShot : nil,
                           browseDirection: browseArrival?.fingerprint == asset.fingerprint ? browseArrival?.direction : nil,
                           browse: { direction in browse(direction, from: asset) },
-                          galleryNavigationAllowed: store.canRead && !store.working && !headerEditing && !mediaCopyJob.isActive,
+                          galleryNavigationAllowed: store.canRead && !store.working && !headerEditing && !mediaCopyJob.isActive && !coverOwnsInteraction,
                           showGrid: { if ordinaryReviewLayer { dismissReviewLayer(to: asset) } else { openGrid(from: asset) } }, motion: nil,
                           nudge: 0,
                           decide: { action, image in submit(action, asset: asset, image: image, practiceOnly: practiceOnly) },
@@ -1502,7 +1512,7 @@ PhotoGrid(library: layeredLibrarySource, decisions: store.ledger.decisions, sele
     }
 
     @ViewBuilder private var gridHeaderControls: some View {
-        if route != .grid {
+        if route != .grid || coverOwnsInteraction {
             GalleryLibraryFilterMenu(selected: libraryFilter, select: selectLibraryFilter, passive: true)
             GalleryHeaderTextButton(title: "Select", passive: true, action: {})
         } else if fadePicking {
@@ -2882,7 +2892,7 @@ struct FadeComparisonScreen: View {
                 .frame(maxHeight: 300)
                 .accessibilityIdentifier("comparison-timing-scroll")
             }
-            GalleryControlGroup {
+            GalleryControlGroup(fullHeight: true) {
                 GallerySlidingActions(items: [
                     .init(symbol: "circle.lefthalf.filled", title: accessibleOverlay ? "Show A" : "Compare", identifier: "comparison-toggle", enabled: !busy && previewStart == nil, action: toggleComparison),
                     .init(symbol: previewStart == nil ? "play.fill" : "stop.fill", title: previewStart == nil ? "Preview" : "Stop", identifier: "comparison-preview", enabled: !busy, action: togglePreview),
@@ -2890,7 +2900,7 @@ struct FadeComparisonScreen: View {
                         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) { showOptions.toggle() }
                     },
                     .init(symbol: "square.and.arrow.down", title: pendingVideo == nil ? "Save video" : "Retry save", identifier: "comparison-export", enabled: !busy && !saved && !uncertainSave, action: beginExport)
-                ], context: "comparison-\(swappedOrder)-\(showOptions)-\(previewStart != nil)-\(busy)")
+                ], context: "comparison-\(swappedOrder)-\(showOptions)-\(previewStart != nil)-\(busy)", fullHeight: true)
             }
             .accessibilityElement(children: .contain)
             .accessibilityIdentifier("comparison-action-dock")

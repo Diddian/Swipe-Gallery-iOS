@@ -195,14 +195,16 @@ struct GalleryMediaGrid: View {
                     scrollAnchor = latest
                     withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.22)) { proxy.scrollTo(latest, anchor: .bottom) }
                 }
-                .accessibilityIdentifier("photo-grid")
+                .accessibilityIdentifier(backgroundLibrary ? "library-backdrop" : "photo-grid")
                 .accessibilityValue("\(presentedColumns) columns")
                 .accessibilityActions {
-                    if !automaticDensity {
+                    if !backgroundLibrary && !automaticDensity {
                         Button("Larger photos") { changeDensity(max(1, columnCount - 1), anchor: scrollAnchor, proxy: proxy) }
                         Button("Smaller photos") { changeDensity(min(5, columnCount + 1), anchor: scrollAnchor, proxy: proxy) }
                     }
                 }
+                .accessibilityHidden(backgroundLibrary)
+                .allowsHitTesting(!backgroundLibrary)
             }
         } else {
             ContentUnavailableView("No photos or videos", systemImage: "photo.on.rectangle")
@@ -368,14 +370,17 @@ struct GalleryMediaGrid: View {
             .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
             .accessibilityLabel("\(video ? "Video" : "Photo"), \(asset.creationLabel)")
             .accessibilityValue(comparisonSelection != nil ? (comparisonIndex.map { $0 == 0 ? "Photo A" : "Photo B" } ?? (comparisonUnavailable ? "Unavailable for photo comparison" : "Not selected")) : (selection == nil ? "" : (decision?.label ?? "")))
-            .accessibilityIdentifier("grid-item")
-            .accessibilityAction { if !comparisonUnavailable { activateTile(asset) } }
-            .accessibilityAction(named: Text("Toggle selection")) { if !comparisonUnavailable { select(asset) } }
-            .disabled(comparisonUnavailable)
+            .accessibilityIdentifier(backgroundLibrary ? "" : "grid-item")
+            .accessibilityAction { if !backgroundLibrary && !comparisonUnavailable { activateTile(asset) } }
+            .accessibilityAction(named: Text("Toggle selection")) { if !backgroundLibrary && !comparisonUnavailable { select(asset) } }
+            .accessibilityHidden(backgroundLibrary)
+            .disabled(comparisonUnavailable || backgroundLibrary)
     }
 
     @ViewBuilder private func cellInteraction<Content: View>(_ content: Content, asset: GalleryMediaSource, comparisonUnavailable: Bool) -> some View {
-        if selection == nil && comparisonSelection == nil {
+        if backgroundLibrary {
+            content.allowsHitTesting(false)
+        } else if selection == nil && comparisonSelection == nil {
             // Normal Library holds belong exclusively to the native menu. Do not
             // start Select mode or stack a second competing long-press gesture.
             if let contextActions, isEnabled, !pinching {

@@ -730,7 +730,7 @@ struct DemoGalleryView: View {
                     allowsDragSelection: fade == nil, comparisonSelection: fade,
                     jumpToLatest: libraryJumpToken, onScrollOffset: updateLibraryScroll,
                     onVisibleDateRange: { libraryVisibleDates = $0 }, contextActions: libraryContextActions,
-                    backgroundLibrary: !grid, trackedTileID: carouselWindow.isActive ? nil : current?.id,
+                    backgroundLibrary: !grid || showCompare, trackedTileID: carouselWindow.isActive ? nil : current?.id,
                     onTrackedTileFrame: { id, frame in trackLibraryTile(id, frame: frame) },
                     onTileActivation: { id, frame in pendingTileActivation = (id, frame) },
                     automaticDensity: showingSelectedOnly && selection != nil && fade == nil)
@@ -740,7 +740,9 @@ struct DemoGalleryView: View {
                     }
                     .overlay(alignment: .top) { libraryHeader(topInset: topInset).disabled(copying) }
                     .safeAreaInset(edge: .bottom, spacing: 0) {
-                        if grid, fade != nil {
+                        if showCompare {
+                            surfaceChrome(libraryUnderlay: true, bottomSafeArea: 0)
+                        } else if grid, fade != nil {
                             if !skipConfirmation { GalleryComparisonStartButton(enabled: fade?.count == 2, action: startComparison).padding(.bottom, GalleryDockMetrics.bottomPhysicalInset) }
                         } else if grid, let chosen = displayedSelection { selectionDock(chosen) }
                         else { surfaceChrome(libraryUnderlay: !grid, bottomSafeArea: 0) }
@@ -753,7 +755,7 @@ struct DemoGalleryView: View {
                                            placement: event == .compare ? comparison?.placement : nil)
                         }
                     }
-        .allowsHitTesting(grid).accessibilityHidden(!grid)
+        .allowsHitTesting(grid && !showCompare).accessibilityHidden(!grid || showCompare)
     }
 
     var body: some View {
@@ -761,7 +763,7 @@ struct DemoGalleryView: View {
             let insets = screen.safeAreaInsets
             ZStack {
             // The same local-only grid view survives overlay review and returns.
-            demoLibraryLayer(topInset: insets.top).opacity(grid || ordinaryReviewLayer ? 1 : 0).accessibilityHidden(!grid)
+            demoLibraryLayer(topInset: insets.top).opacity(grid || ordinaryReviewLayer ? 1 : 0).accessibilityHidden(!grid || showCompare)
             if ordinaryReviewLayer, let item = current {
                 GalleryReviewMediaLayer(state: reviewLayer, reduceMotion: reduceMotion) {
                     ZStack(alignment: .top) {
@@ -863,6 +865,8 @@ struct DemoGalleryView: View {
                 scrollAnchor = visibleSamples.last?.id
             }
         }
+        .allowsHitTesting(!showCompare)
+        .accessibilityHidden(showCompare)
         .fullScreenCover(isPresented: $showCompare, onDismiss: { fade = nil; pair = [] }) {
             if pair.count == 2 { FadeComparisonScreen(first: .demo(pair[0]), second: .demo(pair[1]), onClose: { showCompare = false }) }
         }
@@ -916,7 +920,7 @@ struct DemoGalleryView: View {
             }.opacity(selecting ? 1 : libraryHeaderOpacity)
                 .accessibilityHidden(!selecting && libraryHeaderOpacity <= 0.05).allowsHitTesting(false)
             Spacer(minLength: 4)
-            if !grid {
+            if !grid || showCompare {
                 GalleryLibraryFilterMenu(selected: libraryFilter, select: selectLibraryFilter, passive: true)
                 GalleryHeaderTextButton(title: "Select", passive: true, action: {})
             } else if fade != nil {

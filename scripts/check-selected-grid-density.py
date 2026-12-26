@@ -11,7 +11,7 @@ checks = {
     "top-align short selected grid, preserve normal newest bottom": ".defaultScrollAnchor(automaticDensity ? .top : .bottom)" in g and ".scrollPosition(id: $scrollAnchor)" in g,
     "ordinary density alone may mutate saved preference": "@State private var columnCount = 5" in g and "guard !automaticDensity, next != columnCount else { return }" in g and "guard isEnabled, !automaticDensity else { return }" in g and "state = true" in g and "allowsDragSelection && !pinching" in g,
     "cancel in-flight pinch ticket on mode changes, stable IDs": ".onChange(of: automaticDensity)" in g and "densityTicket = UUID(); pinchOrigin = nil; pinchAnchor = nil" in g and "densityTicket == ticket" in g and "var id: String { asset.localIdentifier }" in g,
-    "no dead density accessibility actions in automatic projection": ".accessibilityActions {\n                    if !automaticDensity {" in g and 'Button("Larger photos")' in g and 'Button("Smaller photos")' in g,
+    "no dead density accessibility actions in automatic projection": ".accessibilityActions {\n                    if !backgroundLibrary && !automaticDensity {" in g and 'Button("Larger photos")' in g and 'Button("Smaller photos")' in g,
 }
 for name,p in checks.items():
     print(("PASS " if p else "FAIL ")+name)

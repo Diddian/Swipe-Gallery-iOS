@@ -75,6 +75,7 @@ extension XCTestCase {
     func assertReviewHeader(_ app: XCUIApplication) -> (String, CGRect) {
         let title = app.staticTexts["review-title"], date = app.staticTexts["review-date"], position = app.staticTexts["review-position"]
         XCTAssertTrue(title.waitForExistence(timeout: 5) && date.waitForExistence(timeout: 5) && position.waitForExistence(timeout: 5))
+        XCTAssertEqual(app.staticTexts.matching(identifier: "review-title").count, 1, "Only the foreground review owns the accessible title")
         XCTAssertEqual(title.label, "Review")
         XCTAssertFalse(date.label.isEmpty)
         let parts = position.label.split(separator: " ")
@@ -104,6 +105,13 @@ extension XCTestCase {
         XCTAssertEqual(tools.frame.width, 61, accuracy: 2)
         XCTAssertEqual(tools.frame.height, 61, accuracy: 2)
         XCTAssertEqual(routes.frame.height, tools.frame.height, accuracy: 2)
+        for id in ["Back to review", "open-grid"] {
+            let item = app.buttons[id]
+            XCTAssertEqual(app.buttons.matching(identifier: id).count, 1)
+            XCTAssertTrue(item.isHittable)
+            XCTAssertEqual(item.frame.height, 61, accuracy: 2)
+            XCTAssertGreaterThanOrEqual(item.frame.width, 44)
+        }
         XCTAssertFalse(routes.frame.intersects(tools.frame))
         XCTAssertTrue(app.frame.contains(routes.frame) && app.frame.contains(tools.frame))
         if expectsRemaining {
